@@ -107,3 +107,85 @@ fn compute_entry_point(
         ScreenEdge::Top => (cursor_x - target.x, target.y + target.height as i32 - DEADZONE_PX - 1),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn two_screen_arrangement() -> ScreenArrangement {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("left".into(), 0, 0, 1920, 1080);
+        arr.set_screen("right".into(), 1920, 0, 1920, 1080);
+        arr
+    }
+
+    #[test]
+    fn center_cursor_returns_none() {
+        let arr = two_screen_arrangement();
+        assert!(detect_edge_hit(&arr, "left", 960, 540).is_none());
+    }
+
+    #[test]
+    fn right_edge_hits_adjacent() {
+        let arr = two_screen_arrangement();
+        let hit = detect_edge_hit(&arr, "left", 1916, 500).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Right);
+        assert_eq!(hit.target_machine_id, "right");
+    }
+
+    #[test]
+    fn left_edge_hits_adjacent() {
+        let arr = two_screen_arrangement();
+        let hit = detect_edge_hit(&arr, "right", 1920 + 4, 500).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Left);
+        assert_eq!(hit.target_machine_id, "left");
+    }
+
+    #[test]
+    fn top_edge_no_adjacent_returns_none() {
+        let arr = two_screen_arrangement();
+        assert!(detect_edge_hit(&arr, "left", 960, 0).is_none());
+    }
+
+    #[test]
+    fn bottom_edge_no_adjacent_returns_none() {
+        let arr = two_screen_arrangement();
+        assert!(detect_edge_hit(&arr, "left", 960, 1076).is_none());
+    }
+
+    #[test]
+    fn bottom_edge_with_adjacent() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("top".into(), 0, 0, 1920, 1080);
+        arr.set_screen("bottom".into(), 0, 1080, 1920, 1080);
+
+        let hit = detect_edge_hit(&arr, "top", 960, 1076).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Bottom);
+        assert_eq!(hit.target_machine_id, "bottom");
+    }
+
+    #[test]
+    fn top_edge_with_adjacent() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("top".into(), 0, 0, 1920, 1080);
+        arr.set_screen("bottom".into(), 0, 1080, 1920, 1080);
+
+        let hit = detect_edge_hit(&arr, "bottom", 960, 1080 + 4).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Top);
+        assert_eq!(hit.target_machine_id, "top");
+    }
+
+    #[test]
+    fn unknown_machine_returns_none() {
+        let arr = two_screen_arrangement();
+        assert!(detect_edge_hit(&arr, "nonexistent", 0, 0).is_none());
+    }
+
+    #[test]
+    fn entry_point_right_edge() {
+        let arr = two_screen_arrangement();
+        let hit = detect_edge_hit(&arr, "left", 1916, 500).unwrap();
+        assert_eq!(hit.entry_x, 1920 + DEADZONE_PX + 1);
+        assert_eq!(hit.entry_y, 500); // same y since both at y=0
+    }
+}

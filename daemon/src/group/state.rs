@@ -55,3 +55,58 @@ impl GroupManager {
         self.groups.values().collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_group() {
+        let mut mgr = GroupManager::new();
+        let g = mgr.create_group("test".into());
+        assert_eq!(g.name, "test");
+        assert!(g.members.is_empty());
+        assert!(mgr.get_group(&g.id).is_some());
+    }
+
+    #[test]
+    fn join_group_creates_if_missing() {
+        let mut mgr = GroupManager::new();
+        let id = Uuid::new_v4();
+        let g = mgr.join_group(id, "joined".into());
+        assert_eq!(g.id, id);
+        assert_eq!(g.name, "joined");
+    }
+
+    #[test]
+    fn join_group_existing_returns_existing() {
+        let mut mgr = GroupManager::new();
+        let created = mgr.create_group("orig".into());
+        let id = created.id;
+        let g = mgr.join_group(id, "different_name".into());
+        assert_eq!(g.name, "orig"); // original name preserved
+    }
+
+    #[test]
+    fn leave_group_removes() {
+        let mut mgr = GroupManager::new();
+        let g = mgr.create_group("test".into());
+        let id = g.id;
+        mgr.leave_group(&id);
+        assert!(mgr.get_group(&id).is_none());
+    }
+
+    #[test]
+    fn all_groups_returns_all() {
+        let mut mgr = GroupManager::new();
+        mgr.create_group("a".into());
+        mgr.create_group("b".into());
+        assert_eq!(mgr.all_groups().len(), 2);
+    }
+
+    #[test]
+    fn get_group_missing_returns_none() {
+        let mgr = GroupManager::new();
+        assert!(mgr.get_group(&Uuid::new_v4()).is_none());
+    }
+}

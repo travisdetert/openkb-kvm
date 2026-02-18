@@ -32,3 +32,52 @@ impl TransferProgress {
         self.bytes_transferred >= self.bytes_total
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_starts_at_zero() {
+        let p = TransferProgress::new("t1".into(), "file.txt".into(), 1000);
+        assert_eq!(p.bytes_transferred, 0);
+        assert_eq!(p.bytes_total, 1000);
+    }
+
+    #[test]
+    fn update_accumulates() {
+        let mut p = TransferProgress::new("t1".into(), "file.txt".into(), 1000);
+        p.update(100);
+        p.update(200);
+        assert_eq!(p.bytes_transferred, 300);
+    }
+
+    #[test]
+    fn percent_calculates_correctly() {
+        let mut p = TransferProgress::new("t1".into(), "file.txt".into(), 200);
+        p.update(100);
+        assert!((p.percent() - 50.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn percent_zero_total_returns_100() {
+        let p = TransferProgress::new("t1".into(), "file.txt".into(), 0);
+        assert!((p.percent() - 100.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn is_complete_boundary() {
+        let mut p = TransferProgress::new("t1".into(), "file.txt".into(), 100);
+        p.update(99);
+        assert!(!p.is_complete());
+        p.update(1);
+        assert!(p.is_complete());
+    }
+
+    #[test]
+    fn is_complete_over() {
+        let mut p = TransferProgress::new("t1".into(), "file.txt".into(), 100);
+        p.update(200);
+        assert!(p.is_complete());
+    }
+}

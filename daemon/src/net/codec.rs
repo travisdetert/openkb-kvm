@@ -54,3 +54,65 @@ impl Encoder<WireMessage> for MessageCodec {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip(msg: WireMessage) -> WireMessage {
+        let mut codec = MessageCodec;
+        let mut buf = BytesMut::new();
+        codec.encode(msg, &mut buf).unwrap();
+        codec.decode(&mut buf).unwrap().unwrap()
+    }
+
+    #[test]
+    fn roundtrip_ping() {
+        let msg = roundtrip(WireMessage::Ping(42));
+        match msg {
+            WireMessage::Ping(v) => assert_eq!(v, 42),
+            _ => panic!("expected Ping"),
+        }
+    }
+
+    #[test]
+    fn roundtrip_focus_leave() {
+        let msg = roundtrip(WireMessage::FocusLeave);
+        assert!(matches!(msg, WireMessage::FocusLeave));
+    }
+
+    #[test]
+    fn roundtrip_clipboard_update() {
+        let msg = roundtrip(WireMessage::ClipboardUpdate {
+            content: "hello".into(),
+        });
+        match msg {
+            WireMessage::ClipboardUpdate { content } => assert_eq!(content, "hello"),
+            _ => panic!("expected ClipboardUpdate"),
+        }
+    }
+
+    #[test]
+    fn incomplete_frame_returns_none() {
+        let mut codec = MessageCodec;
+        let mut buf = BytesMut::from(&[0u8, 0, 0, 10][..]); // says 10 bytes but none present
+        assert!(codec.decode(&mut buf).unwrap().is_none());
+    }
+
+    #[test]
+    fn too_short_for_header_returns_none() {
+        let mut codec = MessageCodec;
+        let mut buf = BytesMut::from(&[0u8, 0][..]);
+        assert!(codec.decode(&mut buf).unwrap().is_none());
+    }
+
+    #[test]
+    fn oversized_frame_returns_error() {
+        let mut codec = MessageCodec;
+        // 11 MB length prefix
+        let len = 11 * 1024 * 1024u32;
+        let mut buf = BytesMut::new();
+        buf.put_u32(len);
+        assert!(codec.decode(&mut buf).is_err());
+    }
+}
