@@ -12,10 +12,12 @@ mod clipboard;
 use anyhow::Result;
 use clap::Parser;
 use tokio::sync::mpsc;
-use tracing::{info, error};
+use tracing::{info, warn, error};
 
 use config::Config;
+use discovery::service::{DiscoveryEvent, DiscoveryService};
 use ipc::handler::RequestHandler;
+use ipc::protocol::{DaemonEvent, PeerInfo};
 use ipc::IpcServer;
 
 #[derive(Parser, Debug)]
@@ -81,12 +83,61 @@ async fn main() -> Result<()> {
         broadcast_tx.clone(),
     );
 
+    // Start mDNS discovery service.
+    let (discovery_tx, mut discovery_rx) = mpsc::channel(64);
+    let discovery = DiscoveryService::new(
+        config.machine_id.clone(),
+        hostname.clone(),
+        config.listen_port,
+        config.group_id,
+    );
+
+    tokio::spawn(async move {
+        if let Err(e) = discovery.run(discovery_tx).await {
+            error!("Discovery service error: {}", e);
+        }
+    });
+
     // Coordinator event loop.
+    let peers = handler.peers();
     info!("Daemon ready, entering coordinator loop");
     loop {
         tokio::select! {
             Some(request) = ui_request_rx.recv() => {
                 handler.handle(request).await;
+            }
+            Some(event) = discovery_rx.recv() => {
+                match event {
+                    DiscoveryEvent::Found(peer) => {
+                        info!("Peer discovered via mDNS: {} ({})", peer.hostname, peer.machine_id);
+                        let peer_info = PeerInfo {
+                            machine_id: peer.machine_id.clone(),
+                            hostname: peer.hostname.clone(),
+                            address: format!("{}:{}", peer.address, peer.port),
+                            connected: false,
+                            group_id: peer.group_id,
+                            screen_width: 0,
+                            screen_height: 0,
+                        };
+                        peers.lock().await.insert(peer.machine_id.clone(), peer_info.clone());
+                        let _ = broadcast_tx.send(DaemonEvent::PeerDiscovered(peer_info)).await;
+                    }
+                    DiscoveryEvent::Lost(fullname) => {
+                        warn!("Peer lost via mDNS: {}", fullname);
+                        // Extract machine_id from peers that match the fullname.
+                        let mut peers = peers.lock().await;
+                        let lost_id = peers
+                            .iter()
+                            .find(|(_, p)| fullname.contains(&p.machine_id[..8]))
+                            .map(|(id, _)| id.clone());
+                        if let Some(machine_id) = lost_id {
+                            peers.remove(&machine_id);
+                            let _ = broadcast_tx
+                                .send(DaemonEvent::PeerLost { machine_id })
+                                .await;
+                        }
+                    }
+                }
             }
             _ = tokio::signal::ctrl_c() => {
                 info!("Shutting down...");

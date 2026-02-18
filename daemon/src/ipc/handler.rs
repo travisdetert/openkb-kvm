@@ -28,6 +28,10 @@ impl RequestHandler {
         }
     }
 
+    pub fn peers(&self) -> Arc<Mutex<HashMap<String, PeerInfo>>> {
+        self.peers.clone()
+    }
+
     pub async fn handle(&self, request: UiRequest) {
         info!("Handling UI request: {:?}", request);
 
