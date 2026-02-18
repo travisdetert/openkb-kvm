@@ -1,0 +1,26 @@
+# Rust
+/target/
+daemon/target/
+
+# Node
+node_modules/
+ui/node_modules/
+ui/dist/
+ui/dist-electron/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Runtime
+*.sock
+*.log
+
+# Config (don't commit user-specific config)
+# ~/.config/openkb-kvm/ is outside the repo

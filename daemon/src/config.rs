@@ -1,0 +1,74 @@
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    pub machine_id: String,
+    pub listen_port: u16,
+    pub ipc_socket_path: String,
+    pub group_id: Option<Uuid>,
+    pub screen_width: u32,
+    pub screen_height: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            machine_id: Uuid::new_v4().to_string(),
+            listen_port: 24800,
+            ipc_socket_path: default_socket_path(),
+            group_id: None,
+            screen_width: 1920,
+            screen_height: 1080,
+        }
+    }
+}
+
+impl Config {
+    /// Load config from the standard path, or create a default one.
+    pub fn load() -> Result<Self> {
+        let path = config_path();
+        if path.exists() {
+            let content = std::fs::read_to_string(&path)?;
+            let config: Config = toml::from_str(&content)?;
+            Ok(config)
+        } else {
+            let config = Config::default();
+            config.save()?;
+            Ok(config)
+        }
+    }
+
+    /// Save config to the standard path.
+    pub fn save(&self) -> Result<()> {
+        let path = config_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let content = toml::to_string_pretty(self)?;
+        std::fs::write(&path, content)?;
+        Ok(())
+    }
+}
+
+fn config_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("~/.config"))
+        .join("openkb-kvm")
+}
+
+fn config_path() -> PathBuf {
+    config_dir().join("config.toml")
+}
+
+fn default_socket_path() -> String {
+    let runtime_dir = dirs::runtime_dir()
+        .or_else(|| std::env::var("TMPDIR").ok().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    runtime_dir
+        .join("openkb-kvm.sock")
+        .to_string_lossy()
+        .to_string()
+}

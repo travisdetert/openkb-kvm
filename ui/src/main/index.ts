@@ -1,0 +1,81 @@
+import { app, BrowserWindow, ipcMain } from 'electron';
+import path from 'path';
+import { IpcBridge } from './ipc-bridge';
+
+let mainWindow: BrowserWindow | null = null;
+let ipcBridge: IpcBridge | null = null;
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1024,
+    height: 768,
+    minWidth: 800,
+    minHeight: 600,
+    title: 'OpenKB-KVM',
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  if (process.env.VITE_DEV_SERVER_URL) {
+    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
+    mainWindow.webContents.openDevTools();
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '../../index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  // Set up IPC bridge to daemon.
+  ipcBridge = new IpcBridge();
+  ipcBridge.connect().catch(err => {
+    console.error('Failed to connect to daemon:', err);
+  });
+
+  // Forward daemon events to renderer.
+  ipcBridge.on('event', (event) => {
+    mainWindow?.webContents.send('daemon-event', event);
+  });
+
+  ipcBridge.on('connected', () => {
+    mainWindow?.webContents.send('daemon-connection', { connected: true });
+  });
+
+  ipcBridge.on('disconnected', () => {
+    mainWindow?.webContents.send('daemon-connection', { connected: false });
+  });
+}
+
+// Handle IPC from renderer to daemon.
+ipcMain.handle('daemon-request', async (_event, request) => {
+  if (!ipcBridge) return { error: 'Not connected to daemon' };
+  try {
+    ipcBridge.send(request);
+    return { ok: true };
+  } catch (err: any) {
+    return { error: err.message };
+  }
+});
+
+ipcMain.handle('daemon-status', () => {
+  return { connected: ipcBridge?.isConnected() ?? false };
+});
+
+app.whenReady().then(createWindow);
+
+app.on('window-all-closed', () => {
+  ipcBridge?.disconnect();
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
+
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) {
+    createWindow();
+  }
+});

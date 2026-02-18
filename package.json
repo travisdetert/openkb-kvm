@@ -1,0 +1,13 @@
+{
+  "name": "openkb-kvm",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": ["ui"],
+  "scripts": {
+    "dev": "bash scripts/dev.sh",
+    "build:daemon": "bash scripts/build-daemon.sh",
+    "dev:ui": "cd ui && npm run dev",
+    "build": "npm run build:daemon && cd ui && npm run build",
+    "package": "bash scripts/package-all.sh"
+  }
+}
