@@ -1,38 +1,64 @@
 #!/usr/bin/env bash
 set -e
 
-# Development script: starts the Rust daemon and Electron UI concurrently.
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+cd "$PROJECT_ROOT"
 
-echo "==> Building daemon..."
-cargo build --manifest-path "$PROJECT_ROOT/daemon/Cargo.toml"
+# Check if deps are installed.
+if [ ! -d "ui/node_modules" ]; then
+    echo "Node modules not found. Running setup first..."
+    bash "$SCRIPT_DIR/setup.sh"
+fi
 
-echo "==> Starting daemon in background..."
-RUST_LOG=openkb_kvm_daemon=debug cargo run --manifest-path "$PROJECT_ROOT/daemon/Cargo.toml" &
+# Build daemon if needed.
+if [ ! -f "target/debug/openkb-kvm-daemon" ]; then
+    echo "==> Building daemon..."
+    cargo build --manifest-path daemon/Cargo.toml
+fi
+
+# Clean up stale socket.
+SOCK="${TMPDIR:-/tmp}/openkb-kvm.sock"
+rm -f "$SOCK"
+
+echo "==> Starting daemon..."
+RUST_LOG=openkb_kvm_daemon=info cargo run --manifest-path daemon/Cargo.toml &
 DAEMON_PID=$!
-echo "    Daemon PID: $DAEMON_PID"
 
-# Give the daemon a moment to start.
-sleep 1
+# Wait for socket to appear.
+for i in $(seq 1 10); do
+    [ -S "$SOCK" ] && break
+    sleep 0.5
+done
 
-echo "==> Starting UI..."
+if [ ! -S "$SOCK" ]; then
+    echo "ERROR: Daemon socket not found after 5s. Check daemon logs."
+    kill $DAEMON_PID 2>/dev/null
+    exit 1
+fi
+
+echo "==> Daemon ready (PID $DAEMON_PID)"
+echo "==> Starting Electron UI..."
 cd "$PROJECT_ROOT/ui"
-npm run dev &
+npx vite &
 UI_PID=$!
-echo "    UI PID: $UI_PID"
 
-# Clean up on exit.
+echo ""
+echo "==> OpenKB-KVM running"
+echo "    Daemon PID: $DAEMON_PID"
+echo "    UI PID:     $UI_PID"
+echo "    Press Ctrl+C to stop"
+echo ""
+
 cleanup() {
     echo ""
     echo "==> Shutting down..."
-    kill $UI_PID 2>/dev/null || true
-    kill $DAEMON_PID 2>/dev/null || true
-    wait
+    kill $UI_PID 2>/dev/null
+    kill $DAEMON_PID 2>/dev/null
+    rm -f "$SOCK"
+    wait 2>/dev/null
     echo "==> Done."
 }
 trap cleanup EXIT INT TERM
 
-# Wait for either process to exit.
 wait
