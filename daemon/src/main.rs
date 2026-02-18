@@ -30,6 +30,10 @@ struct Args {
     /// Override the IPC socket path
     #[arg(short, long)]
     socket: Option<String>,
+
+    /// Disable mDNS discovery
+    #[arg(long)]
+    no_discovery: bool,
 }
 
 #[tokio::main]
@@ -83,20 +87,28 @@ async fn main() -> Result<()> {
         broadcast_tx.clone(),
     );
 
-    // Start mDNS discovery service.
-    let (discovery_tx, mut discovery_rx) = mpsc::channel(64);
-    let discovery = DiscoveryService::new(
-        config.machine_id.clone(),
-        hostname.clone(),
-        config.listen_port,
-        config.group_id,
-    );
-
-    tokio::spawn(async move {
-        if let Err(e) = discovery.run(discovery_tx).await {
-            error!("Discovery service error: {}", e);
+    // Start mDNS discovery.
+    let mut discovery_rx: Option<mpsc::Receiver<DiscoveryEvent>> = None;
+    if !args.no_discovery {
+        let (disc_tx, disc_rx) = mpsc::channel(64);
+        let discovery = DiscoveryService::new(
+            config.machine_id.clone(),
+            hostname.clone(),
+            config.listen_port,
+            config.group_id,
+        );
+        match discovery.run(disc_tx).await {
+            Ok(()) => {
+                info!("mDNS discovery started");
+                discovery_rx = Some(disc_rx);
+            }
+            Err(e) => {
+                warn!("Failed to start mDNS discovery: {}. Continuing without it.", e);
+            }
         }
-    });
+    } else {
+        info!("mDNS discovery disabled");
+    }
 
     // Coordinator event loop.
     let peers = handler.peers();
@@ -106,10 +118,15 @@ async fn main() -> Result<()> {
             Some(request) = ui_request_rx.recv() => {
                 handler.handle(request).await;
             }
-            Some(event) = discovery_rx.recv() => {
+            Some(event) = async {
+                match discovery_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
                 match event {
                     DiscoveryEvent::Found(peer) => {
-                        info!("Peer discovered via mDNS: {} ({})", peer.hostname, peer.machine_id);
+                        info!("Peer discovered via mDNS: {} at {}:{}", peer.hostname, peer.address, peer.port);
                         let peer_info = PeerInfo {
                             machine_id: peer.machine_id.clone(),
                             hostname: peer.hostname.clone(),
@@ -124,14 +141,18 @@ async fn main() -> Result<()> {
                     }
                     DiscoveryEvent::Lost(fullname) => {
                         warn!("Peer lost via mDNS: {}", fullname);
-                        // Extract machine_id from peers that match the fullname.
-                        let mut peers = peers.lock().await;
-                        let lost_id = peers
+                        let mut peers_guard = peers.lock().await;
+                        // Match by machine_id prefix (used in mDNS instance name) or hostname.
+                        let lost_id = peers_guard
                             .iter()
-                            .find(|(_, p)| fullname.contains(&p.machine_id[..8]))
+                            .find(|(_, p)| {
+                                fullname.contains(&p.machine_id[..8.min(p.machine_id.len())])
+                                    || fullname.contains(&p.hostname)
+                            })
                             .map(|(id, _)| id.clone());
                         if let Some(machine_id) = lost_id {
-                            peers.remove(&machine_id);
+                            peers_guard.remove(&machine_id);
+                            drop(peers_guard);
                             let _ = broadcast_tx
                                 .send(DaemonEvent::PeerLost { machine_id })
                                 .await;
