@@ -1,7 +1,7 @@
 use anyhow::Result;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use tokio::sync::mpsc;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use uuid::Uuid;
 
 const SERVICE_TYPE: &str = "_openkb-kvm._tcp.local.";

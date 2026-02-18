@@ -14,8 +14,11 @@ export class IpcBridge extends EventEmitter {
   private reconnectTimer: NodeJS.Timeout | null = null;
 
   getSocketPath(): string {
-    const tmpdir = os.tmpdir();
-    return path.join(tmpdir, 'openkb-kvm.sock');
+    // Match the daemon's socket path logic: XDG_RUNTIME_DIR > /run/user/<uid> > tmpdir
+    const runtimeDir = process.env.XDG_RUNTIME_DIR
+      || (process.platform === 'linux' ? `/run/user/${process.getuid?.()}` : undefined);
+    const dir = runtimeDir || os.tmpdir();
+    return path.join(dir, 'openkb-kvm.sock');
   }
 
   async connect(): Promise<void> {

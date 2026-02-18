@@ -17,8 +17,14 @@ if [ ! -f "target/debug/openkb-kvm-daemon" ]; then
     cargo build --manifest-path daemon/Cargo.toml
 fi
 
-# Clean up stale socket.
-SOCK="${TMPDIR:-/tmp}/openkb-kvm.sock"
+# Clean up stale socket (match daemon's socket path logic).
+if [ -n "$XDG_RUNTIME_DIR" ]; then
+    SOCK="$XDG_RUNTIME_DIR/openkb-kvm.sock"
+elif [ -d "/run/user/$(id -u)" ]; then
+    SOCK="/run/user/$(id -u)/openkb-kvm.sock"
+else
+    SOCK="${TMPDIR:-/tmp}/openkb-kvm.sock"
+fi
 rm -f "$SOCK"
 
 echo "==> Starting daemon..."
