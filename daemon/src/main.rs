@@ -25,7 +25,7 @@ use config::Config;
 use discovery::service::{DiscoveryEvent, DiscoveryService};
 use input::types::InputEvent;
 use ipc::handler::RequestHandler;
-use ipc::protocol::{DaemonEvent, PeerInfo};
+use ipc::protocol::{DaemonEvent, DaemonStatus, DiagnosticInfo, PeerHealthInfo, PeerInfo};
 use ipc::IpcServer;
 use net::connection::{PeerConnectionHandle, PeerEvent};
 use net::protocol::WireMessage;
@@ -275,6 +275,9 @@ async fn main() -> Result<()> {
     let mut focus = FocusState::Local;
     let mut connecting: HashSet<String> = HashSet::new(); // machine_ids we're currently connecting to
     let mut discovered_addresses: HashMap<String, String> = HashMap::new(); // machine_id → address
+    let daemon_start = Instant::now();
+    let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
+    let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
 
     // Add local screen to arrangement.
     arrangement.set_screen(
@@ -347,6 +350,113 @@ async fn main() -> Result<()> {
                         remove_pid_file();
                         restart_daemon();
                     }
+                    UiRequest::GetStatus => {
+                        let connected_peers: Vec<PeerInfo> = connections.values().map(|h| {
+                            PeerInfo {
+                                machine_id: h.machine_id.clone(),
+                                hostname: h.hostname.clone(),
+                                address: h.address.clone(),
+                                connected: true,
+                                group_id: None,
+                                screen_width: h.screen_width,
+                                screen_height: h.screen_height,
+                            }
+                        }).collect();
+                        let focus_str = match &focus {
+                            FocusState::Local => "local".to_string(),
+                            FocusState::Remote(id) => format!("remote:{}", id),
+                        };
+                        let status = DaemonStatus {
+                            running: true,
+                            machine_id: config.machine_id.clone(),
+                            hostname: hostname.clone(),
+                            groups: vec![],
+                            connected_peers,
+                            screen_width,
+                            screen_height,
+                            focus_state: focus_str,
+                            uptime_secs: daemon_start.elapsed().as_secs(),
+                        };
+                        let _ = broadcast_tx.send(DaemonEvent::Status(status)).await;
+                    }
+                    UiRequest::GetDiagnostics => {
+                        let uptime = daemon_start.elapsed().as_secs();
+                        let focus_str = match &focus {
+                            FocusState::Local => "local".to_string(),
+                            FocusState::Remote(id) => format!("remote:{}", id),
+                        };
+
+                        // Build warnings.
+                        let mut warnings = Vec::new();
+
+                        // Failed handshakes.
+                        for (ip, count) in &failed_handshakes {
+                            if *count >= 3 {
+                                warnings.push(format!(
+                                    "Peer at {} failed {} handshakes — likely running incompatible version, needs rebuild",
+                                    ip, count
+                                ));
+                            }
+                        }
+
+                        // Clipboard disabled.
+                        if clipboard_manager.is_none() {
+                            warnings.push("Clipboard sharing disabled — initialization failed".to_string());
+                        }
+
+                        // Discovery disabled.
+                        if discovery_rx.is_none() {
+                            warnings.push("mDNS discovery disabled — peers must connect manually".to_string());
+                        }
+
+                        // No peers connected after startup.
+                        if connections.is_empty() && uptime > 10 {
+                            warnings.push("No peers connected".to_string());
+                        }
+
+                        // Unresponsive peers.
+                        for handle in connections.values() {
+                            if !handle.is_alive() {
+                                let secs = handle.last_heartbeat.elapsed().as_secs();
+                                warnings.push(format!(
+                                    "Peer {} not responding — last heartbeat {}s ago",
+                                    handle.hostname, secs
+                                ));
+                            }
+                        }
+
+                        // Build per-peer health.
+                        let peer_health: Vec<PeerHealthInfo> = {
+                            let peers_guard = peers.lock().await;
+                            peers_guard.values().map(|p| {
+                                let conn = connections.get(&p.machine_id);
+                                let ip = p.address.split(':').next().unwrap_or(&p.address).to_string();
+                                PeerHealthInfo {
+                                    machine_id: p.machine_id.clone(),
+                                    hostname: p.hostname.clone(),
+                                    address: p.address.clone(),
+                                    connected: conn.is_some(),
+                                    rtt_ms: last_rtt.get(&p.machine_id).copied(),
+                                    last_seen_secs_ago: conn
+                                        .map(|h| h.last_heartbeat.elapsed().as_secs())
+                                        .unwrap_or(0),
+                                    failed_handshakes: failed_handshakes.get(&ip).copied().unwrap_or(0),
+                                }
+                            }).collect()
+                        };
+
+                        let diagnostics = DiagnosticInfo {
+                            warnings,
+                            peer_health,
+                            uptime_secs: uptime,
+                            focus_state: focus_str,
+                            clipboard_active: clipboard_manager.is_some(),
+                            discovery_active: discovery_rx.is_some(),
+                            listen_port: config.listen_port,
+                            tls_fingerprint: fingerprint.clone(),
+                        };
+                        let _ = broadcast_tx.send(DaemonEvent::Diagnostics(diagnostics)).await;
+                    }
                     _ => {
                         handler.handle(request).await;
                     }
@@ -404,6 +514,13 @@ async fn main() -> Result<()> {
                         };
                         peers.lock().await.insert(machine_id.clone(), peer_info.clone());
                         let _ = broadcast_tx.send(DaemonEvent::PeerConnected(peer_info)).await;
+                    }
+
+                    PeerEvent::HandshakeFailed { address } => {
+                        let ip = address.split(':').next().unwrap_or(&address).to_string();
+                        let count = failed_handshakes.entry(ip.clone()).or_insert(0);
+                        *count += 1;
+                        warn!("Handshake failed from {} (total: {})", address, count);
                     }
 
                     PeerEvent::Disconnected { machine_id } => {
@@ -465,6 +582,7 @@ async fn main() -> Result<()> {
                                             .as_millis() as u64;
                                         now.saturating_sub(ts)
                                     };
+                                    last_rtt.insert(machine_id.clone(), rtt);
                                     debug!("Pong from {} (RTT: {}ms)", machine_id, rtt);
                                 }
                             }

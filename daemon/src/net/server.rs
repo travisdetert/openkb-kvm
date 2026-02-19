@@ -76,6 +76,9 @@ impl PeerServer {
                     Ok(s) => s,
                     Err(e) => {
                         error!("TLS accept from {} failed: {}", addr, e);
+                        let _ = coord_tx
+                            .send(PeerEvent::HandshakeFailed { address: addr.to_string() })
+                            .await;
                         return;
                     }
                 };
@@ -89,11 +92,14 @@ impl PeerServer {
                     local_hostname,
                     local_sw,
                     local_sh,
-                    coord_tx,
+                    coord_tx.clone(),
                 )
                 .await
                 {
                     error!("Inbound connection from {} failed: {}", addr, e);
+                    let _ = coord_tx
+                        .send(PeerEvent::HandshakeFailed { address: addr.to_string() })
+                        .await;
                 }
             });
         }

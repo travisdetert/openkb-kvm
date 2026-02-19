@@ -71,6 +71,8 @@ pub enum PeerEvent {
         screen_height: u32,
         framed: Framed<PeerStream, MessageCodec>,
     },
+    /// An inbound handshake failed (TLS or protocol error).
+    HandshakeFailed { address: String },
     /// A peer has disconnected.
     Disconnected { machine_id: String },
     /// A message was received from a peer.

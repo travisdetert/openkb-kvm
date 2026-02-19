@@ -40,6 +40,8 @@ impl RequestHandler {
                 let _ = self.broadcast_tx.send(DaemonEvent::Pong).await;
             }
             UiRequest::GetStatus => {
+                // Fallback: coordinator in main.rs handles this with real state,
+                // but provide a basic response for standalone handler usage (tests).
                 let peers = self.peers.lock().await;
                 let connected_peers: Vec<PeerInfo> =
                     peers.values().filter(|p| p.connected).cloned().collect();
@@ -49,10 +51,16 @@ impl RequestHandler {
                     hostname: self.hostname.clone(),
                     groups: vec![],
                     connected_peers,
-                    screen_width: 1920,
-                    screen_height: 1080,
+                    screen_width: 0,
+                    screen_height: 0,
+                    focus_state: "local".to_string(),
+                    uptime_secs: 0,
                 };
                 let _ = self.broadcast_tx.send(DaemonEvent::Status(status)).await;
+            }
+            UiRequest::GetDiagnostics => {
+                // Handled by coordinator in main.rs where real state lives.
+                info!("GetDiagnostics not available outside coordinator");
             }
             UiRequest::GetDevices => {
                 let peers = self.peers.lock().await;

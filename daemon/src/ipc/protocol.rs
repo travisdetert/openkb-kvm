@@ -27,6 +27,8 @@ pub enum UiRequest {
     SendFile { peer_id: String, path: String },
     /// Get discovered devices.
     GetDevices,
+    /// Request diagnostics and health info.
+    GetDiagnostics,
     /// Ping to check daemon is alive.
     Ping,
     /// [Test only] Simulate a peer appearing on the network.
@@ -76,6 +78,8 @@ pub enum DaemonEvent {
         transfer_id: String,
         filename: String,
     },
+    /// Diagnostics response.
+    Diagnostics(DiagnosticInfo),
     /// Error message.
     Error { message: String },
     /// Input event for debugging/display.
@@ -95,6 +99,31 @@ pub struct DaemonStatus {
     pub connected_peers: Vec<PeerInfo>,
     pub screen_width: u32,
     pub screen_height: u32,
+    pub focus_state: String,
+    pub uptime_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticInfo {
+    pub warnings: Vec<String>,
+    pub peer_health: Vec<PeerHealthInfo>,
+    pub uptime_secs: u64,
+    pub focus_state: String,
+    pub clipboard_active: bool,
+    pub discovery_active: bool,
+    pub listen_port: u16,
+    pub tls_fingerprint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerHealthInfo {
+    pub machine_id: String,
+    pub hostname: String,
+    pub address: String,
+    pub connected: bool,
+    pub rtt_ms: Option<u64>,
+    pub last_seen_secs_ago: u64,
+    pub failed_handshakes: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
