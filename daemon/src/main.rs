@@ -30,7 +30,8 @@ use net::connection::{PeerConnectionHandle, PeerEvent};
 use net::protocol::WireMessage;
 use net::server::PeerServer;
 use screen::arrangement::ScreenArrangement;
-use screen::edge::detect_edge_hit;
+// TODO: wire up detect_edge_hit when input forwarding is active
+// use screen::edge::detect_edge_hit;
 
 #[derive(Parser, Debug)]
 #[command(name = "openkb-kvm", about = "Cross-platform keyboard/mouse sharing daemon")]
@@ -151,7 +152,7 @@ async fn main() -> Result<()> {
     let (peer_event_tx, mut peer_event_rx) = mpsc::channel(256);
 
     // Channel for captured input events → coordinator.
-    let (input_event_tx, mut input_event_rx) = mpsc::channel::<InputEvent>(1024);
+    let (_input_event_tx, mut input_event_rx) = mpsc::channel::<InputEvent>(1024);
 
     // Start IPC server.
     let ipc_server = IpcServer::new(config.ipc_socket_path.clone(), ui_request_tx);
@@ -407,7 +408,7 @@ async fn main() -> Result<()> {
                                     debug!("Pong from {} (RTT: {}ms)", machine_id, rtt);
                                 }
                             }
-                            WireMessage::Input(input_event) => {
+                            WireMessage::Input(_input_event) => {
                                 // Inject received input event locally.
                                 #[cfg(target_os = "macos")]
                                 {

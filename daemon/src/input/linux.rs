@@ -52,6 +52,10 @@ impl InputCapture for LinuxCapture {
         info!("Linux input grab released");
         Ok(())
     }
+
+    fn is_grabbing(&self) -> bool {
+        false
+    }
 }
 
 /// Linux input injection using uinput.
