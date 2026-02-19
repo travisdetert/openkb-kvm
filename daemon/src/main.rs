@@ -20,6 +20,7 @@ use clap::Parser;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
+use clipboard::{ClipboardChangeEvent, ClipboardManager, ClipboardWatcher};
 use config::Config;
 use discovery::service::{DiscoveryEvent, DiscoveryService};
 use input::types::InputEvent;
@@ -243,6 +244,24 @@ async fn main() -> Result<()> {
     #[cfg(target_os = "macos")]
     let injector = input::macos::MacOSInjector::new();
 
+    // Initialize clipboard manager and watcher.
+    let (clipboard_event_tx, mut clipboard_event_rx) = mpsc::channel::<ClipboardChangeEvent>(64);
+    let clipboard_manager = match ClipboardManager::new() {
+        Ok(cm) => {
+            info!("Clipboard manager initialized");
+            Some(std::sync::Arc::new(cm))
+        }
+        Err(e) => {
+            warn!("Failed to initialize clipboard: {}. Clipboard sharing disabled.", e);
+            None
+        }
+    };
+    let clipboard_watcher = ClipboardWatcher::new();
+    if clipboard_manager.is_some() {
+        clipboard_watcher.start(clipboard_event_tx);
+        info!("Clipboard watcher started (250ms polling)");
+    }
+
     // Coordinator state.
     let peers = handler.peers();
     let mut connections: HashMap<String, PeerConnectionHandle> = HashMap::new();
@@ -453,8 +472,17 @@ async fn main() -> Result<()> {
                                     }
                                 }
                             }
-                            WireMessage::FocusEnter { x, y, .. } => {
+                            WireMessage::FocusEnter { x, y, clipboard_text } => {
                                 info!("FocusEnter from {} at ({}, {})", machine_id, x, y);
+                                // Write clipboard from peer if included.
+                                if let Some(ref text) = clipboard_text {
+                                    if let Some(ref cm) = clipboard_manager {
+                                        clipboard_watcher.suppress_next(text);
+                                        if let Err(e) = cm.write_text(text) {
+                                            warn!("Failed to write FocusEnter clipboard: {}", e);
+                                        }
+                                    }
+                                }
                                 // Peer is sending us focus - we become the active machine.
                                 focus = FocusState::Local;
                                 #[cfg(target_os = "macos")]
@@ -484,6 +512,24 @@ async fn main() -> Result<()> {
                                 let _ = std::fs::remove_file(&config.ipc_socket_path);
                                 remove_pid_file();
                                 restart_daemon();
+                            }
+                            WireMessage::ClipboardUpdate { content } => {
+                                debug!("ClipboardUpdate from {} ({} chars)", machine_id, content.len());
+                                // Write to local clipboard with echo suppression.
+                                if let Some(ref cm) = clipboard_manager {
+                                    clipboard_watcher.suppress_next(&content);
+                                    if let Err(e) = cm.write_text(&content) {
+                                        warn!("Failed to write clipboard from peer: {}", e);
+                                    }
+                                }
+                                // Re-broadcast to other peers (mesh propagation).
+                                for (peer_id, handle) in connections.iter() {
+                                    if peer_id != &machine_id {
+                                        let _ = handle.send(WireMessage::ClipboardUpdate {
+                                            content: content.clone(),
+                                        }).await;
+                                    }
+                                }
                             }
                             _ => {
                                 debug!("Unhandled message from {}: {:?}", machine_id, message);
@@ -575,6 +621,16 @@ async fn main() -> Result<()> {
                 }
             }
 
+            // Local clipboard changes — broadcast to all peers.
+            Some(event) = clipboard_event_rx.recv() => {
+                debug!("Broadcasting clipboard change ({} chars) to {} peers", event.content.len(), connections.len());
+                for handle in connections.values() {
+                    let _ = handle.send(WireMessage::ClipboardUpdate {
+                        content: event.content.clone(),
+                    }).await;
+                }
+            }
+
             // Edge detection polling (when focus is local).
             _ = edge_check_interval.tick() => {
                 if let FocusState::Local = &focus {
@@ -606,12 +662,15 @@ async fn main() -> Result<()> {
                                         hit.entry_y
                                     );
 
-                                    // Send FocusEnter to target peer.
+                                    // Send FocusEnter to target peer with current clipboard.
                                     if let Some(handle) = connections.get(&hit.target_machine_id) {
+                                        let clip = clipboard_manager
+                                            .as_ref()
+                                            .and_then(|cm| cm.read_text().ok().flatten());
                                         let _ = handle.send(WireMessage::FocusEnter {
                                             x: hit.entry_x,
                                             y: hit.entry_y,
-                                            clipboard_text: None,
+                                            clipboard_text: clip,
                                         }).await;
                                     }
 
