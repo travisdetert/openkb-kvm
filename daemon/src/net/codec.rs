@@ -5,6 +5,7 @@ use super::protocol::WireMessage;
 
 /// Length-prefixed bincode codec for wire protocol messages.
 /// Format: [4-byte big-endian length][bincode payload]
+#[derive(Debug)]
 pub struct MessageCodec;
 
 impl Decoder for MessageCodec {
