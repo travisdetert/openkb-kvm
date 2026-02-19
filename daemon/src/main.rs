@@ -115,6 +115,11 @@ fn restart_daemon() -> ! {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Initialize rustls crypto provider.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("Failed to install rustls crypto provider"))?;
+
     // Kill any previous instance before setting up logging (so the message is visible).
     kill_previous_instance();
     write_pid_file();
