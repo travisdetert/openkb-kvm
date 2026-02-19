@@ -1,6 +1,6 @@
 use anyhow::Result;
 use tokio::sync::mpsc;
-use tracing::{debug, error, info};
+use tracing::{debug, info};
 
 use super::capture::InputCapture;
 use super::inject::InputInjector;
@@ -18,7 +18,7 @@ impl MacOSCapture {
 }
 
 impl InputCapture for MacOSCapture {
-    fn start(&mut self, tx: mpsc::Sender<InputEvent>) -> Result<()> {
+    fn start(&mut self, _tx: mpsc::Sender<InputEvent>) -> Result<()> {
         if self.running {
             return Ok(());
         }
