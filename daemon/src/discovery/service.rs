@@ -1,7 +1,7 @@
 use anyhow::Result;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use tokio::sync::mpsc;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 const SERVICE_TYPE: &str = "_openkb-kvm._tcp.local.";
@@ -65,7 +65,8 @@ impl DiscoveryService {
             "",
             self.port,
             properties.as_slice(),
-        )?;
+        )?
+        .enable_addr_auto();
 
         mdns.register(service_info)?;
         info!("Registered mDNS service: {}", instance_name);
@@ -112,7 +113,15 @@ impl DiscoveryService {
                         debug!("Peer removed: {}", fullname);
                         let _ = discovered_tx.blocking_send(DiscoveryEvent::Lost(fullname));
                     }
-                    _ => {}
+                    ServiceEvent::SearchStarted(ty) => {
+                        info!("mDNS search started for: {}", ty);
+                    }
+                    ServiceEvent::ServiceFound(ty, fullname) => {
+                        info!("mDNS service found: {} (type: {})", fullname, ty);
+                    }
+                    other => {
+                        debug!("mDNS event: {:?}", other);
+                    }
                 }
             }
         });
