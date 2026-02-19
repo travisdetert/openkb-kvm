@@ -393,7 +393,7 @@ async fn main() -> Result<()> {
                         for (ip, count) in &failed_handshakes {
                             if *count >= 3 {
                                 warnings.push(format!(
-                                    "Peer at {} failed {} handshakes — likely running incompatible version, needs rebuild",
+                                    "Peer at {} failed {} handshakes — likely running incompatible version, rebuild at your convenience",
                                     ip, count
                                 ));
                             }
