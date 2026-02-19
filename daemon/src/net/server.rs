@@ -1,12 +1,16 @@
+use std::sync::Arc;
+
 use anyhow::Result;
 use futures::{SinkExt, StreamExt};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+use tokio_rustls::TlsAcceptor;
 use tokio_util::codec::Framed;
 use tracing::{error, info, warn};
 
 use super::codec::MessageCodec;
-use super::connection::PeerEvent;
+use super::connection::{PeerEvent, PeerStream};
 use super::protocol::WireMessage;
 
 /// P2P server that listens for incoming peer connections.
@@ -16,6 +20,7 @@ pub struct PeerServer {
     local_hostname: String,
     local_screen_width: u32,
     local_screen_height: u32,
+    tls_acceptor: TlsAcceptor,
 }
 
 impl PeerServer {
@@ -25,27 +30,40 @@ impl PeerServer {
         local_hostname: String,
         local_screen_width: u32,
         local_screen_height: u32,
-    ) -> Self {
-        Self {
+        cert_pem: String,
+        key_pem: String,
+    ) -> Result<Self> {
+        let certs = parse_certs(&cert_pem)?;
+        let key = parse_key(&key_pem)?;
+
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)?;
+
+        let tls_acceptor = TlsAcceptor::from(Arc::new(server_config));
+
+        Ok(Self {
             port,
             local_machine_id,
             local_hostname,
             local_screen_width,
             local_screen_height,
-        }
+            tls_acceptor,
+        })
     }
 
-    /// Run the TCP listener. Accepted connections perform Hello/HelloAck handshake,
-    /// then send a HandshakeComplete event to the coordinator with the framed stream.
+    /// Run the TCP+TLS listener. Accepted connections perform TLS handshake,
+    /// then Hello/HelloAck, then send a HandshakeComplete event to the coordinator.
     pub async fn run(self, coordinator_tx: mpsc::Sender<PeerEvent>) -> Result<()> {
         let listener = TcpListener::bind(format!("0.0.0.0:{}", self.port)).await?;
-        info!("Peer server listening on port {}", self.port);
+        info!("Peer server listening on port {} (TLS enabled)", self.port);
 
         loop {
             let (stream, addr) = listener.accept().await?;
             stream.set_nodelay(true)?;
             info!("Incoming peer connection from {}", addr);
 
+            let acceptor = self.tls_acceptor.clone();
             let coord_tx = coordinator_tx.clone();
             let local_machine_id = self.local_machine_id.clone();
             let local_hostname = self.local_hostname.clone();
@@ -53,8 +71,19 @@ impl PeerServer {
             let local_sh = self.local_screen_height;
 
             tokio::spawn(async move {
+                // TLS handshake.
+                let tls_stream = match acceptor.accept(stream).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        error!("TLS accept from {} failed: {}", addr, e);
+                        return;
+                    }
+                };
+                info!("TLS handshake complete with {}", addr);
+
+                let peer_stream = PeerStream::ServerTls(tls_stream);
                 if let Err(e) = handle_inbound(
-                    stream,
+                    peer_stream,
                     addr.to_string(),
                     local_machine_id,
                     local_hostname,
@@ -72,7 +101,7 @@ impl PeerServer {
 }
 
 async fn handle_inbound(
-    stream: tokio::net::TcpStream,
+    stream: PeerStream,
     addr: String,
     local_machine_id: String,
     local_hostname: String,
@@ -135,4 +164,30 @@ async fn handle_inbound(
         .await;
 
     Ok(())
+}
+
+fn parse_certs(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
+    let mut reader = std::io::Cursor::new(pem.as_bytes());
+    let certs = rustls_pemfile::certs(&mut reader)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if certs.is_empty() {
+        anyhow::bail!("No certificates found in PEM");
+    }
+    Ok(certs)
+}
+
+fn parse_key(pem: &str) -> Result<PrivateKeyDer<'static>> {
+    let mut reader = std::io::Cursor::new(pem.as_bytes());
+    // Try PKCS8 first (what rcgen generates for Ed25519).
+    let keys: Vec<_> = rustls_pemfile::pkcs8_private_keys(&mut reader)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if let Some(key) = keys.into_iter().next() {
+        return Ok(PrivateKeyDer::Pkcs8(key));
+    }
+    // Fallback: try reading as any private key type.
+    let mut reader = std::io::Cursor::new(pem.as_bytes());
+    match rustls_pemfile::private_key(&mut reader)? {
+        Some(key) => Ok(key),
+        None => anyhow::bail!("No private key found in PEM"),
+    }
 }

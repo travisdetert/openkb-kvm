@@ -1,6 +1,9 @@
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Instant;
 
 use futures::{SinkExt, StreamExt};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -10,8 +13,53 @@ use tracing::{error, info, warn};
 use super::codec::MessageCodec;
 use super::protocol::WireMessage;
 
+/// TLS-wrapped stream that can be either a client or server TLS connection.
+pub enum PeerStream {
+    ClientTls(tokio_rustls::client::TlsStream<TcpStream>),
+    ServerTls(tokio_rustls::server::TlsStream<TcpStream>),
+}
+
+impl AsyncRead for PeerStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            PeerStream::ClientTls(s) => Pin::new(s).poll_read(cx, buf),
+            PeerStream::ServerTls(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for PeerStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            PeerStream::ClientTls(s) => Pin::new(s).poll_write(cx, buf),
+            PeerStream::ServerTls(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            PeerStream::ClientTls(s) => Pin::new(s).poll_flush(cx),
+            PeerStream::ServerTls(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            PeerStream::ClientTls(s) => Pin::new(s).poll_shutdown(cx),
+            PeerStream::ServerTls(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
 /// Events sent from peer connection handlers to the coordinator.
-#[derive(Debug)]
 pub enum PeerEvent {
     /// A handshake completed (inbound or outbound). The coordinator should call
     /// `PeerConnectionHandle::spawn` with the framed stream.
@@ -21,7 +69,7 @@ pub enum PeerEvent {
         address: String,
         screen_width: u32,
         screen_height: u32,
-        framed: Framed<TcpStream, MessageCodec>,
+        framed: Framed<PeerStream, MessageCodec>,
     },
     /// A peer has disconnected.
     Disconnected { machine_id: String },
@@ -47,7 +95,7 @@ pub struct PeerConnectionHandle {
 }
 
 impl PeerConnectionHandle {
-    /// Spawn reader/writer tasks for a framed TCP connection that has already
+    /// Spawn reader/writer tasks for a framed TLS connection that has already
     /// completed the Hello/HelloAck handshake.
     pub fn spawn(
         machine_id: String,
@@ -55,10 +103,10 @@ impl PeerConnectionHandle {
         address: String,
         screen_width: u32,
         screen_height: u32,
-        framed: Framed<TcpStream, MessageCodec>,
+        framed: Framed<PeerStream, MessageCodec>,
         coordinator_tx: mpsc::Sender<PeerEvent>,
     ) -> Self {
-        let (sink, mut stream) = framed.split();
+        let (mut sink, mut stream) = framed.split();
 
         // Channel for outbound messages from coordinator → writer task.
         let (write_tx, mut write_rx) = mpsc::channel::<WireMessage>(256);
@@ -99,7 +147,6 @@ impl PeerConnectionHandle {
         // Writer task: receive from coordinator → encode and send to peer.
         let writer_machine_id = machine_id.clone();
         let _writer_task = tokio::spawn(async move {
-            let mut sink = sink;
             while let Some(msg) = write_rx.recv().await {
                 if let Err(e) = sink.send(msg).await {
                     error!("Error writing to peer {}: {}", writer_machine_id, e);
