@@ -184,14 +184,21 @@ async fn main() -> Result<()> {
         broadcast_tx.clone(),
     );
 
-    // Start TCP peer server.
+    // Initialize TLS certificates.
+    let cert_manager = security::cert::CertManager::new()?;
+    let (cert_pem, key_pem, fingerprint) = cert_manager.ensure_cert()?;
+    info!("TLS certificate fingerprint: {}", fingerprint);
+
+    // Start TLS peer server.
     let server = PeerServer::new(
         config.listen_port,
         config.machine_id.clone(),
         hostname.clone(),
         screen_width,
         screen_height,
-    );
+        cert_pem,
+        key_pem,
+    )?;
     let server_peer_tx = peer_event_tx.clone();
     tokio::spawn(async move {
         if let Err(e) = server.run(server_peer_tx).await {
@@ -456,6 +463,11 @@ async fn main() -> Result<()> {
                                     use input::capture::InputCapture;
                                     let _ = injector.warp_cursor(x, y);
                                     let _ = capture.release();
+                                }
+                                #[cfg(target_os = "macos")]
+                                {
+                                    input::visual::flash_screen();
+                                    input::visual::enlarge_cursor_briefly();
                                 }
                                 info!("Focus received - now controlling locally");
                             }

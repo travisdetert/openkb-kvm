@@ -3,6 +3,8 @@ pub mod capture;
 pub mod inject;
 
 #[cfg(target_os = "macos")]
+pub mod visual;
+#[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "linux")]
 pub mod linux;

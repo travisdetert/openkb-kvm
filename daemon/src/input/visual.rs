@@ -1,0 +1,108 @@
+use std::ffi::c_void;
+use std::thread;
+use std::time::Duration;
+use tracing::warn;
+
+type CGError = i32;
+type CGDisplayFadeReservationToken = u32;
+type CGDisplayFadeInterval = f32;
+type CGDisplayBlendFraction = f32;
+
+const CG_ERROR_SUCCESS: CGError = 0;
+const CG_DISPLAY_FADE_RESERVATION_INVALID_TOKEN: CGDisplayFadeReservationToken = 0;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGAcquireDisplayFadeReservation(
+        seconds: CGDisplayFadeInterval,
+        token: *mut CGDisplayFadeReservationToken,
+    ) -> CGError;
+    fn CGDisplayFade(
+        token: CGDisplayFadeReservationToken,
+        duration: CGDisplayFadeInterval,
+        start_blend: CGDisplayBlendFraction,
+        end_blend: CGDisplayBlendFraction,
+        red: f32,
+        green: f32,
+        blue: f32,
+        synchronous: i32,
+    ) -> CGError;
+    fn CGReleaseDisplayFadeReservation(token: CGDisplayFadeReservationToken) -> CGError;
+}
+
+// CGSSetCursorScale lives in the private SkyLight framework — load via dlopen.
+unsafe fn set_cursor_scale(scale: f32) -> bool {
+    extern "C" {
+        fn dlopen(path: *const u8, mode: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
+    }
+    const RTLD_LAZY: i32 = 0x1;
+
+    let handle = dlopen(
+        b"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight\0".as_ptr(),
+        RTLD_LAZY,
+    );
+    if handle.is_null() {
+        return false;
+    }
+
+    let main_conn_fn = dlsym(handle, b"CGSMainConnectionID\0".as_ptr());
+    let set_scale_fn = dlsym(handle, b"CGSSetCursorScale\0".as_ptr());
+    if main_conn_fn.is_null() || set_scale_fn.is_null() {
+        return false;
+    }
+
+    let cgs_main: extern "C" fn() -> i32 = std::mem::transmute(main_conn_fn);
+    let cgs_set_scale: extern "C" fn(i32, f32) = std::mem::transmute(set_scale_fn);
+
+    let cid = cgs_main();
+    cgs_set_scale(cid, scale);
+    true
+}
+
+/// Brief white screen flash to signal focus arrival.
+pub fn flash_screen() {
+    thread::spawn(|| {
+        unsafe {
+            let mut token: CGDisplayFadeReservationToken = CG_DISPLAY_FADE_RESERVATION_INVALID_TOKEN;
+            let err = CGAcquireDisplayFadeReservation(2.0, &mut token);
+            if err != CG_ERROR_SUCCESS || token == CG_DISPLAY_FADE_RESERVATION_INVALID_TOKEN {
+                warn!("Failed to acquire display fade reservation: {}", err);
+                return;
+            }
+
+            // Fade in: transparent → translucent white
+            let err = CGDisplayFade(token, 0.1, 0.0, 0.15, 1.0, 1.0, 1.0, 1);
+            if err != CG_ERROR_SUCCESS {
+                warn!("CGDisplayFade (in) failed: {}", err);
+                CGReleaseDisplayFadeReservation(token);
+                return;
+            }
+
+            // Fade out: translucent white → transparent
+            let err = CGDisplayFade(token, 0.15, 0.15, 0.0, 1.0, 1.0, 1.0, 1);
+            if err != CG_ERROR_SUCCESS {
+                warn!("CGDisplayFade (out) failed: {}", err);
+            }
+
+            CGReleaseDisplayFadeReservation(token);
+        }
+    });
+}
+
+/// Temporarily enlarge cursor to 3x, then animate back to 1x.
+pub fn enlarge_cursor_briefly() {
+    thread::spawn(|| {
+        unsafe {
+            if !set_cursor_scale(3.0) {
+                warn!("Failed to load SkyLight cursor scale API");
+                return;
+            }
+
+            for &scale in &[2.5_f32, 2.0, 1.5, 1.0] {
+                thread::sleep(Duration::from_millis(100));
+                set_cursor_scale(scale);
+            }
+        }
+    });
+}
