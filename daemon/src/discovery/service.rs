@@ -50,12 +50,12 @@ impl DiscoveryService {
             properties.push(("group_id".to_string(), gid.to_string()));
         }
 
-        // mDNS requires hostname to end with ".local."
+        // mDNS requires the hostname to end with ".local."
         let mdns_hostname = if self.hostname.ends_with(".local.") {
             self.hostname.clone()
         } else {
-            let short = self.hostname.split('.').next().unwrap_or(&self.hostname);
-            format!("{}.local.", short)
+            let base = self.hostname.split('.').next().unwrap_or(&self.hostname);
+            format!("{}.local.", base)
         };
 
         let service_info = ServiceInfo::new(
