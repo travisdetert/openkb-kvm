@@ -99,6 +99,20 @@ fn remove_pid_file() {
     let _ = std::fs::remove_file(pid_file_path());
 }
 
+/// Re-exec the daemon binary. Spawns a new process from the same exe path,
+/// then exits. The new process calls `kill_previous_instance()` on startup
+/// for a clean handoff.
+fn restart_daemon() -> ! {
+    let exe = std::env::current_exe().expect("failed to get current exe path");
+    let args: Vec<String> = std::env::args().collect();
+    info!("Re-execing: {:?} {:?}", exe, &args[1..]);
+    std::process::Command::new(&exe)
+        .args(&args[1..])
+        .spawn()
+        .expect("failed to spawn new daemon process");
+    std::process::exit(0);
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // Kill any previous instance before setting up logging (so the message is visible).
@@ -286,6 +300,21 @@ async fn main() -> Result<()> {
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id }).await;
                         }
                     }
+                    UiRequest::BroadcastRestart => {
+                        info!("BroadcastRestart requested — notifying all peers");
+                        for handle in connections.values() {
+                            let _ = handle.send(WireMessage::RestartRequest).await;
+                        }
+                        info!("Restart request sent to {} peers, re-execing self", connections.len());
+                        #[cfg(target_os = "macos")]
+                        {
+                            use input::capture::InputCapture;
+                            let _ = capture.release();
+                        }
+                        let _ = std::fs::remove_file(&config.ipc_socket_path);
+                        remove_pid_file();
+                        restart_daemon();
+                    }
                     _ => {
                         handler.handle(request).await;
                     }
@@ -432,6 +461,17 @@ async fn main() -> Result<()> {
                             }
                             WireMessage::FocusLeave => {
                                 debug!("FocusLeave from {}", machine_id);
+                            }
+                            WireMessage::RestartRequest => {
+                                info!("RestartRequest received from peer {} — re-execing", machine_id);
+                                #[cfg(target_os = "macos")]
+                                {
+                                    use input::capture::InputCapture;
+                                    let _ = capture.release();
+                                }
+                                let _ = std::fs::remove_file(&config.ipc_socket_path);
+                                remove_pid_file();
+                                restart_daemon();
                             }
                             _ => {
                                 debug!("Unhandled message from {}: {:?}", machine_id, message);

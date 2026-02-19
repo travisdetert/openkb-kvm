@@ -38,6 +38,8 @@ pub enum UiRequest {
     },
     /// [Test only] Simulate a peer disconnecting.
     SimulatePeerDisconnect { machine_id: String },
+    /// Broadcast restart to all peers and re-exec self.
+    BroadcastRestart,
 }
 
 /// Messages sent from the daemon to the UI.

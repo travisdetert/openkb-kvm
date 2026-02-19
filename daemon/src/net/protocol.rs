@@ -82,6 +82,9 @@ pub enum WireMessage {
         screens: Vec<ScreenInfo>,
         lamport_clock: u64,
     },
+
+    // -- Lifecycle --
+    RestartRequest,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
