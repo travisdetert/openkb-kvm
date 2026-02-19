@@ -1,26 +1,36 @@
 #![allow(dead_code)]
 
+mod clipboard;
 mod config;
-mod ipc;
-mod input;
-mod net;
 mod discovery;
 mod group;
+mod input;
+mod ipc;
+mod net;
 mod screen;
-mod transfer;
 mod security;
-mod clipboard;
+mod transfer;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::Parser;
 use tokio::sync::mpsc;
-use tracing::{info, warn, error};
+use tracing::{debug, error, info, warn};
 
 use config::Config;
 use discovery::service::{DiscoveryEvent, DiscoveryService};
+use input::types::InputEvent;
 use ipc::handler::RequestHandler;
 use ipc::protocol::{DaemonEvent, PeerInfo};
 use ipc::IpcServer;
+use net::connection::{PeerConnectionHandle, PeerEvent};
+use net::protocol::WireMessage;
+use net::server::PeerServer;
+use screen::arrangement::ScreenArrangement;
+use screen::edge::detect_edge_hit;
 
 #[derive(Parser, Debug)]
 #[command(name = "openkb-kvm", about = "Cross-platform keyboard/mouse sharing daemon")]
@@ -38,8 +48,63 @@ struct Args {
     no_discovery: bool,
 }
 
+/// Focus state machine.
+#[derive(Debug, Clone)]
+enum FocusState {
+    /// Controlling this local machine.
+    Local,
+    /// Sending input to a remote peer.
+    Remote(String),
+}
+
+fn pid_file_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("~/.config"))
+        .join("openkb-kvm")
+        .join("daemon.pid")
+}
+
+/// Kill any previously running daemon instance and clean up stale state.
+fn kill_previous_instance() {
+    let pid_path = pid_file_path();
+    if let Ok(contents) = std::fs::read_to_string(&pid_path) {
+        if let Ok(pid) = contents.trim().parse::<i32>() {
+            unsafe {
+                if libc::kill(pid, 0) == 0 {
+                    eprintln!("Killing previous daemon instance (pid {})", pid);
+                    libc::kill(pid, libc::SIGTERM);
+                    // Give it a moment to shut down.
+                    std::thread::sleep(Duration::from_millis(500));
+                    // Force kill if still alive.
+                    if libc::kill(pid, 0) == 0 {
+                        libc::kill(pid, libc::SIGKILL);
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&pid_path);
+    }
+}
+
+fn write_pid_file() {
+    let pid_path = pid_file_path();
+    if let Some(parent) = pid_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&pid_path, std::process::id().to_string());
+}
+
+fn remove_pid_file() {
+    let _ = std::fs::remove_file(pid_file_path());
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Kill any previous instance before setting up logging (so the message is visible).
+    kill_previous_instance();
+    write_pid_file();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -61,9 +126,19 @@ async fn main() -> Result<()> {
         .map(|h| h.to_string_lossy().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
 
+    // Detect actual screen size on macOS.
+    #[cfg(target_os = "macos")]
+    let (screen_width, screen_height) = {
+        let injector = input::macos::MacOSInjector::new();
+        use input::inject::InputInjector;
+        injector.screen_size().unwrap_or((config.screen_width, config.screen_height))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (screen_width, screen_height) = (config.screen_width, config.screen_height);
+
     info!(
-        "OpenKB-KVM daemon starting (machine_id={}, hostname={}, port={})",
-        config.machine_id, hostname, config.listen_port
+        "OpenKB-KVM daemon starting (machine_id={}, hostname={}, port={}, screen={}x{})",
+        config.machine_id, hostname, config.listen_port, screen_width, screen_height
     );
 
     // Channel for UI requests → coordinator.
@@ -71,6 +146,12 @@ async fn main() -> Result<()> {
 
     // Channel for coordinator → UI broadcast.
     let (broadcast_tx, broadcast_rx) = mpsc::channel(256);
+
+    // Channel for peer events → coordinator.
+    let (peer_event_tx, mut peer_event_rx) = mpsc::channel(256);
+
+    // Channel for captured input events → coordinator.
+    let (input_event_tx, mut input_event_rx) = mpsc::channel::<InputEvent>(1024);
 
     // Start IPC server.
     let ipc_server = IpcServer::new(config.ipc_socket_path.clone(), ui_request_tx);
@@ -82,12 +163,27 @@ async fn main() -> Result<()> {
         }
     });
 
-    // Request handler (coordinator).
+    // Request handler (coordinator for UI requests).
     let handler = RequestHandler::new(
         config.machine_id.clone(),
         hostname.clone(),
         broadcast_tx.clone(),
     );
+
+    // Start TCP peer server.
+    let server = PeerServer::new(
+        config.listen_port,
+        config.machine_id.clone(),
+        hostname.clone(),
+        screen_width,
+        screen_height,
+    );
+    let server_peer_tx = peer_event_tx.clone();
+    tokio::spawn(async move {
+        if let Err(e) = server.run(server_peer_tx).await {
+            error!("Peer server error: {}", e);
+        }
+    });
 
     // Start mDNS discovery.
     let mut discovery_rx: Option<mpsc::Receiver<DiscoveryEvent>> = None;
@@ -112,14 +208,239 @@ async fn main() -> Result<()> {
         info!("mDNS discovery disabled");
     }
 
-    // Coordinator event loop.
+    // Start input capture.
+    #[cfg(target_os = "macos")]
+    let mut capture = {
+        let mut cap = input::macos::MacOSCapture::new();
+        use input::capture::InputCapture;
+        if let Err(e) = cap.start(input_event_tx) {
+            warn!("Failed to start input capture: {}. Input sharing will not work.", e);
+        }
+        cap
+    };
+
+    #[cfg(target_os = "macos")]
+    let injector = input::macos::MacOSInjector::new();
+
+    // Coordinator state.
     let peers = handler.peers();
+    let mut connections: HashMap<String, PeerConnectionHandle> = HashMap::new();
+    let mut arrangement = ScreenArrangement::new();
+    let mut focus = FocusState::Local;
+    let mut connecting: HashSet<String> = HashSet::new(); // machine_ids we're currently connecting to
+    let mut discovered_addresses: HashMap<String, String> = HashMap::new(); // machine_id → address
+
+    // Add local screen to arrangement.
+    arrangement.set_screen(
+        config.machine_id.clone(),
+        0,
+        0,
+        screen_width,
+        screen_height,
+    );
+
+    // Edge detection / heartbeat timers.
+    let mut edge_check_interval = tokio::time::interval(Duration::from_millis(16));
+    let mut heartbeat_interval = tokio::time::interval(Duration::from_secs(2));
+    let mut watchdog_interval = tokio::time::interval(Duration::from_secs(1));
+    let mut last_edge_transition = Instant::now();
+
     info!("Daemon ready, entering coordinator loop");
+
     loop {
         tokio::select! {
+            // UI requests.
             Some(request) = ui_request_rx.recv() => {
-                handler.handle(request).await;
+                use ipc::protocol::UiRequest;
+                match &request {
+                    UiRequest::ConnectPeer { address } => {
+                        let address = address.clone();
+                        let mid = config.machine_id.clone();
+                        let hn = hostname.clone();
+                        let ptx = peer_event_tx.clone();
+                        info!("Manual connect to {}", address);
+                        tokio::spawn(async move {
+                            if let Err(e) = net::client::connect_to_peer(
+                                &address, &mid, &hn, screen_width, screen_height, ptx,
+                            ).await {
+                                error!("Failed to connect to {}: {}", address, e);
+                            }
+                        });
+                    }
+                    UiRequest::DisconnectPeer { machine_id } => {
+                        let machine_id = machine_id.clone();
+                        info!("Disconnecting peer {}", machine_id);
+                        if let Some(handle) = connections.remove(&machine_id) {
+                            drop(handle);
+                            arrangement.remove_screen(&machine_id);
+                            if let FocusState::Remote(ref id) = focus {
+                                if id == &machine_id {
+                                    focus = FocusState::Local;
+                                    #[cfg(target_os = "macos")]
+                                    { use input::capture::InputCapture; let _ = capture.release(); }
+                                    info!("Focus returned to local (peer disconnected)");
+                                }
+                            }
+                            peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
+                            let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id }).await;
+                        }
+                    }
+                    _ => {
+                        handler.handle(request).await;
+                    }
+                }
             }
+
+            // Peer events from connection handlers.
+            Some(event) = peer_event_rx.recv() => {
+                match event {
+                    PeerEvent::HandshakeComplete {
+                        machine_id,
+                        hostname: peer_hostname,
+                        address,
+                        screen_width: peer_sw,
+                        screen_height: peer_sh,
+                        framed,
+                    } => {
+                        // Don't connect to ourselves or duplicate.
+                        if machine_id == config.machine_id || connections.contains_key(&machine_id) {
+                            info!("Skipping duplicate/self connection for {}", machine_id);
+                            continue;
+                        }
+
+                        info!("Peer connected: {} ({}) at {} - {}x{}", peer_hostname, machine_id, address, peer_sw, peer_sh);
+
+                        let handle = PeerConnectionHandle::spawn(
+                            machine_id.clone(),
+                            peer_hostname.clone(),
+                            address.clone(),
+                            peer_sw,
+                            peer_sh,
+                            framed,
+                            peer_event_tx.clone(),
+                        );
+                        connections.insert(machine_id.clone(), handle);
+                        connecting.remove(&machine_id);
+
+                        // Auto-position: place to the right of all existing screens.
+                        let max_x = arrangement.screens.values()
+                            .map(|s| s.x + s.width as i32)
+                            .max()
+                            .unwrap_or(0);
+                        arrangement.set_screen(machine_id.clone(), max_x, 0, peer_sw, peer_sh);
+                        info!("Screen arrangement: {} at x={}", machine_id, max_x);
+
+                        // Update peer info.
+                        let peer_info = PeerInfo {
+                            machine_id: machine_id.clone(),
+                            hostname: peer_hostname.clone(),
+                            address,
+                            connected: true,
+                            group_id: None,
+                            screen_width: peer_sw,
+                            screen_height: peer_sh,
+                        };
+                        peers.lock().await.insert(machine_id.clone(), peer_info.clone());
+                        let _ = broadcast_tx.send(DaemonEvent::PeerConnected(peer_info)).await;
+                    }
+
+                    PeerEvent::Disconnected { machine_id } => {
+                        if let Some(handle) = connections.remove(&machine_id) {
+                            warn!("Peer disconnected: {} ({})", handle.hostname, machine_id);
+                            arrangement.remove_screen(&machine_id);
+
+                            // If focus was on this peer, return to local.
+                            if let FocusState::Remote(ref id) = focus {
+                                if id == &machine_id {
+                                    focus = FocusState::Local;
+                                    #[cfg(target_os = "macos")]
+                                    { use input::capture::InputCapture; let _ = capture.release(); }
+                                    info!("Focus returned to local (peer disconnected)");
+                                }
+                            }
+
+                            peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
+                            let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id: machine_id.clone() }).await;
+
+                            // Try reconnect if peer is still discovered.
+                            if discovered_addresses.contains_key(&machine_id) {
+                                let addr = discovered_addresses[&machine_id].clone();
+                                let mid = config.machine_id.clone();
+                                let hn = hostname.clone();
+                                let ptx = peer_event_tx.clone();
+                                let reconnect_mid = machine_id.clone();
+                                if !connecting.contains(&reconnect_mid) {
+                                    connecting.insert(reconnect_mid);
+                                    info!("Will try to reconnect to {} at {} in 3s", machine_id, addr);
+                                    tokio::spawn(async move {
+                                        tokio::time::sleep(Duration::from_secs(3)).await;
+                                        if let Err(e) = net::client::connect_to_peer(
+                                            &addr, &mid, &hn, screen_width, screen_height, ptx,
+                                        ).await {
+                                            warn!("Reconnect to {} failed: {}", addr, e);
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
+
+                    PeerEvent::Message { machine_id, message } => {
+                        match message {
+                            WireMessage::Ping(ts) => {
+                                if let Some(handle) = connections.get_mut(&machine_id) {
+                                    handle.update_heartbeat();
+                                    let _ = handle.send(WireMessage::Pong(ts)).await;
+                                }
+                            }
+                            WireMessage::Pong(ts) => {
+                                if let Some(handle) = connections.get_mut(&machine_id) {
+                                    handle.update_heartbeat();
+                                    let rtt = {
+                                        let now = std::time::SystemTime::now()
+                                            .duration_since(std::time::UNIX_EPOCH)
+                                            .unwrap_or_default()
+                                            .as_millis() as u64;
+                                        now.saturating_sub(ts)
+                                    };
+                                    debug!("Pong from {} (RTT: {}ms)", machine_id, rtt);
+                                }
+                            }
+                            WireMessage::Input(input_event) => {
+                                // Inject received input event locally.
+                                #[cfg(target_os = "macos")]
+                                {
+                                    use input::inject::InputInjector;
+                                    if let Err(e) = injector.inject(&input_event) {
+                                        warn!("Failed to inject input: {}", e);
+                                    }
+                                }
+                            }
+                            WireMessage::FocusEnter { x, y, .. } => {
+                                info!("FocusEnter from {} at ({}, {})", machine_id, x, y);
+                                // Peer is sending us focus - we become the active machine.
+                                focus = FocusState::Local;
+                                #[cfg(target_os = "macos")]
+                                {
+                                    use input::inject::InputInjector;
+                                    use input::capture::InputCapture;
+                                    let _ = injector.warp_cursor(x, y);
+                                    let _ = capture.release();
+                                }
+                                info!("Focus received - now controlling locally");
+                            }
+                            WireMessage::FocusLeave => {
+                                debug!("FocusLeave from {}", machine_id);
+                            }
+                            _ => {
+                                debug!("Unhandled message from {}: {:?}", machine_id, message);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Discovery events.
             Some(event) = async {
                 match discovery_rx.as_mut() {
                     Some(rx) => rx.recv().await,
@@ -129,22 +450,42 @@ async fn main() -> Result<()> {
                 match event {
                     DiscoveryEvent::Found(peer) => {
                         info!("Peer discovered via mDNS: {} at {}:{}", peer.hostname, peer.address, peer.port);
+                        let address = format!("{}:{}", peer.address, peer.port);
                         let peer_info = PeerInfo {
                             machine_id: peer.machine_id.clone(),
                             hostname: peer.hostname.clone(),
-                            address: format!("{}:{}", peer.address, peer.port),
+                            address: address.clone(),
                             connected: false,
                             group_id: peer.group_id,
                             screen_width: 0,
                             screen_height: 0,
                         };
                         peers.lock().await.insert(peer.machine_id.clone(), peer_info.clone());
+                        discovered_addresses.insert(peer.machine_id.clone(), address.clone());
                         let _ = broadcast_tx.send(DaemonEvent::PeerDiscovered(peer_info)).await;
+
+                        // Auto-connect to discovered peers.
+                        if !connections.contains_key(&peer.machine_id)
+                            && !connecting.contains(&peer.machine_id)
+                            && peer.machine_id != config.machine_id
+                        {
+                            connecting.insert(peer.machine_id.clone());
+                            let mid = config.machine_id.clone();
+                            let hn = hostname.clone();
+                            let ptx = peer_event_tx.clone();
+                            info!("Auto-connecting to discovered peer {} at {}", peer.hostname, address);
+                            tokio::spawn(async move {
+                                if let Err(e) = net::client::connect_to_peer(
+                                    &address, &mid, &hn, screen_width, screen_height, ptx,
+                                ).await {
+                                    warn!("Auto-connect to {} failed: {}", address, e);
+                                }
+                            });
+                        }
                     }
                     DiscoveryEvent::Lost(fullname) => {
                         warn!("Peer lost via mDNS: {}", fullname);
                         let mut peers_guard = peers.lock().await;
-                        // Match by machine_id prefix (used in mDNS instance name) or hostname.
                         let lost_id = peers_guard
                             .iter()
                             .find(|(_, p)| {
@@ -154,6 +495,8 @@ async fn main() -> Result<()> {
                             .map(|(id, _)| id.clone());
                         if let Some(machine_id) = lost_id {
                             peers_guard.remove(&machine_id);
+                            discovered_addresses.remove(&machine_id);
+                            connecting.remove(&machine_id);
                             drop(peers_guard);
                             let _ = broadcast_tx
                                 .send(DaemonEvent::PeerLost { machine_id })
@@ -162,10 +505,164 @@ async fn main() -> Result<()> {
                     }
                 }
             }
+
+            // Input events from local capture.
+            Some(input_event) = input_event_rx.recv() => {
+                match &focus {
+                    FocusState::Local => {
+                        // Local focus: input events are processed locally (nothing to do).
+                    }
+                    FocusState::Remote(target_id) => {
+                        // Forward input to remote peer.
+                        if let Some(handle) = connections.get(target_id) {
+                            let _ = handle.send(WireMessage::Input(input_event)).await;
+                        }
+                    }
+                }
+            }
+
+            // Edge detection polling (when focus is local).
+            _ = edge_check_interval.tick() => {
+                if let FocusState::Local = &focus {
+                    if connections.is_empty() {
+                        continue;
+                    }
+
+                    // Debounce: require 100ms since last transition.
+                    if last_edge_transition.elapsed() < Duration::from_millis(100) {
+                        continue;
+                    }
+
+                    #[cfg(target_os = "macos")]
+                    {
+                        use input::inject::InputInjector;
+                        if let Ok((cx, cy)) = injector.cursor_position() {
+                            if let Some(hit) = detect_edge_hit(
+                                &arrangement,
+                                &config.machine_id,
+                                cx,
+                                cy,
+                            ) {
+                                if connections.contains_key(&hit.target_machine_id) {
+                                    info!(
+                                        "Edge hit! {} edge → peer {} at ({}, {})",
+                                        format!("{:?}", hit.edge),
+                                        hit.target_machine_id,
+                                        hit.entry_x,
+                                        hit.entry_y
+                                    );
+
+                                    // Send FocusEnter to target peer.
+                                    if let Some(handle) = connections.get(&hit.target_machine_id) {
+                                        let _ = handle.send(WireMessage::FocusEnter {
+                                            x: hit.entry_x,
+                                            y: hit.entry_y,
+                                            clipboard_text: None,
+                                        }).await;
+                                    }
+
+                                    // Transition to Remote focus.
+                                    focus = FocusState::Remote(hit.target_machine_id.clone());
+                                    last_edge_transition = Instant::now();
+
+                                    // Warp cursor back from edge to prevent getting stuck.
+                                    let local_screen = arrangement.screens.get(&config.machine_id);
+                                    if let Some(ls) = local_screen {
+                                        let warp_x = ls.x + ls.width as i32 / 2;
+                                        let warp_y = ls.y + ls.height as i32 / 2;
+                                        let _ = injector.warp_cursor(warp_x, warp_y);
+                                    }
+
+                                    // Grab input to suppress local events.
+                                    use input::capture::InputCapture;
+                                    let _ = capture.grab();
+
+                                    // Release all modifier keys on the remote to prevent stuck keys.
+                                    if let Some(handle) = connections.get(&hit.target_machine_id) {
+                                        let mods = input::types::Modifiers::default();
+                                        for keycode in [56u16, 59, 55, 58] {
+                                            // Shift, Control, Command, Option (macOS keycodes)
+                                            let _ = handle.send(WireMessage::Input(
+                                                InputEvent::KeyUp { keycode, modifiers: mods }
+                                            )).await;
+                                        }
+                                    }
+
+                                    info!("Focus transferred to {}", hit.target_machine_id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Heartbeat: send Ping to all connected peers.
+            _ = heartbeat_interval.tick() => {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                for handle in connections.values() {
+                    let _ = handle.send(WireMessage::Ping(now_ms)).await;
+                }
+            }
+
+            // Watchdog: check for timed-out peers.
+            _ = watchdog_interval.tick() => {
+                let timed_out: Vec<String> = connections
+                    .iter()
+                    .filter(|(_, h)| !h.is_alive())
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for machine_id in timed_out {
+                    warn!("Peer {} timed out (no heartbeat for >6s)", machine_id);
+                    if let Some(handle) = connections.remove(&machine_id) {
+                        arrangement.remove_screen(&machine_id);
+
+                        if let FocusState::Remote(ref id) = focus {
+                            if id == &machine_id {
+                                focus = FocusState::Local;
+                                #[cfg(target_os = "macos")]
+                                { use input::capture::InputCapture; let _ = capture.release(); }
+                                info!("Focus returned to local (peer timed out)");
+                            }
+                        }
+
+                        peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
+                        let _ = broadcast_tx
+                            .send(DaemonEvent::PeerDisconnected { machine_id: machine_id.clone() })
+                            .await;
+
+                        // Try reconnect if still discovered.
+                        if discovered_addresses.contains_key(&machine_id) {
+                            let addr = discovered_addresses[&machine_id].clone();
+                            let mid = config.machine_id.clone();
+                            let hn = hostname.clone();
+                            let ptx = peer_event_tx.clone();
+                            if !connecting.contains(&machine_id) {
+                                connecting.insert(machine_id.clone());
+                                info!("Will try to reconnect to {} at {} in 3s", machine_id, addr);
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_secs(3)).await;
+                                    if let Err(e) = net::client::connect_to_peer(
+                                        &addr, &mid, &hn, screen_width, screen_height, ptx,
+                                    ).await {
+                                        warn!("Reconnect to {} failed: {}", addr, e);
+                                    }
+                                });
+                            }
+                        }
+
+                        drop(handle);
+                    }
+                }
+            }
+
+            // Ctrl+C shutdown.
             _ = tokio::signal::ctrl_c() => {
                 info!("Shutting down...");
-                // Clean up socket file.
                 let _ = std::fs::remove_file(&config.ipc_socket_path);
+                remove_pid_file();
                 break;
             }
         }

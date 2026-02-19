@@ -1,59 +1,328 @@
 use anyhow::Result;
+use core_foundation::base::TCFType;
+use core_graphics::event::{
+    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
+};
+use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+use core_graphics::display::{CGDisplay, CGPoint};
+use foreign_types_shared::ForeignType;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info};
 
 use super::capture::InputCapture;
 use super::inject::InputInjector;
-use super::types::InputEvent;
+use super::types::{InputEvent, Modifiers, MouseButton};
 
 /// macOS input capture using CGEventTap.
 pub struct MacOSCapture {
-    running: bool,
+    running: Arc<AtomicBool>,
+    grabbing: Arc<AtomicBool>,
 }
 
 impl MacOSCapture {
     pub fn new() -> Self {
-        Self { running: false }
+        Self {
+            running: Arc::new(AtomicBool::new(false)),
+            grabbing: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 
 impl InputCapture for MacOSCapture {
     fn start(&mut self, tx: mpsc::Sender<InputEvent>) -> Result<()> {
-        if self.running {
+        if self.running.load(Ordering::SeqCst) {
             return Ok(());
         }
-        self.running = true;
-        info!("macOS input capture started (CGEventTap)");
+        self.running.store(true, Ordering::SeqCst);
+        info!("macOS input capture starting (CGEventTap)");
 
-        // CGEventTap implementation will be added when we integrate with
-        // core-graphics in Phase 2. For now this is a stub that will be
-        // replaced with the actual event tap loop.
+        let running = self.running.clone();
+        let grabbing = self.grabbing.clone();
+
         std::thread::spawn(move || {
-            info!("CGEventTap thread started (stub - real implementation in Phase 2)");
-            // The real implementation will:
-            // 1. Create a CGEventTap for keyboard + mouse events
-            // 2. Convert CGEvent types to our InputEvent types
-            // 3. Send events through the mpsc channel
-            // 4. Run CFRunLoop to process events
+            run_event_tap(tx, running, grabbing);
         });
 
         Ok(())
     }
 
     fn stop(&mut self) -> Result<()> {
-        self.running = false;
+        self.running.store(false, Ordering::SeqCst);
         info!("macOS input capture stopped");
         Ok(())
     }
 
     fn grab(&mut self) -> Result<()> {
+        self.grabbing.store(true, Ordering::SeqCst);
         info!("macOS input grab enabled");
         Ok(())
     }
 
     fn release(&mut self) -> Result<()> {
+        self.grabbing.store(false, Ordering::SeqCst);
         info!("macOS input grab released");
         Ok(())
+    }
+}
+
+// Raw FFI declarations for CGEventTap functions not exposed by core-graphics 0.24.
+mod ffi {
+    use core_foundation::mach_port::CFMachPortRef;
+    use core_foundation::runloop::CFRunLoopSourceRef;
+    use std::ffi::c_void;
+
+    pub type CGEventTapProxy = *mut c_void;
+    pub type CGEventRef = *mut c_void;
+    pub type CGEventMask = u64;
+
+    pub type CGEventTapCallback = unsafe extern "C" fn(
+        proxy: CGEventTapProxy,
+        event_type: u32,
+        event: CGEventRef,
+        user_info: *mut c_void,
+    ) -> CGEventRef;
+
+    extern "C" {
+        pub fn CGEventTapCreate(
+            tap: u32,
+            place: u32,
+            options: u32,
+            events_of_interest: CGEventMask,
+            callback: CGEventTapCallback,
+            user_info: *mut c_void,
+        ) -> CFMachPortRef;
+
+        pub fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    }
+
+    extern "C" {
+        pub fn CFMachPortCreateRunLoopSource(
+            allocator: *const c_void,
+            port: CFMachPortRef,
+            order: i64,
+        ) -> CFRunLoopSourceRef;
+
+        pub fn CFRunLoopAddSource(
+            rl: *const c_void,
+            source: CFRunLoopSourceRef,
+            mode: *const c_void,
+        );
+    }
+}
+
+struct TapState {
+    tx: mpsc::Sender<InputEvent>,
+    grabbing: Arc<AtomicBool>,
+    last_mouse_x: f64,
+    last_mouse_y: f64,
+}
+
+fn run_event_tap(
+    tx: mpsc::Sender<InputEvent>,
+    running: Arc<AtomicBool>,
+    grabbing: Arc<AtomicBool>,
+) {
+    use core_foundation::runloop::CFRunLoop;
+
+    let event_mask: u64 = (1 << CGEventType::KeyDown as u64)
+        | (1 << CGEventType::KeyUp as u64)
+        | (1 << CGEventType::FlagsChanged as u64)
+        | (1 << CGEventType::MouseMoved as u64)
+        | (1 << CGEventType::LeftMouseDown as u64)
+        | (1 << CGEventType::LeftMouseUp as u64)
+        | (1 << CGEventType::RightMouseDown as u64)
+        | (1 << CGEventType::RightMouseUp as u64)
+        | (1 << CGEventType::OtherMouseDown as u64)
+        | (1 << CGEventType::OtherMouseUp as u64)
+        | (1 << CGEventType::ScrollWheel as u64)
+        | (1 << CGEventType::LeftMouseDragged as u64)
+        | (1 << CGEventType::RightMouseDragged as u64)
+        | (1 << CGEventType::OtherMouseDragged as u64);
+
+    let state = Box::new(TapState {
+        tx,
+        grabbing,
+        last_mouse_x: 0.0,
+        last_mouse_y: 0.0,
+    });
+    let state_ptr = Box::into_raw(state);
+
+    unsafe extern "C" fn callback(
+        _proxy: ffi::CGEventTapProxy,
+        event_type_raw: u32,
+        cg_event: ffi::CGEventRef,
+        user_info: *mut std::ffi::c_void,
+    ) -> ffi::CGEventRef {
+        let state = &mut *(user_info as *mut TapState);
+
+        let event_type: CGEventType = std::mem::transmute(event_type_raw);
+
+        // Wrap the raw pointer in a CGEvent without taking ownership.
+        let event = CGEvent::from_ptr(cg_event as *mut _);
+
+        let input_event = convert_event(event_type, &event, state);
+
+        // Don't drop the CGEvent - we don't own it.
+        std::mem::forget(event);
+
+        if let Some(input_event) = input_event {
+            let _ = state.tx.blocking_send(input_event);
+
+            if state.grabbing.load(Ordering::SeqCst) {
+                return std::ptr::null_mut();
+            }
+        }
+
+        cg_event
+    }
+
+    unsafe {
+        let tap = ffi::CGEventTapCreate(
+            CGEventTapLocation::Session as u32,
+            0, // kCGHeadInsertEventTap
+            0, // kCGEventTapOptionDefault
+            event_mask,
+            callback,
+            state_ptr as *mut std::ffi::c_void,
+        );
+
+        if tap.is_null() {
+            error!(
+                "Failed to create CGEventTap. Make sure Accessibility permission is granted \
+                 in System Settings > Privacy & Security > Accessibility."
+            );
+            let _ = Box::from_raw(state_ptr);
+            return;
+        }
+
+        info!("CGEventTap created successfully");
+
+        let source = ffi::CFMachPortCreateRunLoopSource(
+            std::ptr::null(),
+            tap,
+            0,
+        );
+
+        let run_loop = CFRunLoop::get_current();
+        ffi::CFRunLoopAddSource(
+            run_loop.as_concrete_TypeRef() as *const _,
+            source,
+            core_foundation::runloop::kCFRunLoopCommonModes as *const _,
+        );
+        ffi::CGEventTapEnable(tap, true);
+
+        info!("CGEventTap running on CFRunLoop");
+
+        while running.load(Ordering::SeqCst) {
+            CFRunLoop::run_in_mode(
+                core_foundation::runloop::kCFRunLoopDefaultMode,
+                Duration::from_millis(100),
+                false,
+            );
+        }
+
+        ffi::CGEventTapEnable(tap, false);
+        core_foundation::base::CFRelease(source as *const _);
+        core_foundation::base::CFRelease(tap as *const _);
+        let _ = Box::from_raw(state_ptr);
+        info!("CGEventTap stopped");
+    }
+}
+
+fn convert_event(
+    event_type: CGEventType,
+    event: &CGEvent,
+    state: &mut TapState,
+) -> Option<InputEvent> {
+    match event_type {
+        CGEventType::KeyDown => {
+            let keycode =
+                event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
+            let modifiers = extract_modifiers(event.get_flags());
+            Some(InputEvent::KeyDown { keycode, modifiers })
+        }
+        CGEventType::KeyUp => {
+            let keycode =
+                event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
+            let modifiers = extract_modifiers(event.get_flags());
+            Some(InputEvent::KeyUp { keycode, modifiers })
+        }
+        CGEventType::FlagsChanged => None,
+        CGEventType::MouseMoved
+        | CGEventType::LeftMouseDragged
+        | CGEventType::RightMouseDragged
+        | CGEventType::OtherMouseDragged => {
+            let location = event.location();
+            let dx = (location.x - state.last_mouse_x) as i32;
+            let dy = (location.y - state.last_mouse_y) as i32;
+            state.last_mouse_x = location.x;
+            state.last_mouse_y = location.y;
+
+            if dx == 0 && dy == 0 {
+                return None;
+            }
+
+            Some(InputEvent::MouseMove { dx, dy })
+        }
+        CGEventType::LeftMouseDown => Some(InputEvent::MouseButtonDown {
+            button: MouseButton::Left,
+        }),
+        CGEventType::LeftMouseUp => Some(InputEvent::MouseButtonUp {
+            button: MouseButton::Left,
+        }),
+        CGEventType::RightMouseDown => Some(InputEvent::MouseButtonDown {
+            button: MouseButton::Right,
+        }),
+        CGEventType::RightMouseUp => Some(InputEvent::MouseButtonUp {
+            button: MouseButton::Right,
+        }),
+        CGEventType::OtherMouseDown => {
+            let button_number =
+                event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER) as u32;
+            Some(InputEvent::MouseButtonDown {
+                button: macos_button_to_button(button_number),
+            })
+        }
+        CGEventType::OtherMouseUp => {
+            let button_number =
+                event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER) as u32;
+            Some(InputEvent::MouseButtonUp {
+                button: macos_button_to_button(button_number),
+            })
+        }
+        CGEventType::ScrollWheel => {
+            let dy = event
+                .get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1)
+                as i32;
+            let dx = event
+                .get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2)
+                as i32;
+            Some(InputEvent::ScrollWheel { dx, dy })
+        }
+        _ => None,
+    }
+}
+
+fn extract_modifiers(flags: CGEventFlags) -> Modifiers {
+    Modifiers {
+        shift: flags.contains(CGEventFlags::CGEventFlagShift),
+        control: flags.contains(CGEventFlags::CGEventFlagControl),
+        alt: flags.contains(CGEventFlags::CGEventFlagAlternate),
+        meta: flags.contains(CGEventFlags::CGEventFlagCommand),
+    }
+}
+
+fn macos_button_to_button(button: u32) -> MouseButton {
+    match button {
+        0 => MouseButton::Left,
+        1 => MouseButton::Right,
+        2 => MouseButton::Middle,
+        3 => MouseButton::Back,
+        4 => MouseButton::Forward,
+        _ => MouseButton::Middle,
     }
 }
 
@@ -68,27 +337,128 @@ impl MacOSInjector {
 
 impl InputInjector for MacOSInjector {
     fn inject(&self, event: &InputEvent) -> Result<()> {
-        debug!("Injecting event: {:?}", event);
-        // Will use CGEvent::new_keyboard_event / CGEvent::new_mouse_event
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+            .map_err(|_| anyhow::anyhow!("Failed to create CGEventSource"))?;
+
+        match event {
+            InputEvent::KeyDown { keycode, .. } => {
+                let cg_event = CGEvent::new_keyboard_event(source, *keycode, true)
+                    .map_err(|_| anyhow::anyhow!("Failed to create keyboard event"))?;
+                cg_event.post(CGEventTapLocation::HID);
+            }
+            InputEvent::KeyUp { keycode, .. } => {
+                let cg_event = CGEvent::new_keyboard_event(source, *keycode, false)
+                    .map_err(|_| anyhow::anyhow!("Failed to create keyboard event"))?;
+                cg_event.post(CGEventTapLocation::HID);
+            }
+            InputEvent::MouseMove { dx, dy } => {
+                let (cx, cy) = self.cursor_position()?;
+                let new_x = cx + dx;
+                let new_y = cy + dy;
+                let point = CGPoint::new(new_x as f64, new_y as f64);
+                let cg_event =
+                    CGEvent::new_mouse_event(source, CGEventType::MouseMoved, point, CGMouseButton::Left)
+                        .map_err(|_| anyhow::anyhow!("Failed to create mouse move event"))?;
+                cg_event.post(CGEventTapLocation::HID);
+            }
+            InputEvent::MouseMoveAbsolute { x, y } => {
+                let point = CGPoint::new(*x as f64, *y as f64);
+                let cg_event =
+                    CGEvent::new_mouse_event(source, CGEventType::MouseMoved, point, CGMouseButton::Left)
+                        .map_err(|_| anyhow::anyhow!("Failed to create mouse move event"))?;
+                cg_event.post(CGEventTapLocation::HID);
+            }
+            InputEvent::MouseButtonDown { button } => {
+                let (event_type, cg_button) = mouse_button_to_cg_down(*button);
+                let (cx, cy) = self.cursor_position()?;
+                let point = CGPoint::new(cx as f64, cy as f64);
+                let cg_event = CGEvent::new_mouse_event(source, event_type, point, cg_button)
+                    .map_err(|_| anyhow::anyhow!("Failed to create mouse button event"))?;
+                cg_event.post(CGEventTapLocation::HID);
+            }
+            InputEvent::MouseButtonUp { button } => {
+                let (event_type, cg_button) = mouse_button_to_cg_up(*button);
+                let (cx, cy) = self.cursor_position()?;
+                let point = CGPoint::new(cx as f64, cy as f64);
+                let cg_event = CGEvent::new_mouse_event(source, event_type, point, cg_button)
+                    .map_err(|_| anyhow::anyhow!("Failed to create mouse button event"))?;
+                cg_event.post(CGEventTapLocation::HID);
+            }
+            InputEvent::ScrollWheel { dx, dy } => {
+                unsafe {
+                    let cg_event = CGEventCreateScrollWheelEvent(
+                        source.as_ptr() as *const _,
+                        0, // kCGScrollEventUnitLine
+                        2, // wheelCount
+                        *dy,
+                        *dx,
+                    );
+                    if !cg_event.is_null() {
+                        let event = CGEvent::from_ptr(cg_event);
+                        event.post(CGEventTapLocation::HID);
+                    }
+                }
+            }
+        }
+
         Ok(())
     }
 
     fn warp_cursor(&self, x: i32, y: i32) -> Result<()> {
         debug!("Warping cursor to ({}, {})", x, y);
-        // Will use CGDisplay::warp_mouse_cursor_position
+        let point = CGPoint::new(x as f64, y as f64);
+        let result = unsafe {
+            core_graphics::display::CGDisplayMoveCursorToPoint(CGDisplay::main().id, point)
+        };
+        if result != 0 {
+            return Err(anyhow::anyhow!("CGDisplayMoveCursorToPoint failed"));
+        }
         Ok(())
     }
 
     fn cursor_position(&self) -> Result<(i32, i32)> {
-        // Will use CGEvent::mouseLocation
-        Ok((0, 0))
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+            .map_err(|_| anyhow::anyhow!("Failed to create CGEventSource"))?;
+        let event = CGEvent::new(source)
+            .map_err(|_| anyhow::anyhow!("Failed to create CGEvent for position query"))?;
+        let location = event.location();
+        Ok((location.x as i32, location.y as i32))
     }
 
     fn screen_size(&self) -> Result<(u32, u32)> {
-        // Will use CGDisplay::main().pixels_wide/high
-        Ok((1920, 1080))
+        let display = CGDisplay::main();
+        let width = display.pixels_wide() as u32;
+        let height = display.pixels_high() as u32;
+        Ok((width, height))
     }
 }
 
-// Note: ModifierKeys is referenced but doesn't exist yet in types.
-// The actual macOS keycode mapping table will be added in Phase 2.
+extern "C" {
+    fn CGEventCreateScrollWheelEvent(
+        source: *const std::ffi::c_void,
+        units: u32,
+        wheel_count: u32,
+        wheel1: i32,
+        wheel2: i32,
+    ) -> core_graphics::sys::CGEventRef;
+}
+
+fn mouse_button_to_cg_down(button: MouseButton) -> (CGEventType, CGMouseButton) {
+    match button {
+        MouseButton::Left => (CGEventType::LeftMouseDown, CGMouseButton::Left),
+        MouseButton::Right => (CGEventType::RightMouseDown, CGMouseButton::Right),
+        MouseButton::Middle | MouseButton::Back | MouseButton::Forward => {
+            (CGEventType::OtherMouseDown, CGMouseButton::Center)
+        }
+    }
+}
+
+fn mouse_button_to_cg_up(button: MouseButton) -> (CGEventType, CGMouseButton) {
+    match button {
+        MouseButton::Left => (CGEventType::LeftMouseUp, CGMouseButton::Left),
+        MouseButton::Right => (CGEventType::RightMouseUp, CGMouseButton::Right),
+        MouseButton::Middle | MouseButton::Back | MouseButton::Forward => {
+            (CGEventType::OtherMouseUp, CGMouseButton::Center)
+        }
+    }
+}
