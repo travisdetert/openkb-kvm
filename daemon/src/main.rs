@@ -30,8 +30,7 @@ use net::connection::{PeerConnectionHandle, PeerEvent};
 use net::protocol::WireMessage;
 use net::server::PeerServer;
 use screen::arrangement::ScreenArrangement;
-// TODO: wire up detect_edge_hit when input forwarding is active
-// use screen::edge::detect_edge_hit;
+use screen::edge::detect_edge_hit;
 
 #[derive(Parser, Debug)]
 #[command(name = "openkb-kvm", about = "Cross-platform keyboard/mouse sharing daemon")]
@@ -152,7 +151,7 @@ async fn main() -> Result<()> {
     let (peer_event_tx, mut peer_event_rx) = mpsc::channel(256);
 
     // Channel for captured input events → coordinator.
-    let (_input_event_tx, mut input_event_rx) = mpsc::channel::<InputEvent>(1024);
+    let (input_event_tx, mut input_event_rx) = mpsc::channel::<InputEvent>(1024);
 
     // Start IPC server.
     let ipc_server = IpcServer::new(config.ipc_socket_path.clone(), ui_request_tx);
@@ -244,7 +243,8 @@ async fn main() -> Result<()> {
     let mut edge_check_interval = tokio::time::interval(Duration::from_millis(16));
     let mut heartbeat_interval = tokio::time::interval(Duration::from_secs(2));
     let mut watchdog_interval = tokio::time::interval(Duration::from_secs(1));
-    let last_edge_transition = Instant::now();
+    let mut last_edge_transition = Instant::now();
+    let mut last_remote_send = Instant::now();
 
     info!("Daemon ready, entering coordinator loop");
 
@@ -407,7 +407,7 @@ async fn main() -> Result<()> {
                                     debug!("Pong from {} (RTT: {}ms)", machine_id, rtt);
                                 }
                             }
-                            WireMessage::Input(_input_event) => {
+                            WireMessage::Input(input_event) => {
                                 // Inject received input event locally.
                                 #[cfg(target_os = "macos")]
                                 {
@@ -517,6 +517,7 @@ async fn main() -> Result<()> {
                         // Forward input to remote peer.
                         if let Some(handle) = connections.get(target_id) {
                             let _ = handle.send(WireMessage::Input(input_event)).await;
+                            last_remote_send = Instant::now();
                         }
                     }
                 }
@@ -608,8 +609,36 @@ async fn main() -> Result<()> {
                 }
             }
 
-            // Watchdog: check for timed-out peers.
+            // Watchdog: check for timed-out peers and grab safety.
             _ = watchdog_interval.tick() => {
+                // Safety: detect if the escape hotkey force-released the grab while
+                // we still think focus is remote. Sync coordinator state.
+                #[cfg(target_os = "macos")]
+                if let FocusState::Remote(ref _target_id) = focus {
+                    use input::capture::InputCapture;
+                    if !capture.is_grabbing() {
+                        warn!("Grab was force-released (escape hotkey) - returning focus to local");
+                        focus = FocusState::Local;
+                        last_edge_transition = Instant::now();
+                    }
+                }
+
+                // Safety timeout: if we've been in Remote focus for 5+ seconds with no
+                // successful input forwarding, force-release (peer likely unreachable).
+                if let FocusState::Remote(ref target_id) = focus {
+                    let peer_alive = connections.get(target_id).map_or(false, |h| h.is_alive());
+                    if !peer_alive || last_remote_send.elapsed() > Duration::from_secs(5) {
+                        warn!(
+                            "Safety timeout: remote peer {} unreachable or no input sent for 5s, releasing grab",
+                            target_id
+                        );
+                        focus = FocusState::Local;
+                        last_edge_transition = Instant::now();
+                        #[cfg(target_os = "macos")]
+                        { use input::capture::InputCapture; let _ = capture.release(); }
+                    }
+                }
+
                 let timed_out: Vec<String> = connections
                     .iter()
                     .filter(|(_, h)| !h.is_alive())
@@ -662,6 +691,12 @@ async fn main() -> Result<()> {
             // Ctrl+C shutdown.
             _ = tokio::signal::ctrl_c() => {
                 info!("Shutting down...");
+                // Always release grab before exiting to prevent stuck input.
+                #[cfg(target_os = "macos")]
+                {
+                    use input::capture::InputCapture;
+                    let _ = capture.release();
+                }
                 let _ = std::fs::remove_file(&config.ipc_socket_path);
                 remove_pid_file();
                 break;

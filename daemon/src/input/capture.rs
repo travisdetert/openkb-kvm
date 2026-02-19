@@ -15,4 +15,7 @@ pub trait InputCapture: Send {
 
     /// Release grabbed input (resume local processing).
     fn release(&mut self) -> anyhow::Result<()>;
+
+    /// Check if input is currently grabbed.
+    fn is_grabbing(&self) -> bool;
 }

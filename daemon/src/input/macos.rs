@@ -66,6 +66,10 @@ impl InputCapture for MacOSCapture {
         info!("macOS input grab released");
         Ok(())
     }
+
+    fn is_grabbing(&self) -> bool {
+        self.grabbing.load(Ordering::SeqCst)
+    }
 }
 
 // Raw FFI declarations for CGEventTap functions not exposed by core-graphics 0.24.
@@ -118,6 +122,7 @@ struct TapState {
     grabbing: Arc<AtomicBool>,
     last_mouse_x: f64,
     last_mouse_y: f64,
+    tap: core_foundation::mach_port::CFMachPortRef,
 }
 
 fn run_event_tap(
@@ -142,11 +147,13 @@ fn run_event_tap(
         | (1 << CGEventType::RightMouseDragged as u64)
         | (1 << CGEventType::OtherMouseDragged as u64);
 
+    // Allocate state with a null tap initially - we'll fill it in after creating the tap.
     let state = Box::new(TapState {
         tx,
         grabbing,
         last_mouse_x: 0.0,
         last_mouse_y: 0.0,
+        tap: std::ptr::null_mut(),
     });
     let state_ptr = Box::into_raw(state);
 
@@ -158,10 +165,41 @@ fn run_event_tap(
     ) -> ffi::CGEventRef {
         let state = &mut *(user_info as *mut TapState);
 
+        // Handle macOS disabling the tap due to timeout - re-enable it.
+        // kCGEventTapDisabledByTimeout = 0xFFFFFFFE
+        if event_type_raw == 0xFFFFFFFE {
+            info!("CGEventTap was disabled by timeout, re-enabling");
+            ffi::CGEventTapEnable(state.tap, true);
+            return cg_event;
+        }
+
+        // kCGEventTapDisabledByUserInput = 0xFFFFFFFF - just pass through.
+        if event_type_raw == 0xFFFFFFFF {
+            return cg_event;
+        }
+
         let event_type: CGEventType = std::mem::transmute(event_type_raw);
 
         // Wrap the raw pointer in a CGEvent without taking ownership.
         let event = CGEvent::from_ptr(cg_event as *mut _);
+
+        // Escape hotkey: Ctrl+Option+Escape (keycode 53) force-releases grab.
+        // CGEventType::KeyDown = 10
+        if event_type_raw == 10 {
+            let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
+            let flags = event.get_flags();
+            // Escape = keycode 53, check Ctrl + Option
+            if keycode == 53
+                && flags.contains(CGEventFlags::CGEventFlagControl)
+                && flags.contains(CGEventFlags::CGEventFlagAlternate)
+            {
+                info!("Escape hotkey (Ctrl+Option+Escape) detected - force releasing grab");
+                state.grabbing.store(false, Ordering::SeqCst);
+                std::mem::forget(event);
+                // Swallow the escape key itself so it doesn't trigger other things.
+                return std::ptr::null_mut();
+            }
+        }
 
         let input_event = convert_event(event_type, &event, state);
 
@@ -199,6 +237,9 @@ fn run_event_tap(
         }
 
         info!("CGEventTap created successfully");
+
+        // Store tap reference in state so the callback can re-enable it.
+        (*state_ptr).tap = tap;
 
         let source = ffi::CFMachPortCreateRunLoopSource(
             std::ptr::null(),
