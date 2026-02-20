@@ -489,6 +489,9 @@ async fn main() -> Result<()> {
                         }
                         info!("Screen arrangement updated from UI ({} screens)", screens.len());
 
+                        // Suppress false edge hits from arrangement change.
+                        last_edge_transition = Instant::now();
+
                         // Persist to config.
                         config.update_saved_screens(&arrangement);
                         if let Err(e) = config.save() {
@@ -562,6 +565,10 @@ async fn main() -> Result<()> {
                             arrangement.set_screen(machine_id.clone(), max_x, 0, peer_sw, peer_sh);
                             info!("Screen arrangement: {} auto-positioned at x={}", machine_id, max_x);
                         }
+
+                        // Suppress false edge hits caused by cursor already being at a
+                        // boundary when the arrangement changes.
+                        last_edge_transition = Instant::now();
 
                         // Update peer info.
                         let peer_info = PeerInfo {
@@ -748,6 +755,9 @@ async fn main() -> Result<()> {
                                 };
                                 arrangement.merge(&remote);
 
+                                // Suppress false edge hits from arrangement change.
+                                last_edge_transition = Instant::now();
+
                                 // Persist.
                                 config.update_saved_screens(&arrangement);
                                 if let Err(e) = config.save() {
@@ -874,7 +884,7 @@ async fn main() -> Result<()> {
                     }
 
                     // Debounce: require 100ms since last transition.
-                    if last_edge_transition.elapsed() < Duration::from_millis(100) {
+                    if last_edge_transition.elapsed() < Duration::from_millis(500) {
                         continue;
                     }
 
@@ -974,6 +984,14 @@ async fn main() -> Result<()> {
                         focus = FocusState::Local;
                         last_edge_transition = Instant::now();
                         let _ = capture.release();
+
+                        // Warp cursor to center to prevent immediate re-trigger.
+                        let local_screen = arrangement.screens.get(&config.machine_id);
+                        if let Some(ls) = local_screen {
+                            let warp_x = ls.x + ls.width as i32 / 2;
+                            let warp_y = ls.y + ls.height as i32 / 2;
+                            let _ = injector.warp_cursor(warp_x, warp_y);
+                        }
                     }
                 }
 

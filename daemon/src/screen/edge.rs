@@ -30,6 +30,18 @@ pub fn detect_edge_hit(
 ) -> Option<EdgeHit> {
     let local = arrangement.screens.get(local_machine_id)?;
 
+    // Only detect edges when cursor is within or very near the local screen.
+    // If cursor is far outside (e.g. X11 virtual desktop extends beyond physical
+    // monitor), ignore it to avoid false edge hits.
+    let margin = DEADZONE_PX + 50;
+    if cursor_x < local.x - margin
+        || cursor_x > local.x + local.width as i32 + margin
+        || cursor_y < local.y - margin
+        || cursor_y > local.y + local.height as i32 + margin
+    {
+        return None;
+    }
+
     let edge = if cursor_x <= local.x + DEADZONE_PX {
         Some(ScreenEdge::Left)
     } else if cursor_x >= local.x + local.width as i32 - DEADZONE_PX {
