@@ -88,6 +88,8 @@ pub enum DaemonEvent {
     Pong,
     /// Device list response.
     DeviceList { devices: Vec<PeerInfo> },
+    /// Screen arrangement was updated (from peer sync or local change).
+    ArrangementUpdated { screens: Vec<ScreenRect> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

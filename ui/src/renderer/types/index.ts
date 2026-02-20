@@ -58,7 +58,8 @@ export type DaemonEvent =
   | { type: 'Error'; payload: { message: string } }
   | { type: 'InputEvent'; payload: InputEventInfo }
   | { type: 'Pong' }
-  | { type: 'DeviceList'; payload: { devices: PeerInfo[] } };
+  | { type: 'DeviceList'; payload: { devices: PeerInfo[] } }
+  | { type: 'ArrangementUpdated'; payload: { screens: ScreenRect[] } };
 
 // UI request types (matching Rust UiRequest enum).
 export type UiRequest =

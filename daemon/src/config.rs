@@ -3,6 +3,17 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+use crate::screen::arrangement::ScreenArrangement;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedScreen {
+    pub machine_id: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub machine_id: String,
@@ -11,6 +22,8 @@ pub struct Config {
     pub group_id: Option<Uuid>,
     pub screen_width: u32,
     pub screen_height: u32,
+    #[serde(default)]
+    pub saved_screens: Vec<SavedScreen>,
 }
 
 impl Default for Config {
@@ -22,6 +35,7 @@ impl Default for Config {
             group_id: None,
             screen_width: 1920,
             screen_height: 1080,
+            saved_screens: Vec::new(),
         }
     }
 }
@@ -38,6 +52,36 @@ impl Config {
             let config = Config::default();
             config.save()?;
             Ok(config)
+        }
+    }
+
+    /// Update saved_screens from the current arrangement.
+    pub fn update_saved_screens(&mut self, arrangement: &ScreenArrangement) {
+        self.saved_screens = arrangement
+            .screens
+            .values()
+            .map(|s| SavedScreen {
+                machine_id: s.machine_id.clone(),
+                x: s.x,
+                y: s.y,
+                width: s.width,
+                height: s.height,
+            })
+            .collect();
+    }
+
+    /// Apply saved screen positions to an arrangement (for screens that exist in it).
+    pub fn apply_saved_screens(&self, arrangement: &mut ScreenArrangement) {
+        for saved in &self.saved_screens {
+            if arrangement.screens.contains_key(&saved.machine_id) {
+                arrangement.set_screen(
+                    saved.machine_id.clone(),
+                    saved.x,
+                    saved.y,
+                    saved.width,
+                    saved.height,
+                );
+            }
         }
     }
 

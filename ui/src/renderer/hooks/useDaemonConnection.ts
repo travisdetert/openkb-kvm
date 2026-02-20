@@ -70,6 +70,9 @@ export function useDaemonConnection() {
         case 'DeviceList':
           store.setPeers(event.payload.devices);
           break;
+        case 'ArrangementUpdated':
+          store.setScreens(event.payload.screens);
+          break;
         case 'Pong':
           // Connection alive.
           break;

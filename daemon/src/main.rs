@@ -25,7 +25,7 @@ use config::Config;
 use discovery::service::{DiscoveryEvent, DiscoveryService};
 use input::types::InputEvent;
 use ipc::handler::RequestHandler;
-use ipc::protocol::{DaemonEvent, DaemonStatus, DiagnosticInfo, PeerHealthInfo, PeerInfo};
+use ipc::protocol::{DaemonEvent, DaemonStatus, DiagnosticInfo, PeerHealthInfo, PeerInfo, ScreenRect};
 use ipc::IpcServer;
 use net::connection::{PeerConnectionHandle, PeerEvent};
 use net::protocol::WireMessage;
@@ -287,6 +287,12 @@ async fn main() -> Result<()> {
         screen_height,
     );
 
+    // Restore saved screen positions from config.
+    if !config.saved_screens.is_empty() {
+        config.apply_saved_screens(&mut arrangement);
+        info!("Restored {} saved screen positions from config", config.saved_screens.len());
+    }
+
     // Edge detection / heartbeat timers.
     let mut edge_check_interval = tokio::time::interval(Duration::from_millis(16));
     let mut heartbeat_interval = tokio::time::interval(Duration::from_secs(2));
@@ -473,6 +479,30 @@ async fn main() -> Result<()> {
                             arrangement.set_screen(rect.machine_id.clone(), rect.x, rect.y, rect.width, rect.height);
                         }
                         info!("Screen arrangement updated from UI ({} screens)", screens.len());
+
+                        // Persist to config.
+                        config.update_saved_screens(&arrangement);
+                        if let Err(e) = config.save() {
+                            warn!("Failed to save arrangement to config: {}", e);
+                        }
+
+                        // Broadcast to all connected peers.
+                        let screen_infos: Vec<net::protocol::ScreenInfo> = arrangement.screens.values().map(|s| {
+                            net::protocol::ScreenInfo {
+                                machine_id: s.machine_id.clone(),
+                                x: s.x,
+                                y: s.y,
+                                width: s.width,
+                                height: s.height,
+                            }
+                        }).collect();
+                        let layout_msg = WireMessage::ScreenLayoutUpdate {
+                            screens: screen_infos,
+                            lamport_clock: arrangement.lamport_clock,
+                        };
+                        for handle in connections.values() {
+                            let _ = handle.send(layout_msg.clone()).await;
+                        }
                     }
                     _ => {
                         handler.handle(request).await;
@@ -531,6 +561,24 @@ async fn main() -> Result<()> {
                         };
                         peers.lock().await.insert(machine_id.clone(), peer_info.clone());
                         let _ = broadcast_tx.send(DaemonEvent::PeerConnected(peer_info)).await;
+
+                        // Send current arrangement to the new peer.
+                        if let Some(handle) = connections.get(&machine_id) {
+                            let screen_infos: Vec<net::protocol::ScreenInfo> = arrangement.screens.values().map(|s| {
+                                net::protocol::ScreenInfo {
+                                    machine_id: s.machine_id.clone(),
+                                    x: s.x,
+                                    y: s.y,
+                                    width: s.width,
+                                    height: s.height,
+                                }
+                            }).collect();
+                            let _ = handle.send(WireMessage::ScreenLayoutUpdate {
+                                screens: screen_infos,
+                                lamport_clock: arrangement.lamport_clock,
+                            }).await;
+                            debug!("Sent arrangement to new peer {}", machine_id);
+                        }
                     }
 
                     PeerEvent::HandshakeFailed { address } => {
@@ -671,6 +719,40 @@ async fn main() -> Result<()> {
                                         }).await;
                                     }
                                 }
+                            }
+                            WireMessage::ScreenLayoutUpdate { screens: peer_screens, lamport_clock } => {
+                                info!("ScreenLayoutUpdate from {} (clock={}, {} screens)", machine_id, lamport_clock, peer_screens.len());
+                                let remote = ScreenArrangement {
+                                    screens: peer_screens.iter().map(|s| {
+                                        (s.machine_id.clone(), screen::arrangement::ScreenPosition {
+                                            machine_id: s.machine_id.clone(),
+                                            x: s.x,
+                                            y: s.y,
+                                            width: s.width,
+                                            height: s.height,
+                                        })
+                                    }).collect(),
+                                    lamport_clock,
+                                };
+                                arrangement.merge(&remote);
+
+                                // Persist.
+                                config.update_saved_screens(&arrangement);
+                                if let Err(e) = config.save() {
+                                    warn!("Failed to save arrangement from peer: {}", e);
+                                }
+
+                                // Notify UI.
+                                let ui_screens: Vec<ScreenRect> = arrangement.screens.values().map(|s| {
+                                    ScreenRect {
+                                        machine_id: s.machine_id.clone(),
+                                        x: s.x,
+                                        y: s.y,
+                                        width: s.width,
+                                        height: s.height,
+                                    }
+                                }).collect();
+                                let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens }).await;
                             }
                             _ => {
                                 debug!("Unhandled message from {}: {:?}", machine_id, message);
