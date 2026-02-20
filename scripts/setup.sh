@@ -29,6 +29,62 @@ else
     echo "[ok] Node $(node --version)"
 fi
 
+# Linux-specific: set up uinput and input device permissions.
+if [[ "$(uname)" == "Linux" ]]; then
+    echo ""
+    echo "Configuring Linux input permissions..."
+
+    UDEV_RULE="/etc/udev/rules.d/99-openkb-kvm.rules"
+    NEED_UDEV=false
+    NEED_GROUP=false
+
+    # Check if user is in 'input' group.
+    if ! groups "$USER" 2>/dev/null | grep -qw input; then
+        NEED_GROUP=true
+    else
+        echo "[ok] User '$USER' is in 'input' group"
+    fi
+
+    # Check if udev rule exists.
+    if [[ ! -f "$UDEV_RULE" ]]; then
+        NEED_UDEV=true
+    else
+        echo "[ok] udev rule exists at $UDEV_RULE"
+    fi
+
+    if $NEED_UDEV || $NEED_GROUP; then
+        echo ""
+        echo "Root permissions needed to configure input device access."
+        echo "This will:"
+        $NEED_GROUP && echo "  - Add user '$USER' to the 'input' group"
+        $NEED_UDEV && echo "  - Create udev rule for /dev/uinput access"
+        echo ""
+
+        if $NEED_GROUP; then
+            sudo usermod -aG input "$USER"
+            echo "[ok] Added '$USER' to 'input' group"
+        fi
+
+        if $NEED_UDEV; then
+            sudo tee "$UDEV_RULE" > /dev/null <<'UDEV'
+# OpenKB-KVM: allow 'input' group access to uinput for virtual device creation
+KERNEL=="uinput", MODE="0660", GROUP="input"
+UDEV
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger /dev/uinput 2>/dev/null || true
+            echo "[ok] udev rule created at $UDEV_RULE"
+        fi
+
+        # Check if group change requires re-login.
+        if $NEED_GROUP; then
+            echo ""
+            echo "NOTE: You must log out and back in (or reboot) for the 'input' group"
+            echo "      membership to take effect. After that, the daemon can capture"
+            echo "      and inject input without root."
+        fi
+    fi
+fi
+
 # Install npm dependencies.
 echo ""
 echo "Installing npm dependencies..."

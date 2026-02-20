@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use evdev::{Device, InputEventKind, Key};
 use input_linux::sys as uinput_sys;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+
 use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -47,7 +47,14 @@ impl InputCapture for LinuxCapture {
             })
             .collect::<Vec<_>>();
 
-        info!("Found {} input devices with KEY or REL capabilities", devices.len());
+        if devices.is_empty() {
+            warn!(
+                "No input devices found. Check that user is in the 'input' group \
+                 (run: scripts/setup.sh, then log out and back in)"
+            );
+        } else {
+            info!("Found {} input devices with KEY or REL capabilities", devices.len());
+        }
 
         for (path, dev) in &devices {
             info!(
@@ -250,18 +257,25 @@ fn evdev_key_to_mouse_button(key: Key) -> Option<MouseButton> {
 
 /// Linux input injection using uinput.
 pub struct LinuxInjector {
-    uinput_fd: File,
+    uinput_fd: Option<File>,
     x11_conn: Option<x11rb::rust_connection::RustConnection>,
     x11_screen: usize,
 }
 
 impl LinuxInjector {
     pub fn new() -> Self {
-        let uinput_fd = Self::create_uinput_device();
+        let uinput_fd = match Self::create_uinput_device() {
+            Ok(fd) => Some(fd),
+            Err(e) => {
+                warn!("Failed to create uinput device: {}. Input injection will not work. \
+                       Fix: sudo chmod 0666 /dev/uinput (or add a udev rule)", e);
+                None
+            }
+        };
         let (x11_conn, x11_screen) = Self::connect_x11();
 
         Self {
-            uinput_fd: uinput_fd.expect("Failed to create uinput device"),
+            uinput_fd,
             x11_conn,
             x11_screen,
         }
@@ -350,6 +364,8 @@ impl LinuxInjector {
     }
 
     fn write_event(&self, type_: u16, code: u16, value: i32) -> Result<()> {
+        let fd = self.uinput_fd.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("uinput device not available"))?;
         let ev = input_linux::sys::input_event {
             time: libc::timeval { tv_sec: 0, tv_usec: 0 },
             type_,
@@ -362,7 +378,14 @@ impl LinuxInjector {
                 std::mem::size_of::<input_linux::sys::input_event>(),
             )
         };
-        (&self.uinput_fd).write_all(bytes)?;
+        // Write via raw fd — File::write_all needs &mut but inject takes &self.
+        // POSIX write() on a fd is safe to call concurrently.
+        let written = unsafe {
+            libc::write(fd.as_raw_fd(), bytes.as_ptr() as *const _, bytes.len())
+        };
+        if written < 0 {
+            return Err(anyhow::anyhow!("write to uinput failed: {}", std::io::Error::last_os_error()));
+        }
         Ok(())
     }
 
