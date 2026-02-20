@@ -120,8 +120,6 @@ mod ffi {
 struct TapState {
     tx: mpsc::Sender<InputEvent>,
     grabbing: Arc<AtomicBool>,
-    last_mouse_x: f64,
-    last_mouse_y: f64,
     tap: core_foundation::mach_port::CFMachPortRef,
 }
 
@@ -151,8 +149,6 @@ fn run_event_tap(
     let state = Box::new(TapState {
         tx,
         grabbing,
-        last_mouse_x: 0.0,
-        last_mouse_y: 0.0,
         tap: std::ptr::null_mut(),
     });
     let state_ptr = Box::into_raw(state);
@@ -201,7 +197,7 @@ fn run_event_tap(
             }
         }
 
-        let input_event = convert_event(event_type, &event, state);
+        let input_event = convert_event(event_type, &event);
 
         // Don't drop the CGEvent - we don't own it.
         std::mem::forget(event);
@@ -276,7 +272,6 @@ fn run_event_tap(
 fn convert_event(
     event_type: CGEventType,
     event: &CGEvent,
-    state: &mut TapState,
 ) -> Option<InputEvent> {
     match event_type {
         CGEventType::KeyDown => {
@@ -296,11 +291,8 @@ fn convert_event(
         | CGEventType::LeftMouseDragged
         | CGEventType::RightMouseDragged
         | CGEventType::OtherMouseDragged => {
-            let location = event.location();
-            let dx = (location.x - state.last_mouse_x) as i32;
-            let dy = (location.y - state.last_mouse_y) as i32;
-            state.last_mouse_x = location.x;
-            state.last_mouse_y = location.y;
+            let dx = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_X) as i32;
+            let dy = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y) as i32;
 
             if dx == 0 && dy == 0 {
                 return None;
