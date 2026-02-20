@@ -17,9 +17,13 @@ export function useDaemonConnection() {
   const store = useAppStore();
 
   useEffect(() => {
-    // Check initial connection status.
+    // Check initial connection status and request daemon info if already connected.
     window.daemon.getStatus().then(({ connected }) => {
       store.setDaemonConnected(connected);
+      if (connected) {
+        window.daemon.sendRequest({ type: 'GetStatus' });
+        window.daemon.sendRequest({ type: 'GetDevices' });
+      }
     });
 
     // Listen for connection changes.
@@ -40,7 +44,7 @@ export function useDaemonConnection() {
           store.addPeer(event.payload);
           break;
         case 'PeerLost':
-          store.removePeer(event.payload.machine_id);
+          store.updatePeer(event.payload.machine_id, { connected: false });
           break;
         case 'PeerConnected':
           store.addPeer({ ...event.payload, connected: true });

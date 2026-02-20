@@ -350,6 +350,18 @@ async fn main() -> Result<()> {
                         remove_pid_file();
                         restart_daemon();
                     }
+                    UiRequest::GetDevices => {
+                        let peers_guard = peers.lock().await;
+                        let devices: Vec<PeerInfo> = peers_guard.values().map(|p| {
+                            let is_connected = connections.contains_key(&p.machine_id);
+                            PeerInfo {
+                                connected: is_connected,
+                                ..p.clone()
+                            }
+                        }).collect();
+                        drop(peers_guard);
+                        let _ = broadcast_tx.send(DaemonEvent::DeviceList { devices }).await;
+                    }
                     UiRequest::GetStatus => {
                         let connected_peers: Vec<PeerInfo> = connections.values().map(|h| {
                             PeerInfo {
@@ -456,6 +468,12 @@ async fn main() -> Result<()> {
                             tls_fingerprint: fingerprint.clone(),
                         };
                         let _ = broadcast_tx.send(DaemonEvent::Diagnostics(diagnostics)).await;
+                    }
+                    UiRequest::UpdateArrangement { screens } => {
+                        for rect in screens {
+                            arrangement.set_screen(rect.machine_id.clone(), rect.x, rect.y, rect.width, rect.height);
+                        }
+                        info!("Screen arrangement updated from UI ({} screens)", screens.len());
                     }
                     _ => {
                         handler.handle(request).await;

@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'path';
 import { IpcBridge } from './ipc-bridge';
+import { startDaemon, stopDaemon } from './daemon-lifecycle';
 
 let mainWindow: BrowserWindow | null = null;
 let ipcBridge: IpcBridge | null = null;
@@ -65,13 +66,26 @@ ipcMain.handle('daemon-status', () => {
   return { connected: ipcBridge?.isConnected() ?? false };
 });
 
-app.whenReady().then(createWindow);
+app.whenReady().then(async () => {
+  try {
+    await startDaemon();
+  } catch (err) {
+    console.error('Failed to start daemon:', err);
+    // Continue anyway — the IPC bridge will retry connecting.
+  }
+  createWindow();
+});
 
 app.on('window-all-closed', () => {
   ipcBridge?.disconnect();
   if (process.platform !== 'darwin') {
+    stopDaemon();
     app.quit();
   }
+});
+
+app.on('before-quit', () => {
+  stopDaemon();
 });
 
 app.on('activate', () => {

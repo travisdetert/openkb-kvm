@@ -8,8 +8,100 @@ interface ScreenItem {
   width: number;
   height: number;
   isLocal: boolean;
+  connected: boolean;
   x: number;
   y: number;
+}
+
+interface EdgeIndicator {
+  key: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const INDICATOR_THICKNESS = 4; // logical pixels for the line thickness
+const MIN_SCREEN_W = 400;
+const MIN_SCREEN_H = 300;
+
+/** Compute edge indicators for all pairs of screens that are pixel-perfectly abutting. */
+function computeEdgeIndicators(screens: ScreenItem[]): EdgeIndicator[] {
+  const indicators: EdgeIndicator[] = [];
+
+  for (let i = 0; i < screens.length; i++) {
+    for (let j = i + 1; j < screens.length; j++) {
+      const a = screens[i];
+      const b = screens[j];
+
+      const aRight = a.x + a.width;
+      const aBottom = a.y + a.height;
+      const bRight = b.x + b.width;
+      const bBottom = b.y + b.height;
+
+      // a's right edge == b's left edge
+      if (aRight === b.x) {
+        const overlapTop = Math.max(a.y, b.y);
+        const overlapBottom = Math.min(aBottom, bBottom);
+        if (overlapBottom > overlapTop) {
+          indicators.push({
+            key: `${a.machine_id}-${b.machine_id}-right`,
+            x: aRight - INDICATOR_THICKNESS / 2,
+            y: overlapTop,
+            width: INDICATOR_THICKNESS,
+            height: overlapBottom - overlapTop,
+          });
+        }
+      }
+
+      // b's right edge == a's left edge
+      if (bRight === a.x) {
+        const overlapTop = Math.max(a.y, b.y);
+        const overlapBottom = Math.min(aBottom, bBottom);
+        if (overlapBottom > overlapTop) {
+          indicators.push({
+            key: `${b.machine_id}-${a.machine_id}-right`,
+            x: a.x - INDICATOR_THICKNESS / 2,
+            y: overlapTop,
+            width: INDICATOR_THICKNESS,
+            height: overlapBottom - overlapTop,
+          });
+        }
+      }
+
+      // a's bottom edge == b's top edge
+      if (aBottom === b.y) {
+        const overlapLeft = Math.max(a.x, b.x);
+        const overlapRight = Math.min(aRight, bRight);
+        if (overlapRight > overlapLeft) {
+          indicators.push({
+            key: `${a.machine_id}-${b.machine_id}-bottom`,
+            x: overlapLeft,
+            y: aBottom - INDICATOR_THICKNESS / 2,
+            width: overlapRight - overlapLeft,
+            height: INDICATOR_THICKNESS,
+          });
+        }
+      }
+
+      // b's bottom edge == a's top edge
+      if (bBottom === a.y) {
+        const overlapLeft = Math.max(a.x, b.x);
+        const overlapRight = Math.min(aRight, bRight);
+        if (overlapRight > overlapLeft) {
+          indicators.push({
+            key: `${b.machine_id}-${a.machine_id}-bottom`,
+            x: overlapLeft,
+            y: a.y - INDICATOR_THICKNESS / 2,
+            width: overlapRight - overlapLeft,
+            height: INDICATOR_THICKNESS,
+          });
+        }
+      }
+    }
+  }
+
+  return indicators;
 }
 
 export function ScreenArrangement() {
@@ -29,26 +121,26 @@ export function ScreenArrangement() {
         width: status.screen_width || 1920,
         height: status.screen_height || 1080,
         isLocal: true,
+        connected: true,
         x: 0,
         y: 0,
       });
     }
 
     let nextX = status ? (status.screen_width || 1920) : 0;
-    Array.from(peers.values())
-      .filter((p) => p.connected)
-      .forEach((p) => {
-        screens.push({
-          machine_id: p.machine_id,
-          hostname: p.hostname,
-          width: p.screen_width || 1920,
-          height: p.screen_height || 1080,
-          isLocal: false,
-          x: nextX,
-          y: 0,
-        });
-        nextX += p.screen_width || 1920;
+    Array.from(peers.values()).forEach((p) => {
+      screens.push({
+        machine_id: p.machine_id,
+        hostname: p.hostname,
+        width: p.screen_width || 1920,
+        height: p.screen_height || 1080,
+        isLocal: false,
+        connected: p.connected,
+        x: nextX,
+        y: 0,
       });
+      nextX += p.screen_width || 1920;
+    });
 
     return screens;
   }, [status, peers]);
@@ -56,17 +148,18 @@ export function ScreenArrangement() {
   const [screens, setLocalScreens] = useState<ScreenItem[]>(buildScreens);
   const [dragging, setDragging] = useState<string | null>(null);
   const dragOffset = useRef({ x: 0, y: 0 });
+  const lockedView = useRef<{ scale: number; offsetX: number; offsetY: number } | null>(null);
+  const resizing = useRef<{ machineId: string; startX: number; startY: number; startW: number; startH: number } | null>(null);
 
   // Rebuild screens when peers/status change (only for screens not currently being dragged).
   const prevKey = useRef('');
   const currentKey = [
     status?.machine_id,
     ...Array.from(peers.values())
-      .filter((p) => p.connected)
-      .map((p) => p.machine_id),
+      .map((p) => `${p.machine_id}:${p.connected}`),
   ].join(',');
 
-  if (currentKey !== prevKey.current && !dragging) {
+  if (currentKey !== prevKey.current && !dragging && !resizing.current) {
     prevKey.current = currentKey;
     setLocalScreens(buildScreens());
   }
@@ -76,21 +169,30 @@ export function ScreenArrangement() {
   const containerHeight = 280;
   const padding = 40;
 
-  const allMinX = Math.min(0, ...screens.map((s) => s.x));
-  const allMaxX = Math.max(1, ...screens.map((s) => s.x + s.width));
-  const allMinY = Math.min(0, ...screens.map((s) => s.y));
-  const allMaxY = Math.max(1, ...screens.map((s) => s.y + s.height));
-  const totalW = allMaxX - allMinX;
-  const totalH = allMaxY - allMinY;
-  const scale = Math.min(
-    (containerWidth - padding * 2) / totalW,
-    (containerHeight - padding * 2) / totalH,
-    0.15
-  );
+  const computeView = (items: ScreenItem[]) => {
+    const allMinX = Math.min(0, ...items.map((s) => s.x));
+    const allMaxX = Math.max(1, ...items.map((s) => s.x + s.width));
+    const allMinY = Math.min(0, ...items.map((s) => s.y));
+    const allMaxY = Math.max(1, ...items.map((s) => s.y + s.height));
+    const totalW = allMaxX - allMinX;
+    const totalH = allMaxY - allMinY;
+    const s = Math.min(
+      (containerWidth - padding * 2) / totalW,
+      (containerHeight - padding * 2) / totalH,
+      0.15
+    );
+    return {
+      scale: s,
+      offsetX: (containerWidth - totalW * s) / 2 - allMinX * s,
+      offsetY: (containerHeight - totalH * s) / 2 - allMinY * s,
+    };
+  };
 
-  // Center offset.
-  const offsetX = (containerWidth - totalW * scale) / 2 - allMinX * scale;
-  const offsetY = (containerHeight - totalH * scale) / 2 - allMinY * scale;
+  // Use locked view during drag/resize so boxes don't resize.
+  const liveView = computeView(screens);
+  const { scale, offsetX, offsetY } = (dragging || resizing.current) && lockedView.current
+    ? lockedView.current
+    : liveView;
 
   const sendArrangement = useCallback(
     (updatedScreens: ScreenItem[]) => {
@@ -126,13 +228,50 @@ export function ScreenArrangement() {
         x: e.clientX - rect.left - screenPixelX,
         y: e.clientY - rect.top - screenPixelY,
       };
+      lockedView.current = { scale, offsetX, offsetY };
       setDragging(machineId);
+    },
+    [screens, scale, offsetX, offsetY]
+  );
+
+  const handleResizeDown = useCallback(
+    (e: React.MouseEvent, machineId: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const screen = screens.find((s) => s.machine_id === machineId);
+      if (!screen) return;
+
+      lockedView.current = { scale, offsetX, offsetY };
+      resizing.current = {
+        machineId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startW: screen.width,
+        startH: screen.height,
+      };
+      // Force a re-render to lock view
+      setLocalScreens((prev) => [...prev]);
     },
     [screens, scale, offsetX, offsetY]
   );
 
   const handleMouseMove = useCallback(
     (e: React.MouseEvent) => {
+      if (resizing.current) {
+        const r = resizing.current;
+        const dx = (e.clientX - r.startX) / scale;
+        const dy = (e.clientY - r.startY) / scale;
+        const newW = Math.max(MIN_SCREEN_W, Math.round(r.startW + dx));
+        const newH = Math.max(MIN_SCREEN_H, Math.round(r.startH + dy));
+
+        setLocalScreens((prev) =>
+          prev.map((s) =>
+            s.machine_id === r.machineId ? { ...s, width: newW, height: newH } : s
+          )
+        );
+        return;
+      }
+
       if (!dragging || !containerRef.current) return;
       const rect = containerRef.current.getBoundingClientRect();
       const pixelX = e.clientX - rect.left - dragOffset.current.x;
@@ -152,6 +291,16 @@ export function ScreenArrangement() {
   );
 
   const handleMouseUp = useCallback(() => {
+    if (resizing.current) {
+      resizing.current = null;
+      lockedView.current = null;
+      setLocalScreens((prev) => {
+        sendArrangement(prev);
+        return prev;
+      });
+      return;
+    }
+
     if (dragging) {
       // Snap: align edges to nearest screen edge within a threshold.
       setLocalScreens((prev) => {
@@ -159,6 +308,7 @@ export function ScreenArrangement() {
         sendArrangement(snapped);
         return snapped;
       });
+      lockedView.current = null;
       setDragging(null);
     }
   }, [dragging, sendArrangement]);
@@ -174,19 +324,33 @@ export function ScreenArrangement() {
     );
   }
 
+  const edgeIndicators = computeEdgeIndicators(screens);
+
   return (
     <div
       ref={containerRef}
       className="screen-arrangement"
-      style={{ height: containerHeight, cursor: dragging ? 'grabbing' : 'default' }}
+      style={{ height: containerHeight, cursor: dragging ? 'grabbing' : resizing.current ? 'se-resize' : 'default' }}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
     >
+      {edgeIndicators.map((ind) => (
+        <div
+          key={ind.key}
+          className="edge-indicator"
+          style={{
+            left: ind.x * scale + offsetX,
+            top: ind.y * scale + offsetY,
+            width: Math.max(INDICATOR_THICKNESS, ind.width * scale),
+            height: Math.max(INDICATOR_THICKNESS, ind.height * scale),
+          }}
+        />
+      ))}
       {screens.map((screen) => (
         <div
           key={screen.machine_id}
-          className={`screen-block ${screen.isLocal ? 'local' : ''} ${dragging === screen.machine_id ? 'dragging' : ''}`}
+          className={`screen-block ${screen.isLocal ? 'local' : ''} ${!screen.connected ? 'offline' : ''} ${dragging === screen.machine_id ? 'dragging' : ''}`}
           style={{
             left: screen.x * scale + offsetX,
             top: screen.y * scale + offsetY,
@@ -199,6 +363,11 @@ export function ScreenArrangement() {
           <span className="screen-dims">
             {screen.width}x{screen.height}
           </span>
+          {!screen.connected && <span className="screen-offline-badge">Offline</span>}
+          <div
+            className="resize-handle"
+            onMouseDown={(e) => handleResizeDown(e, screen.machine_id)}
+          />
         </div>
       ))}
     </div>

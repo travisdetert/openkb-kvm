@@ -70,8 +70,9 @@ export const useAppStore = create<AppState>((set) => ({
       return { peers };
     }),
   setPeers: (peerList) =>
-    set(() => {
-      const peers = new Map<string, PeerInfo>();
+    set((state) => {
+      const peers = new Map(state.peers);
+      // Update existing and add new peers from the device list.
       peerList.forEach((p) => peers.set(p.machine_id, p));
       return { peers };
     }),

@@ -1,0 +1,135 @@
+import { spawn, ChildProcess } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+import os from 'os';
+import { app } from 'electron';
+
+const DAEMON_BINARY = process.platform === 'win32'
+  ? 'openkb-kvm-daemon.exe'
+  : 'openkb-kvm-daemon';
+
+const SOCKET_WAIT_MS = 5000;
+const SOCKET_POLL_MS = 200;
+
+let daemonProcess: ChildProcess | null = null;
+
+/**
+ * Resolve the daemon binary path.
+ * - In dev: use the cargo build output in the workspace target/ directory
+ * - In production: use the bundled binary in the app's resources
+ */
+function getDaemonPath(): string {
+  if (!app.isPackaged) {
+    // Dev mode: walk up from ui/ to project root, then into target/debug/
+    const projectRoot = path.resolve(__dirname, '..', '..', '..');
+    return path.join(projectRoot, 'target', 'debug', DAEMON_BINARY);
+  }
+
+  // Production: bundled in app resources/bin/
+  const resourcesPath = process.resourcesPath;
+  return path.join(resourcesPath, 'bin', DAEMON_BINARY);
+}
+
+/** Resolve the expected socket path (must match daemon's logic). */
+function getSocketPath(): string {
+  const runtimeDir = process.env.XDG_RUNTIME_DIR
+    || (process.platform === 'linux' ? `/run/user/${process.getuid?.()}` : undefined);
+  const dir = runtimeDir || os.tmpdir();
+  return path.join(dir, 'openkb-kvm.sock');
+}
+
+/** Wait for the Unix socket file to appear on disk. */
+function waitForSocket(socketPath: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + SOCKET_WAIT_MS;
+
+    const check = () => {
+      if (fs.existsSync(socketPath)) {
+        resolve();
+        return;
+      }
+      if (Date.now() > deadline) {
+        reject(new Error(`Daemon socket not found after ${SOCKET_WAIT_MS}ms`));
+        return;
+      }
+      setTimeout(check, SOCKET_POLL_MS);
+    };
+    check();
+  });
+}
+
+/**
+ * Start the daemon process and wait for it to be ready.
+ * No-ops if a daemon is already running (socket exists).
+ */
+export async function startDaemon(): Promise<void> {
+  const socketPath = getSocketPath();
+
+  // If socket already exists, assume daemon is running (e.g. started by dev.sh).
+  if (fs.existsSync(socketPath)) {
+    console.log('Daemon socket already exists, skipping spawn');
+    return;
+  }
+
+  const daemonPath = getDaemonPath();
+
+  if (!fs.existsSync(daemonPath)) {
+    throw new Error(
+      `Daemon binary not found at ${daemonPath}. ` +
+      (app.isPackaged
+        ? 'The application may not have been packaged correctly.'
+        : 'Run "cargo build --manifest-path daemon/Cargo.toml" first.')
+    );
+  }
+
+  console.log(`Starting daemon: ${daemonPath}`);
+
+  // Clean stale socket.
+  try { fs.unlinkSync(socketPath); } catch {}
+
+  daemonProcess = spawn(daemonPath, [], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      RUST_LOG: process.env.RUST_LOG || 'openkb_kvm_daemon=info',
+    },
+  });
+
+  daemonProcess.stdout?.on('data', (data) => {
+    console.log(`[daemon] ${data.toString().trimEnd()}`);
+  });
+
+  daemonProcess.stderr?.on('data', (data) => {
+    console.error(`[daemon] ${data.toString().trimEnd()}`);
+  });
+
+  daemonProcess.on('exit', (code, signal) => {
+    console.log(`Daemon exited (code=${code}, signal=${signal})`);
+    daemonProcess = null;
+  });
+
+  await waitForSocket(socketPath);
+  console.log('Daemon is ready');
+}
+
+/** Stop the daemon process if we spawned it. */
+export function stopDaemon(): void {
+  if (!daemonProcess) return;
+
+  console.log('Stopping daemon...');
+  daemonProcess.kill('SIGTERM');
+
+  // Force-kill after 3s if it hasn't exited.
+  const forceKillTimer = setTimeout(() => {
+    if (daemonProcess) {
+      console.log('Force-killing daemon');
+      daemonProcess.kill('SIGKILL');
+    }
+  }, 3000);
+
+  daemonProcess.on('exit', () => {
+    clearTimeout(forceKillTimer);
+  });
+
+  daemonProcess = null;
+}

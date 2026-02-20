@@ -17,7 +17,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             machine_id: Uuid::new_v4().to_string(),
-            listen_port: 24800,
+            listen_port: 29800,
             ipc_socket_path: default_socket_path(),
             group_id: None,
             screen_width: 1920,

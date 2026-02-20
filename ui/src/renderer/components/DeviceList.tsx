@@ -18,7 +18,8 @@ export function DeviceList() {
             <div>
               <div className="device-name">{peer.hostname}</div>
               <div className="device-address">
-                {peer.address} - {peer.screen_width}x{peer.screen_height}
+                {peer.address}
+                {peer.screen_width > 0 && ` - ${peer.screen_width}x${peer.screen_height}`}
               </div>
             </div>
           </div>
