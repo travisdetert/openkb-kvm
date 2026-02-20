@@ -1,89 +1,472 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
+use evdev::{Device, InputEventKind, Key};
+use input_linux::sys as uinput_sys;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::io::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tokio::sync::mpsc;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
+use x11rb::connection::Connection;
 
 use super::capture::InputCapture;
 use super::inject::InputInjector;
-use super::types::InputEvent;
+use super::keymap;
+use super::types::{InputEvent, Modifiers, MouseButton};
 
-/// Linux input capture using evdev/libinput.
+/// Linux input capture using evdev.
 pub struct LinuxCapture {
-    running: bool,
+    running: Arc<AtomicBool>,
+    grabbing: Arc<AtomicBool>,
+    devices: Vec<Device>,
 }
 
 impl LinuxCapture {
     pub fn new() -> Self {
-        Self { running: false }
+        Self {
+            running: Arc::new(AtomicBool::new(false)),
+            grabbing: Arc::new(AtomicBool::new(false)),
+            devices: Vec::new(),
+        }
     }
 }
 
 impl InputCapture for LinuxCapture {
     fn start(&mut self, tx: mpsc::Sender<InputEvent>) -> Result<()> {
-        if self.running {
+        if self.running.load(Ordering::SeqCst) {
             return Ok(());
         }
-        self.running = true;
-        info!("Linux input capture started (evdev)");
+        self.running.store(true, Ordering::SeqCst);
+        info!("Linux input capture starting (evdev)");
 
-        std::thread::spawn(move || {
-            info!("evdev capture thread started (stub - real implementation in Phase 2)");
-            // The real implementation will:
-            // 1. Open /dev/input/event* devices via evdev
-            // 2. Convert evdev events to our InputEvent types
-            // 3. Send events through the mpsc channel
-            let _ = tx;
-        });
+        let devices = evdev::enumerate()
+            .filter(|(_, dev)| {
+                let caps = dev.supported_events();
+                caps.contains(evdev::EventType::KEY) || caps.contains(evdev::EventType::RELATIVE)
+            })
+            .collect::<Vec<_>>();
+
+        info!("Found {} input devices with KEY or REL capabilities", devices.len());
+
+        for (path, dev) in &devices {
+            info!(
+                "  {} — {}",
+                path.display(),
+                dev.name().unwrap_or("unknown")
+            );
+        }
+
+        let device_paths: Vec<std::path::PathBuf> =
+            devices.iter().map(|(p, _)| p.clone()).collect();
+        drop(devices);
+
+        let running = self.running.clone();
+
+        for path in &device_paths {
+            let path = path.clone();
+            let tx = tx.clone();
+            let running = running.clone();
+            let grabbing = self.grabbing.clone();
+
+            std::thread::spawn(move || {
+                let dev = match Device::open(&path) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        warn!("Failed to open {}: {}", path.display(), e);
+                        return;
+                    }
+                };
+                info!("Capture thread started for {}", path.display());
+                read_device_events(dev, tx, running, grabbing);
+            });
+        }
+
+        // Store devices for grab/ungrab.
+        self.devices.clear();
+        for path in &device_paths {
+            if let Ok(dev) = Device::open(path) {
+                self.devices.push(dev);
+            }
+        }
 
         Ok(())
     }
 
     fn stop(&mut self) -> Result<()> {
-        self.running = false;
+        self.running.store(false, Ordering::SeqCst);
         info!("Linux input capture stopped");
         Ok(())
     }
 
     fn grab(&mut self) -> Result<()> {
-        info!("Linux input grab enabled");
+        self.grabbing.store(true, Ordering::SeqCst);
+        for dev in &mut self.devices {
+            if let Err(e) = dev.grab() {
+                warn!("Failed to grab device: {}", e);
+            }
+        }
+        info!("Linux input grab enabled ({} devices)", self.devices.len());
         Ok(())
     }
 
     fn release(&mut self) -> Result<()> {
+        self.grabbing.store(false, Ordering::SeqCst);
+        for dev in &mut self.devices {
+            if let Err(e) = dev.ungrab() {
+                warn!("Failed to ungrab device: {}", e);
+            }
+        }
         info!("Linux input grab released");
         Ok(())
     }
 
     fn is_grabbing(&self) -> bool {
-        false
+        self.grabbing.load(Ordering::SeqCst)
+    }
+}
+
+fn read_device_events(
+    mut dev: Device,
+    tx: mpsc::Sender<InputEvent>,
+    running: Arc<AtomicBool>,
+    grabbing: Arc<AtomicBool>,
+) {
+    let mut modifiers = Modifiers::default();
+    let mut rel_x: i32 = 0;
+    let mut rel_y: i32 = 0;
+
+    while running.load(Ordering::Relaxed) {
+        let events = match dev.fetch_events() {
+            Ok(evs) => evs,
+            Err(e) => {
+                if e.raw_os_error() == Some(19) {
+                    info!("Device removed, stopping capture thread");
+                    return;
+                }
+                warn!("Error reading events: {}", e);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+        };
+
+        for ev in events {
+            match ev.kind() {
+                InputEventKind::Key(key) => {
+                    let evdev_code = key.0;
+                    let pressed = ev.value() == 1;
+                    let repeat = ev.value() == 2;
+
+                    update_modifiers(&mut modifiers, key, pressed);
+
+                    // Safety hotkey: Ctrl+Alt+Escape force-releases grab.
+                    if key == Key::KEY_ESC && pressed
+                        && modifiers.control && modifiers.alt
+                    {
+                        info!("Escape hotkey (Ctrl+Alt+Escape) detected - force releasing grab");
+                        grabbing.store(false, Ordering::SeqCst);
+                        continue;
+                    }
+
+                    if repeat {
+                        continue;
+                    }
+
+                    // Mouse buttons come through as KEY events in evdev.
+                    if let Some(button) = evdev_key_to_mouse_button(key) {
+                        let event = if pressed {
+                            InputEvent::MouseButtonDown { button }
+                        } else {
+                            InputEvent::MouseButtonUp { button }
+                        };
+                        let _ = tx.blocking_send(event);
+                        continue;
+                    }
+
+                    // Convert evdev keycode → macOS keycode for wire protocol.
+                    if let Some(macos_code) = keymap::evdev_to_macos(evdev_code) {
+                        let event = if pressed {
+                            InputEvent::KeyDown { keycode: macos_code, modifiers }
+                        } else {
+                            InputEvent::KeyUp { keycode: macos_code, modifiers }
+                        };
+                        let _ = tx.blocking_send(event);
+                    } else {
+                        debug!("Unmapped evdev keycode: {}", evdev_code);
+                    }
+                }
+                InputEventKind::RelAxis(axis) => {
+                    match axis {
+                        evdev::RelativeAxisType::REL_X => rel_x += ev.value(),
+                        evdev::RelativeAxisType::REL_Y => rel_y += ev.value(),
+                        evdev::RelativeAxisType::REL_WHEEL => {
+                            let _ = tx.blocking_send(InputEvent::ScrollWheel {
+                                dx: 0,
+                                dy: ev.value(),
+                            });
+                        }
+                        evdev::RelativeAxisType::REL_HWHEEL => {
+                            let _ = tx.blocking_send(InputEvent::ScrollWheel {
+                                dx: ev.value(),
+                                dy: 0,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                InputEventKind::Synchronization(evdev::Synchronization::SYN_REPORT) => {
+                    if rel_x != 0 || rel_y != 0 {
+                        let _ = tx.blocking_send(InputEvent::MouseMove { dx: rel_x, dy: rel_y });
+                        rel_x = 0;
+                        rel_y = 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn update_modifiers(mods: &mut Modifiers, key: Key, pressed: bool) {
+    match key {
+        Key::KEY_LEFTSHIFT | Key::KEY_RIGHTSHIFT => mods.shift = pressed,
+        Key::KEY_LEFTCTRL | Key::KEY_RIGHTCTRL => mods.control = pressed,
+        Key::KEY_LEFTALT | Key::KEY_RIGHTALT => mods.alt = pressed,
+        Key::KEY_LEFTMETA | Key::KEY_RIGHTMETA => mods.meta = pressed,
+        _ => {}
+    }
+}
+
+fn evdev_key_to_mouse_button(key: Key) -> Option<MouseButton> {
+    match key {
+        Key::BTN_LEFT => Some(MouseButton::Left),
+        Key::BTN_RIGHT => Some(MouseButton::Right),
+        Key::BTN_MIDDLE => Some(MouseButton::Middle),
+        Key::BTN_SIDE => Some(MouseButton::Back),
+        Key::BTN_EXTRA => Some(MouseButton::Forward),
+        _ => None,
     }
 }
 
 /// Linux input injection using uinput.
-pub struct LinuxInjector;
+pub struct LinuxInjector {
+    uinput_fd: File,
+    x11_conn: Option<x11rb::rust_connection::RustConnection>,
+    x11_screen: usize,
+}
 
 impl LinuxInjector {
     pub fn new() -> Self {
-        Self
+        let uinput_fd = Self::create_uinput_device();
+        let (x11_conn, x11_screen) = Self::connect_x11();
+
+        Self {
+            uinput_fd: uinput_fd.expect("Failed to create uinput device"),
+            x11_conn,
+            x11_screen,
+        }
+    }
+
+    fn create_uinput_device() -> Result<File> {
+        let file = OpenOptions::new()
+            .write(true)
+            .open("/dev/uinput")
+            .context("Failed to open /dev/uinput. Check permissions (add user to 'input' group or run as root)")?;
+
+        let fd = file.as_raw_fd();
+
+        unsafe {
+            // Enable event types using the ioctl wrapper functions from input-linux-sys.
+            uinput_sys::ui_set_evbit(fd, uinput_sys::EV_KEY as u64)
+                .map_err(|e| anyhow::anyhow!("ui_set_evbit(EV_KEY) failed: {}", e))?;
+            uinput_sys::ui_set_evbit(fd, uinput_sys::EV_REL as u64)
+                .map_err(|e| anyhow::anyhow!("ui_set_evbit(EV_REL) failed: {}", e))?;
+            uinput_sys::ui_set_evbit(fd, uinput_sys::EV_SYN as u64)
+                .map_err(|e| anyhow::anyhow!("ui_set_evbit(EV_SYN) failed: {}", e))?;
+
+            // Enable all key codes we might need (0..255).
+            for code in 0..256u64 {
+                uinput_sys::ui_set_keybit(fd, code)
+                    .map_err(|e| anyhow::anyhow!("ui_set_keybit({}) failed: {}", code, e))?;
+            }
+            // Enable mouse buttons.
+            for btn in [
+                uinput_sys::BTN_LEFT as u64,
+                uinput_sys::BTN_RIGHT as u64,
+                uinput_sys::BTN_MIDDLE as u64,
+                uinput_sys::BTN_SIDE as u64,
+                uinput_sys::BTN_EXTRA as u64,
+            ] {
+                uinput_sys::ui_set_keybit(fd, btn)
+                    .map_err(|e| anyhow::anyhow!("ui_set_keybit(btn {}) failed: {}", btn, e))?;
+            }
+
+            // Enable relative axes.
+            for axis in [
+                uinput_sys::REL_X as u64,
+                uinput_sys::REL_Y as u64,
+                uinput_sys::REL_WHEEL as u64,
+                uinput_sys::REL_HWHEEL as u64,
+            ] {
+                uinput_sys::ui_set_relbit(fd, axis)
+                    .map_err(|e| anyhow::anyhow!("ui_set_relbit({}) failed: {}", axis, e))?;
+            }
+
+            // Set up the device.
+            let mut setup: uinput_sys::uinput_setup = std::mem::zeroed();
+            setup.id.bustype = uinput_sys::BUS_USB as u16;
+            setup.id.vendor = 0x1234;
+            setup.id.product = 0x5678;
+            let name = b"OpenKB-KVM Virtual Input";
+            setup.name[..name.len()].copy_from_slice(
+                &name.map(|b| b as i8),
+            );
+
+            uinput_sys::ui_dev_setup(fd, &setup)
+                .map_err(|e| anyhow::anyhow!("ui_dev_setup failed: {}", e))?;
+            uinput_sys::ui_dev_create(fd)
+                .map_err(|e| anyhow::anyhow!("ui_dev_create failed: {}", e))?;
+        }
+
+        info!("uinput virtual device created: OpenKB-KVM Virtual Input");
+
+        // Small delay for udev to set up the device.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        Ok(file)
+    }
+
+    fn connect_x11() -> (Option<x11rb::rust_connection::RustConnection>, usize) {
+        match x11rb::connect(None) {
+            Ok((conn, screen)) => {
+                info!("X11 connection established (screen {})", screen);
+                (Some(conn), screen)
+            }
+            Err(e) => {
+                warn!("Failed to connect to X11: {}. Cursor warp/position/screen size will not work.", e);
+                (None, 0)
+            }
+        }
+    }
+
+    fn write_event(&self, type_: u16, code: u16, value: i32) -> Result<()> {
+        let ev = input_linux::sys::input_event {
+            time: libc::timeval { tv_sec: 0, tv_usec: 0 },
+            type_,
+            code,
+            value,
+        };
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                &ev as *const _ as *const u8,
+                std::mem::size_of::<input_linux::sys::input_event>(),
+            )
+        };
+        (&self.uinput_fd).write_all(bytes)?;
+        Ok(())
+    }
+
+    fn syn(&self) -> Result<()> {
+        self.write_event(uinput_sys::EV_SYN as u16, uinput_sys::SYN_REPORT as u16, 0)
+    }
+
+    fn root_window(&self) -> Option<u32> {
+        let conn = self.x11_conn.as_ref()?;
+        let setup = conn.setup();
+        Some(setup.roots[self.x11_screen].root)
     }
 }
 
 impl InputInjector for LinuxInjector {
     fn inject(&self, event: &InputEvent) -> Result<()> {
-        debug!("Injecting event: {:?}", event);
-        // Will use uinput virtual device
+        match event {
+            InputEvent::KeyDown { keycode, .. } => {
+                if let Some(evdev_code) = keymap::macos_to_evdev(*keycode) {
+                    self.write_event(uinput_sys::EV_KEY as u16, evdev_code, 1)?;
+                    self.syn()?;
+                } else {
+                    debug!("Unmapped macOS keycode for injection: {}", keycode);
+                }
+            }
+            InputEvent::KeyUp { keycode, .. } => {
+                if let Some(evdev_code) = keymap::macos_to_evdev(*keycode) {
+                    self.write_event(uinput_sys::EV_KEY as u16, evdev_code, 0)?;
+                    self.syn()?;
+                } else {
+                    debug!("Unmapped macOS keycode for injection: {}", keycode);
+                }
+            }
+            InputEvent::MouseMove { dx, dy } => {
+                if *dx != 0 {
+                    self.write_event(uinput_sys::EV_REL as u16, uinput_sys::REL_X as u16, *dx)?;
+                }
+                if *dy != 0 {
+                    self.write_event(uinput_sys::EV_REL as u16, uinput_sys::REL_Y as u16, *dy)?;
+                }
+                self.syn()?;
+            }
+            InputEvent::MouseMoveAbsolute { x, y } => {
+                self.warp_cursor(*x, *y)?;
+            }
+            InputEvent::MouseButtonDown { button } => {
+                let code = mouse_button_to_evdev(*button);
+                self.write_event(uinput_sys::EV_KEY as u16, code, 1)?;
+                self.syn()?;
+            }
+            InputEvent::MouseButtonUp { button } => {
+                let code = mouse_button_to_evdev(*button);
+                self.write_event(uinput_sys::EV_KEY as u16, code, 0)?;
+                self.syn()?;
+            }
+            InputEvent::ScrollWheel { dx, dy } => {
+                if *dy != 0 {
+                    self.write_event(uinput_sys::EV_REL as u16, uinput_sys::REL_WHEEL as u16, *dy)?;
+                }
+                if *dx != 0 {
+                    self.write_event(uinput_sys::EV_REL as u16, uinput_sys::REL_HWHEEL as u16, *dx)?;
+                }
+                self.syn()?;
+            }
+        }
         Ok(())
     }
 
     fn warp_cursor(&self, x: i32, y: i32) -> Result<()> {
-        debug!("Warping cursor to ({}, {})", x, y);
+        use x11rb::protocol::xproto::ConnectionExt;
+        let conn = self.x11_conn.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No X11 connection"))?;
+        let root = self.root_window()
+            .ok_or_else(|| anyhow::anyhow!("No root window"))?;
+        conn.warp_pointer(0u32, root, 0, 0, 0, 0, x as i16, y as i16)?
+            .check()?;
         Ok(())
     }
 
     fn cursor_position(&self) -> Result<(i32, i32)> {
-        Ok((0, 0))
+        use x11rb::protocol::xproto::ConnectionExt;
+        let conn = self.x11_conn.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No X11 connection"))?;
+        let root = self.root_window()
+            .ok_or_else(|| anyhow::anyhow!("No root window"))?;
+        let reply = conn.query_pointer(root)?.reply()?;
+        Ok((reply.root_x as i32, reply.root_y as i32))
     }
 
     fn screen_size(&self) -> Result<(u32, u32)> {
-        Ok((1920, 1080))
+        let conn = self.x11_conn.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No X11 connection"))?;
+        let setup = conn.setup();
+        let screen = &setup.roots[self.x11_screen];
+        Ok((screen.width_in_pixels as u32, screen.height_in_pixels as u32))
+    }
+}
+
+fn mouse_button_to_evdev(button: MouseButton) -> u16 {
+    match button {
+        MouseButton::Left => uinput_sys::BTN_LEFT as u16,
+        MouseButton::Right => uinput_sys::BTN_RIGHT as u16,
+        MouseButton::Middle => uinput_sys::BTN_MIDDLE as u16,
+        MouseButton::Back => uinput_sys::BTN_SIDE as u16,
+        MouseButton::Forward => uinput_sys::BTN_EXTRA as u16,
     }
 }

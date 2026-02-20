@@ -1,6 +1,7 @@
 pub mod types;
 pub mod capture;
 pub mod inject;
+pub mod keymap;
 
 #[cfg(target_os = "macos")]
 pub mod visual;
