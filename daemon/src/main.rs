@@ -541,13 +541,18 @@ async fn main() -> Result<()> {
                         connections.insert(machine_id.clone(), handle);
                         connecting.remove(&machine_id);
 
-                        // Auto-position: place to the right of all existing screens.
-                        let max_x = arrangement.screens.values()
-                            .map(|s| s.x + s.width as i32)
-                            .max()
-                            .unwrap_or(0);
-                        arrangement.set_screen(machine_id.clone(), max_x, 0, peer_sw, peer_sh);
-                        info!("Screen arrangement: {} at x={}", machine_id, max_x);
+                        // Restore saved position if available, otherwise auto-position to the right.
+                        if let Some(saved) = config.saved_screens.iter().find(|s| s.machine_id == machine_id) {
+                            arrangement.set_screen(machine_id.clone(), saved.x, saved.y, peer_sw, peer_sh);
+                            info!("Screen arrangement: {} restored to saved position ({}, {})", machine_id, saved.x, saved.y);
+                        } else {
+                            let max_x = arrangement.screens.values()
+                                .map(|s| s.x + s.width as i32)
+                                .max()
+                                .unwrap_or(0);
+                            arrangement.set_screen(machine_id.clone(), max_x, 0, peer_sw, peer_sh);
+                            info!("Screen arrangement: {} auto-positioned at x={}", machine_id, max_x);
+                        }
 
                         // Update peer info.
                         let peer_info = PeerInfo {
@@ -561,6 +566,18 @@ async fn main() -> Result<()> {
                         };
                         peers.lock().await.insert(machine_id.clone(), peer_info.clone());
                         let _ = broadcast_tx.send(DaemonEvent::PeerConnected(peer_info)).await;
+
+                        // Push current arrangement to the UI so it reflects saved positions.
+                        let ui_screens: Vec<ScreenRect> = arrangement.screens.values().map(|s| {
+                            ScreenRect {
+                                machine_id: s.machine_id.clone(),
+                                x: s.x,
+                                y: s.y,
+                                width: s.width,
+                                height: s.height,
+                            }
+                        }).collect();
+                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens }).await;
 
                         // Send current arrangement to the new peer.
                         if let Some(handle) = connections.get(&machine_id) {
