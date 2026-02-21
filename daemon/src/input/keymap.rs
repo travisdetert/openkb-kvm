@@ -1,7 +1,7 @@
-/// Bidirectional mapping between macOS virtual keycodes and Linux evdev keycodes.
+/// Bidirectional mapping between macOS virtual keycodes and platform-specific keycodes.
 ///
-/// The wire protocol uses macOS keycodes. Linux capture converts evdev→macOS before
-/// sending, and Linux injection converts macOS→evdev before writing to uinput.
+/// The wire protocol uses macOS keycodes. Platform capture converts native→macOS before
+/// sending, and platform injection converts macOS→native before injection.
 
 /// Convert a macOS virtual keycode to a Linux evdev keycode.
 /// Returns None for unknown keycodes.
@@ -168,6 +168,116 @@ mod tests {
             if let Some(ev) = macos_to_evdev(mac) {
                 assert_eq!(evdev_to_macos(ev), Some(mac), "roundtrip failed for macOS={} evdev={}", mac, ev);
             }
+        }
+    }
+
+    #[test]
+    fn test_enter_key_mapping() {
+        // Enter/Return key should map correctly
+        assert_eq!(macos_to_evdev(36), Some(28)); // macOS Return → evdev KEY_ENTER
+        assert_eq!(evdev_to_macos(28), Some(36));
+    }
+
+    #[test]
+    fn test_modifier_key_mappings() {
+        // Test all modifier keys
+        assert_eq!(macos_to_evdev(55), Some(125)); // Left Command → KEY_LEFTMETA
+        assert_eq!(macos_to_evdev(56), Some(42));  // Left Shift → KEY_LEFTSHIFT
+        assert_eq!(macos_to_evdev(58), Some(56));  // Left Option → KEY_LEFTALT
+        assert_eq!(macos_to_evdev(59), Some(29));  // Left Control → KEY_LEFTCTRL
+        assert_eq!(macos_to_evdev(60), Some(54));  // Right Shift → KEY_RIGHTSHIFT
+        assert_eq!(macos_to_evdev(61), Some(100)); // Right Option → KEY_RIGHTALT
+        assert_eq!(macos_to_evdev(62), Some(97));  // Right Control → KEY_RIGHTCTRL
+    }
+
+    #[test]
+    fn test_function_key_mappings() {
+        // Test F1-F12 keys
+        assert_eq!(macos_to_evdev(122), Some(59)); // F1
+        assert_eq!(macos_to_evdev(120), Some(60)); // F2
+        assert_eq!(macos_to_evdev(111), Some(88)); // F12
+    }
+
+    #[test]
+    fn test_arrow_key_mappings() {
+        assert_eq!(macos_to_evdev(123), Some(105)); // Left arrow
+        assert_eq!(macos_to_evdev(124), Some(106)); // Right arrow
+        assert_eq!(macos_to_evdev(125), Some(108)); // Down arrow
+        assert_eq!(macos_to_evdev(126), Some(103)); // Up arrow
+    }
+
+    #[test]
+    fn test_navigation_key_mappings() {
+        assert_eq!(macos_to_evdev(115), Some(102)); // Home
+        assert_eq!(macos_to_evdev(119), Some(107)); // End
+        assert_eq!(macos_to_evdev(116), Some(104)); // PageUp
+        assert_eq!(macos_to_evdev(121), Some(109)); // PageDown
+    }
+
+    #[test]
+    fn test_special_key_mappings() {
+        assert_eq!(macos_to_evdev(48), Some(15));  // Tab
+        assert_eq!(macos_to_evdev(49), Some(57));  // Space
+        assert_eq!(macos_to_evdev(51), Some(14));  // Backspace
+        assert_eq!(macos_to_evdev(53), Some(1));   // Escape
+        assert_eq!(macos_to_evdev(117), Some(111)); // Delete
+    }
+
+    #[test]
+    fn test_common_letter_mappings() {
+        // Test some common letters
+        assert_eq!(macos_to_evdev(0), Some(30));   // A
+        assert_eq!(macos_to_evdev(1), Some(31));   // S
+        assert_eq!(macos_to_evdev(2), Some(32));   // D
+        assert_eq!(macos_to_evdev(3), Some(33));   // F
+        assert_eq!(macos_to_evdev(13), Some(17));  // W
+    }
+
+    #[test]
+    fn test_number_key_mappings() {
+        // Test number row
+        assert_eq!(macos_to_evdev(18), Some(2));   // 1
+        assert_eq!(macos_to_evdev(19), Some(3));   // 2
+        assert_eq!(macos_to_evdev(20), Some(4));   // 3
+        assert_eq!(macos_to_evdev(29), Some(11));  // 0
+    }
+
+    #[test]
+    fn test_punctuation_mappings() {
+        assert_eq!(macos_to_evdev(27), Some(13));  // Minus
+        assert_eq!(macos_to_evdev(24), Some(12));  // Equals
+        assert_eq!(macos_to_evdev(33), Some(26));  // LeftBracket
+        assert_eq!(macos_to_evdev(30), Some(27));  // RightBracket
+        assert_eq!(macos_to_evdev(41), Some(39));  // Semicolon
+        assert_eq!(macos_to_evdev(39), Some(40));  // Quote
+    }
+
+    #[test]
+    fn test_windows_vk_mappings() {
+        // Test some critical Windows VK mappings via the windows module
+        // These would be tested if building on Windows
+        #[cfg(target_os = "windows")]
+        {
+            use crate::input::windows::{windows_vk_to_macos, macos_to_windows_vk};
+            
+            // Test Enter key
+            assert_eq!(windows_vk_to_macos(0x0D), Some(36)); // VK_RETURN → macOS Return
+            assert_eq!(macos_to_windows_vk(36), Some(0x0D));
+            
+            // Test Escape
+            assert_eq!(windows_vk_to_macos(0x1B), Some(53)); // VK_ESCAPE → macOS Escape
+            assert_eq!(macos_to_windows_vk(53), Some(0x1B));
+            
+            // Test Space
+            assert_eq!(windows_vk_to_macos(0x20), Some(49)); // VK_SPACE → macOS Space
+            assert_eq!(macos_to_windows_vk(49), Some(0x20));
+            
+            // Test letters
+            assert_eq!(windows_vk_to_macos(0x41), Some(0));  // VK_A → macOS A
+            assert_eq!(macos_to_windows_vk(0), Some(0x41));
+            
+            assert_eq!(windows_vk_to_macos(0x43), Some(8));  // VK_C → macOS C
+            assert_eq!(macos_to_windows_vk(8), Some(0x43));
         }
     }
 }

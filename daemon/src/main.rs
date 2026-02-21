@@ -159,7 +159,13 @@ async fn main() -> Result<()> {
         use input::inject::InputInjector;
         tmp_injector.screen_size().unwrap_or((config.screen_width, config.screen_height))
     };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    let (screen_width, screen_height) = {
+        let tmp_injector = input::windows::WindowsInjector::new();
+        use input::inject::InputInjector;
+        tmp_injector.screen_size().unwrap_or((config.screen_width, config.screen_height))
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let (screen_width, screen_height) = (config.screen_width, config.screen_height);
 
     info!(
@@ -261,6 +267,15 @@ async fn main() -> Result<()> {
             warn!("Failed to start input capture: {}. Input sharing will not work.", e);
         }
         (Box::new(cap), Box::new(input::linux::LinuxInjector::new()))
+    };
+
+    #[cfg(target_os = "windows")]
+    let (mut capture, injector): (Box<dyn InputCapture>, Box<dyn InputInjector>) = {
+        let mut cap = input::windows::WindowsCapture::new();
+        if let Err(e) = cap.start(input_event_tx) {
+            warn!("Failed to start input capture: {}. Input sharing will not work.", e);
+        }
+        (Box::new(cap), Box::new(input::windows::WindowsInjector::new()))
     };
 
     // Initialize clipboard manager and watcher.

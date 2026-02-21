@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Platform-agnostic input event using USB HID keycodes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum InputEvent {
     KeyDown { keycode: u16, modifiers: Modifiers },
     KeyUp { keycode: u16, modifiers: Modifiers },
@@ -13,7 +13,7 @@ pub enum InputEvent {
     ScrollWheel { dx: i32, dy: i32 },
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Modifiers {
     pub shift: bool,
     pub control: bool,
@@ -21,11 +21,146 @@ pub struct Modifiers {
     pub meta: bool,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum MouseButton {
     Left,
     Right,
     Middle,
     Back,
     Forward,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_input_event_serialization() {
+        let event = InputEvent::KeyDown {
+            keycode: 36, // Return key
+            modifiers: Modifiers {
+                shift: false,
+                control: true,
+                alt: false,
+                meta: false,
+            },
+        };
+
+        let serialized = serde_json::to_string(&event).unwrap();
+        let deserialized: InputEvent = serde_json::from_str(&serialized).unwrap();
+
+        match deserialized {
+            InputEvent::KeyDown { keycode, modifiers } => {
+                assert_eq!(keycode, 36);
+                assert!(!modifiers.shift);
+                assert!(modifiers.control);
+                assert!(!modifiers.alt);
+                assert!(!modifiers.meta);
+            }
+            _ => panic!("Wrong event type after deserialization"),
+        }
+    }
+
+    #[test]
+    fn test_modifier_change_event() {
+        let modifiers = Modifiers {
+            shift: true,
+            control: false,
+            alt: true,
+            meta: false,
+        };
+
+        let event = InputEvent::ModifierChange { modifiers };
+
+        match event {
+            InputEvent::ModifierChange { modifiers } => {
+                assert!(modifiers.shift);
+                assert!(!modifiers.control);
+                assert!(modifiers.alt);
+                assert!(!modifiers.meta);
+            }
+            _ => panic!("Wrong event type"),
+        }
+    }
+
+    #[test]
+    fn test_modifiers_default() {
+        let mods = Modifiers::default();
+        assert!(!mods.shift);
+        assert!(!mods.control);
+        assert!(!mods.alt);
+        assert!(!mods.meta);
+    }
+
+    #[test]
+    fn test_modifiers_equality() {
+        let mods1 = Modifiers {
+            shift: true,
+            control: false,
+            alt: true,
+            meta: false,
+        };
+
+        let mods2 = Modifiers {
+            shift: true,
+            control: false,
+            alt: true,
+            meta: false,
+        };
+
+        let mods3 = Modifiers {
+            shift: true,
+            control: true,
+            alt: true,
+            meta: false,
+        };
+
+        assert_eq!(mods1, mods2);
+        assert_ne!(mods1, mods3);
+    }
+
+    #[test]
+    fn test_mouse_button_variants() {
+        let buttons = [
+            MouseButton::Left,
+            MouseButton::Right,
+            MouseButton::Middle,
+            MouseButton::Back,
+            MouseButton::Forward,
+        ];
+
+        for button in buttons {
+            let event = InputEvent::MouseButtonDown { button };
+            let serialized = serde_json::to_string(&event).unwrap();
+            let _deserialized: InputEvent = serde_json::from_str(&serialized).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_complex_key_combinations() {
+        // Test Ctrl+Shift+C
+        let event = InputEvent::KeyDown {
+            keycode: 8, // C key
+            modifiers: Modifiers {
+                shift: true,
+                control: true,
+                alt: false,
+                meta: false,
+            },
+        };
+
+        let serialized = serde_json::to_string(&event).unwrap();
+        let deserialized: InputEvent = serde_json::from_str(&serialized).unwrap();
+
+        match deserialized {
+            InputEvent::KeyDown { keycode, modifiers } => {
+                assert_eq!(keycode, 8);
+                assert!(modifiers.shift);
+                assert!(modifiers.control);
+                assert!(!modifiers.alt);
+                assert!(!modifiers.meta);
+            }
+            _ => panic!("Wrong event type"),
+        }
+    }
 }
