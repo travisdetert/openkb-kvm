@@ -1,10 +1,12 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'path';
 import { IpcBridge } from './ipc-bridge';
-import { startDaemon, stopDaemon } from './daemon-lifecycle';
+import { startDaemon, stopDaemon, stopDaemonSync } from './daemon-lifecycle';
+import { createTray, destroyTray } from './tray';
 
 let mainWindow: BrowserWindow | null = null;
 let ipcBridge: IpcBridge | null = null;
+let tray: any = null;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -31,6 +33,14 @@ function createWindow() {
     mainWindow = null;
   });
 
+  // On macOS, minimize to tray instead of closing.
+  mainWindow.on('close', (event) => {
+    if (process.platform === 'darwin') {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
   // Set up IPC bridge to daemon.
   ipcBridge = new IpcBridge();
   ipcBridge.connect().catch(err => {
@@ -49,6 +59,9 @@ function createWindow() {
   ipcBridge.on('disconnected', () => {
     mainWindow?.webContents.send('daemon-connection', { connected: false });
   });
+
+  // Create system tray.
+  tray = createTray(mainWindow, ipcBridge);
 }
 
 // Handle IPC from renderer to daemon.
@@ -77,15 +90,55 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  ipcBridge?.disconnect();
   if (process.platform !== 'darwin') {
-    stopDaemon();
-    app.quit();
+    ipcBridge?.disconnect();
+    stopDaemon().finally(() => app.quit());
+  } else {
+    // On macOS, hide window but keep app running in tray
+    mainWindow?.hide();
   }
 });
 
-app.on('before-quit', () => {
-  stopDaemon();
+app.on('before-quit', async () => {
+  destroyTray();
+  ipcBridge?.disconnect();
+  await stopDaemon();
+});
+
+// Ensure daemon cleanup on unexpected process termination
+process.on('SIGINT', () => {
+  console.log('Received SIGINT, cleaning up...');
+  ipcBridge?.disconnect();
+  stopDaemonSync();
+  process.exit(0);
+});
+
+process.on('SIGTERM', () => {
+  console.log('Received SIGTERM, cleaning up...');
+  ipcBridge?.disconnect();
+  stopDaemonSync();
+  process.exit(0);
+});
+
+process.on('SIGHUP', () => {
+  console.log('Received SIGHUP, cleaning up...');
+  ipcBridge?.disconnect();
+  stopDaemonSync();
+  process.exit(0);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught exception, cleaning up...', err);
+  ipcBridge?.disconnect();
+  stopDaemonSync();
+  process.exit(1);
+});
+
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('Unhandled rejection, cleaning up...', reason);
+  ipcBridge?.disconnect();
+  stopDaemonSync();
+  process.exit(1);
 });
 
 app.on('activate', () => {

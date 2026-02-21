@@ -113,23 +113,59 @@ export async function startDaemon(): Promise<void> {
 }
 
 /** Stop the daemon process if we spawned it. */
-export function stopDaemon(): void {
+export function stopDaemon(): Promise<void> {
+  return new Promise((resolve) => {
+    if (!daemonProcess) {
+      resolve();
+      return;
+    }
+
+    console.log('Stopping daemon...');
+    
+    // Set up exit handler first
+    const onExit = () => {
+      clearTimeout(forceKillTimer);
+      daemonProcess = null;
+      console.log('Daemon stopped successfully');
+      resolve();
+    };
+
+    // Force-kill after 3s if it hasn't exited.
+    const forceKillTimer = setTimeout(() => {
+      if (daemonProcess) {
+        console.log('Force-killing daemon');
+        daemonProcess.kill('SIGKILL');
+        // Give it a moment to die
+        setTimeout(() => {
+          daemonProcess = null;
+          resolve();
+        }, 500);
+      }
+    }, 3000);
+
+    daemonProcess.once('exit', onExit);
+    daemonProcess.kill('SIGTERM');
+  });
+}
+
+/** Synchronous version for use in signal handlers where async is not possible. */
+export function stopDaemonSync(): void {
   if (!daemonProcess) return;
 
-  console.log('Stopping daemon...');
+  console.log('Stopping daemon (sync)...');
   daemonProcess.kill('SIGTERM');
-
-  // Force-kill after 3s if it hasn't exited.
-  const forceKillTimer = setTimeout(() => {
-    if (daemonProcess) {
-      console.log('Force-killing daemon');
-      daemonProcess.kill('SIGKILL');
-    }
-  }, 3000);
-
-  daemonProcess.on('exit', () => {
-    clearTimeout(forceKillTimer);
-  });
-
+  
+  // Brief wait for graceful shutdown
+  const start = Date.now();
+  while (daemonProcess && !daemonProcess.killed && Date.now() - start < 2000) {
+    // Busy wait for up to 2 seconds
+  }
+  
+  // Force kill if still running
+  if (daemonProcess && !daemonProcess.killed) {
+    console.log('Force-killing daemon');
+    daemonProcess.kill('SIGKILL');
+  }
+  
   daemonProcess = null;
 }
