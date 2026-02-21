@@ -320,6 +320,11 @@ async fn main() -> Result<()> {
     if !config.saved_screens.is_empty() {
         config.apply_saved_screens(&mut arrangement);
         info!("Restored {} saved screen positions from config", config.saved_screens.len());
+
+        // Prune stale saved_screens entries (e.g. from machines that regenerated their UUID).
+        // This saves back only screens currently in the arrangement.
+        config.update_saved_screens(&arrangement);
+        config.save()?;
     }
 
     // Edge detection / heartbeat timers.
@@ -858,6 +863,29 @@ async fn main() -> Result<()> {
                                     }
                                 }).collect();
                                 let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens }).await;
+
+                                // Re-broadcast to other connected peers so all machines converge.
+                                // The Lamport clock merge prevents infinite relay loops: after
+                                // the first hop, all peers have the same clock and subsequent
+                                // receives are no-ops.
+                                let relay_screens: Vec<net::protocol::ScreenInfo> = arrangement.screens.values().map(|s| {
+                                    net::protocol::ScreenInfo {
+                                        machine_id: s.machine_id.clone(),
+                                        x: s.x,
+                                        y: s.y,
+                                        width: s.width,
+                                        height: s.height,
+                                    }
+                                }).collect();
+                                let relay_msg = WireMessage::ScreenLayoutUpdate {
+                                    screens: relay_screens,
+                                    lamport_clock: arrangement.lamport_clock,
+                                };
+                                for (peer_id, handle) in connections.iter() {
+                                    if peer_id != &machine_id {
+                                        let _ = handle.send(relay_msg.clone()).await;
+                                    }
+                                }
                             }
                             _ => {
                                 debug!("Unhandled message from {}: {:?}", machine_id, message);
@@ -887,7 +915,25 @@ async fn main() -> Result<()> {
                             screen_width: 0,
                             screen_height: 0,
                         };
-                        peers.lock().await.insert(peer.machine_id.clone(), peer_info.clone());
+
+                        // Remove stale entries for the same hostname with a different machine_id
+                        // (happens when a peer regenerates its config/UUID).
+                        {
+                            let mut peers_guard = peers.lock().await;
+                            let stale_ids: Vec<String> = peers_guard.iter()
+                                .filter(|(id, p)| p.hostname == peer.hostname && *id != &peer.machine_id)
+                                .map(|(id, _)| id.clone())
+                                .collect();
+                            for stale_id in &stale_ids {
+                                peers_guard.remove(stale_id);
+                                discovered_addresses.remove(stale_id);
+                                connections.remove(stale_id);
+                                connecting.remove(stale_id);
+                                arrangement.remove_screen(stale_id);
+                                info!("Removed stale peer {} (hostname {} now has machine_id {})", stale_id, peer.hostname, peer.machine_id);
+                            }
+                            peers_guard.insert(peer.machine_id.clone(), peer_info.clone());
+                        }
                         discovered_addresses.insert(peer.machine_id.clone(), address.clone());
                         let _ = broadcast_tx.send(DaemonEvent::PeerDiscovered(peer_info)).await;
 
