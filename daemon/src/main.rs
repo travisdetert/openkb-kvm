@@ -312,7 +312,6 @@ async fn main() -> Result<()> {
     let mut heartbeat_interval = tokio::time::interval(Duration::from_secs(2));
     let mut watchdog_interval = tokio::time::interval(Duration::from_secs(1));
     let mut last_edge_transition = Instant::now();
-    let mut last_remote_send = Instant::now();
 
     info!("Daemon ready, entering coordinator loop");
 
@@ -731,8 +730,10 @@ async fn main() -> Result<()> {
                                 }
                                 // Peer is sending us focus - we become the active machine.
                                 focus = FocusState::Local;
+                                // Coordinates are target-local, use directly.
                                 let _ = injector.warp_cursor(x, y);
                                 let _ = capture.release();
+                                last_edge_transition = Instant::now();
                                 #[cfg(target_os = "macos")]
                                 {
                                     input::visual::flash_screen();
@@ -782,7 +783,30 @@ async fn main() -> Result<()> {
                                     }).collect(),
                                     lamport_clock,
                                 };
+                                // Save local screen before merge in case remote doesn't include it.
+                                let local_screen_backup = arrangement.screens.get(&config.machine_id).cloned();
                                 arrangement.merge(&remote);
+
+                                // Re-add local screen if merge wiped it.
+                                if !arrangement.screens.contains_key(&config.machine_id) {
+                                    if let Some(ls) = local_screen_backup {
+                                        arrangement.screens.insert(config.machine_id.clone(), ls);
+                                        info!("Re-added local screen after merge (remote didn't include it)");
+                                    }
+                                }
+
+                                // Re-pin local screen at origin (0,0) since X11 cursor
+                                // coordinates are relative to local screen origin.
+                                if let Some(ls) = arrangement.screens.get(&config.machine_id).cloned() {
+                                    if ls.x != 0 || ls.y != 0 {
+                                        let dx = ls.x;
+                                        let dy = ls.y;
+                                        for screen in arrangement.screens.values_mut() {
+                                            screen.x -= dx;
+                                            screen.y -= dy;
+                                        }
+                                    }
+                                }
 
                                 // Suppress false edge hits from arrangement change.
                                 last_edge_transition = Instant::now();
@@ -898,7 +922,6 @@ async fn main() -> Result<()> {
                                 _ => {}
                             }
                             let _ = handle.send(WireMessage::Input(input_event)).await;
-                            last_remote_send = Instant::now();
                         }
                     }
                 }
@@ -921,8 +944,8 @@ async fn main() -> Result<()> {
                         continue;
                     }
 
-                    // Debounce: require 100ms since last transition.
-                    if last_edge_transition.elapsed() < Duration::from_millis(500) {
+                    // Debounce: require 250ms since last transition.
+                    if last_edge_transition.elapsed() < Duration::from_millis(250) {
                         continue;
                     }
 
@@ -1010,13 +1033,12 @@ async fn main() -> Result<()> {
                     }
                 }
 
-                // Safety timeout: if we've been in Remote focus for 5+ seconds with no
-                // successful input forwarding, force-release (peer likely unreachable).
+                // Safety timeout: if the remote peer is unreachable, force-release.
                 if let FocusState::Remote(ref target_id) = focus {
                     let peer_alive = connections.get(target_id).map_or(false, |h| h.is_alive());
-                    if !peer_alive || last_remote_send.elapsed() > Duration::from_secs(5) {
+                    if !peer_alive {
                         warn!(
-                            "Safety timeout: remote peer {} unreachable or no input sent for 5s, releasing grab",
+                            "Safety timeout: remote peer {} unreachable, releasing grab",
                             target_id
                         );
                         focus = FocusState::Local;

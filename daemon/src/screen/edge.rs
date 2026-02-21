@@ -112,11 +112,13 @@ fn compute_entry_point(
     cursor_y: i32,
     _local: &ScreenPosition,
 ) -> (i32, i32) {
+    // All coordinates are target-local (relative to target screen's top-left).
+    // Each peer re-pins itself at (0,0), so arrangement coords can't be used.
     match edge {
-        ScreenEdge::Right => (target.x + DEADZONE_PX + 1, cursor_y - target.y),
-        ScreenEdge::Left => (target.x + target.width as i32 - DEADZONE_PX - 1, cursor_y - target.y),
-        ScreenEdge::Bottom => (cursor_x - target.x, target.y + DEADZONE_PX + 1),
-        ScreenEdge::Top => (cursor_x - target.x, target.y + target.height as i32 - DEADZONE_PX - 1),
+        ScreenEdge::Right => (DEADZONE_PX + 1, cursor_y - target.y),
+        ScreenEdge::Left => (target.width as i32 - DEADZONE_PX - 1, cursor_y - target.y),
+        ScreenEdge::Bottom => (cursor_x - target.x, DEADZONE_PX + 1),
+        ScreenEdge::Top => (cursor_x - target.x, target.height as i32 - DEADZONE_PX - 1),
     }
 }
 
@@ -197,7 +199,7 @@ mod tests {
     fn entry_point_right_edge() {
         let arr = two_screen_arrangement();
         let hit = detect_edge_hit(&arr, "left", 1916, 500).unwrap();
-        assert_eq!(hit.entry_x, 1920 + DEADZONE_PX + 1);
+        assert_eq!(hit.entry_x, DEADZONE_PX + 1); // target-local x
         assert_eq!(hit.entry_y, 500); // same y since both at y=0
     }
 }

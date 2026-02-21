@@ -15,11 +15,17 @@ use super::inject::InputInjector;
 use super::keymap;
 use super::types::{InputEvent, Modifiers, MouseButton};
 
+/// Command sent to reader threads to grab/ungrab on their own fd.
+enum GrabCommand {
+    Grab,
+    Ungrab,
+}
+
 /// Linux input capture using evdev.
 pub struct LinuxCapture {
     running: Arc<AtomicBool>,
     grabbing: Arc<AtomicBool>,
-    devices: Vec<Device>,
+    grab_txs: Vec<std::sync::mpsc::Sender<GrabCommand>>,
 }
 
 impl LinuxCapture {
@@ -27,7 +33,7 @@ impl LinuxCapture {
         Self {
             running: Arc::new(AtomicBool::new(false)),
             grabbing: Arc::new(AtomicBool::new(false)),
-            devices: Vec::new(),
+            grab_txs: Vec::new(),
         }
     }
 }
@@ -70,11 +76,14 @@ impl InputCapture for LinuxCapture {
 
         let running = self.running.clone();
 
+        self.grab_txs.clear();
         for path in &device_paths {
             let path = path.clone();
             let tx = tx.clone();
             let running = running.clone();
             let grabbing = self.grabbing.clone();
+            let (grab_tx, grab_rx) = std::sync::mpsc::channel::<GrabCommand>();
+            self.grab_txs.push(grab_tx);
 
             std::thread::spawn(move || {
                 let dev = match Device::open(&path) {
@@ -85,16 +94,8 @@ impl InputCapture for LinuxCapture {
                     }
                 };
                 info!("Capture thread started for {}", path.display());
-                read_device_events(dev, tx, running, grabbing);
+                read_device_events(dev, tx, running, grabbing, grab_rx);
             });
-        }
-
-        // Store devices for grab/ungrab.
-        self.devices.clear();
-        for path in &device_paths {
-            if let Ok(dev) = Device::open(path) {
-                self.devices.push(dev);
-            }
         }
 
         Ok(())
@@ -108,21 +109,17 @@ impl InputCapture for LinuxCapture {
 
     fn grab(&mut self) -> Result<()> {
         self.grabbing.store(true, Ordering::SeqCst);
-        for dev in &mut self.devices {
-            if let Err(e) = dev.grab() {
-                warn!("Failed to grab device: {}", e);
-            }
+        for grab_tx in &self.grab_txs {
+            let _ = grab_tx.send(GrabCommand::Grab);
         }
-        info!("Linux input grab enabled ({} devices)", self.devices.len());
+        info!("Linux input grab enabled ({} devices)", self.grab_txs.len());
         Ok(())
     }
 
     fn release(&mut self) -> Result<()> {
         self.grabbing.store(false, Ordering::SeqCst);
-        for dev in &mut self.devices {
-            if let Err(e) = dev.ungrab() {
-                warn!("Failed to ungrab device: {}", e);
-            }
+        for grab_tx in &self.grab_txs {
+            let _ = grab_tx.send(GrabCommand::Ungrab);
         }
         info!("Linux input grab released");
         Ok(())
@@ -138,12 +135,29 @@ fn read_device_events(
     tx: mpsc::Sender<InputEvent>,
     running: Arc<AtomicBool>,
     grabbing: Arc<AtomicBool>,
+    grab_rx: std::sync::mpsc::Receiver<GrabCommand>,
 ) {
     let mut modifiers = Modifiers::default();
     let mut rel_x: i32 = 0;
     let mut rel_y: i32 = 0;
 
     while running.load(Ordering::Relaxed) {
+        // Process any pending grab/ungrab commands on this fd.
+        while let Ok(cmd) = grab_rx.try_recv() {
+            match cmd {
+                GrabCommand::Grab => {
+                    if let Err(e) = dev.grab() {
+                        warn!("Failed to grab device: {}", e);
+                    }
+                }
+                GrabCommand::Ungrab => {
+                    if let Err(e) = dev.ungrab() {
+                        warn!("Failed to ungrab device: {}", e);
+                    }
+                }
+            }
+        }
+
         let events = match dev.fetch_events() {
             Ok(evs) => evs,
             Err(e) => {
