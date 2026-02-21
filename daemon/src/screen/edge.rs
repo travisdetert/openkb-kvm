@@ -128,8 +128,8 @@ mod tests {
 
     fn two_screen_arrangement() -> ScreenArrangement {
         let mut arr = ScreenArrangement::new();
-        arr.set_screen("left".into(), 0, 0, 1920, 1080);
-        arr.set_screen("right".into(), 1920, 0, 1920, 1080);
+        arr.set_screen("left".into(), 0, 0, 1920, 1080, "left");
+        arr.set_screen("right".into(), 1920, 0, 1920, 1080, "left");
         arr
     }
 
@@ -170,8 +170,8 @@ mod tests {
     #[test]
     fn bottom_edge_with_adjacent() {
         let mut arr = ScreenArrangement::new();
-        arr.set_screen("top".into(), 0, 0, 1920, 1080);
-        arr.set_screen("bottom".into(), 0, 1080, 1920, 1080);
+        arr.set_screen("top".into(), 0, 0, 1920, 1080, "top");
+        arr.set_screen("bottom".into(), 0, 1080, 1920, 1080, "top");
 
         let hit = detect_edge_hit(&arr, "top", 960, 1076).unwrap();
         assert_eq!(hit.edge, ScreenEdge::Bottom);
@@ -181,8 +181,8 @@ mod tests {
     #[test]
     fn top_edge_with_adjacent() {
         let mut arr = ScreenArrangement::new();
-        arr.set_screen("top".into(), 0, 0, 1920, 1080);
-        arr.set_screen("bottom".into(), 0, 1080, 1920, 1080);
+        arr.set_screen("top".into(), 0, 0, 1920, 1080, "top");
+        arr.set_screen("bottom".into(), 0, 1080, 1920, 1080, "top");
 
         let hit = detect_edge_hit(&arr, "bottom", 960, 1080 + 4).unwrap();
         assert_eq!(hit.edge, ScreenEdge::Top);

@@ -80,7 +80,6 @@ pub enum WireMessage {
     // -- Screen --
     ScreenLayoutUpdate {
         screens: Vec<ScreenInfo>,
-        lamport_clock: u64,
     },
 
     // -- Lifecycle --
@@ -94,4 +93,7 @@ pub struct ScreenInfo {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    pub edit_epoch: u64,
+    pub writer_id: String,
+    pub timestamp: u64,
 }

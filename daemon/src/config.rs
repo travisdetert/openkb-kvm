@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use uuid::Uuid;
 
-use crate::screen::arrangement::ScreenArrangement;
+use crate::screen::arrangement::{ScreenArrangement, ScreenPosition};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedScreen {
@@ -12,6 +12,12 @@ pub struct SavedScreen {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    #[serde(default)]
+    pub edit_epoch: u64,
+    #[serde(default)]
+    pub writer_id: String,
+    #[serde(default)]
+    pub timestamp: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +72,9 @@ impl Config {
                 y: s.y,
                 width: s.width,
                 height: s.height,
+                edit_epoch: s.edit_epoch,
+                writer_id: s.writer_id.clone(),
+                timestamp: s.timestamp,
             })
             .collect();
     }
@@ -78,13 +87,16 @@ impl Config {
                 continue;
             }
             if arrangement.screens.contains_key(&saved.machine_id) {
-                arrangement.set_screen(
-                    saved.machine_id.clone(),
-                    saved.x,
-                    saved.y,
-                    saved.width,
-                    saved.height,
-                );
+                arrangement.set_screen_from_saved(ScreenPosition {
+                    machine_id: saved.machine_id.clone(),
+                    x: saved.x,
+                    y: saved.y,
+                    width: saved.width,
+                    height: saved.height,
+                    edit_epoch: saved.edit_epoch,
+                    writer_id: saved.writer_id.clone(),
+                    timestamp: saved.timestamp,
+                });
             }
         }
     }
