@@ -5,17 +5,22 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_ROOT"
 
-# Check if deps are installed.
-if [ ! -d "ui/node_modules" ]; then
-    echo "Node modules not found. Running setup first..."
-    bash "$SCRIPT_DIR/setup.sh"
-fi
+# ── Kill stale processes from previous runs ──────────────────────────
+echo "==> Cleaning up stale processes..."
 
-# Build daemon if needed.
-if [ ! -f "target/debug/openkb-kvm-daemon" ]; then
-    echo "==> Building daemon..."
-    cargo build --manifest-path daemon/Cargo.toml
-fi
+# Kill any running daemon instances.
+pkill -f 'openkb-kvm-daemon' 2>/dev/null && echo "    Killed stale daemon" || true
+
+# Kill any running Electron/openkb-desktop instances.
+pkill -f 'openkb-desktop' 2>/dev/null && echo "    Killed stale Electron" || true
+pkill -f 'electron.*openkb' 2>/dev/null && echo "    Killed stale electron" || true
+
+# Brief pause to let processes exit.
+sleep 0.5
+
+# Force-kill anything that didn't exit gracefully.
+pkill -9 -f 'openkb-kvm-daemon' 2>/dev/null || true
+pkill -9 -f 'openkb-desktop' 2>/dev/null || true
 
 # Clean up stale socket (match daemon's socket path logic).
 if [ -n "$XDG_RUNTIME_DIR" ]; then
@@ -26,6 +31,21 @@ else
     SOCK="${TMPDIR:-/tmp}/openkb-kvm.sock"
 fi
 rm -f "$SOCK"
+
+# Clean up stale PID file.
+rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/openkb-kvm/daemon.pid"
+
+# ── Dependencies ─────────────────────────────────────────────────────
+if [ ! -d "ui/node_modules" ]; then
+    echo "Node modules not found. Running setup first..."
+    bash "$SCRIPT_DIR/setup.sh"
+fi
+
+# ── Build daemon if needed ───────────────────────────────────────────
+if [ ! -f "target/debug/openkb-kvm-daemon" ]; then
+    echo "==> Building daemon..."
+    cargo build --manifest-path daemon/Cargo.toml
+fi
 
 echo "==> Starting Vite + Electron (daemon managed by Electron)..."
 cd "$PROJECT_ROOT/ui"

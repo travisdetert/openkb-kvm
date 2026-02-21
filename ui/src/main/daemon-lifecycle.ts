@@ -1,5 +1,6 @@
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, ChildProcess, execSync } from 'child_process';
 import fs from 'fs';
+import net from 'net';
 import path from 'path';
 import os from 'os';
 import { app } from 'electron';
@@ -59,17 +60,51 @@ function waitForSocket(socketPath: string): Promise<void> {
 }
 
 /**
+ * Kill any stale daemon processes left over from a previous run.
+ * The daemon's own kill_previous_instance() uses PID files, but those
+ * can go stale. This is a belt-and-suspenders cleanup.
+ */
+function killStaleDaemons(): void {
+  if (process.platform === 'win32') return;
+  try {
+    execSync('pkill -f openkb-kvm-daemon 2>/dev/null || true', { stdio: 'ignore' });
+  } catch {}
+}
+
+/**
+ * Check if a socket file is actually connectable (not stale).
+ */
+function isSocketAlive(socketPath: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const conn = net.createConnection({ path: socketPath }, () => {
+      conn.end();
+      resolve(true);
+    });
+    conn.on('error', () => resolve(false));
+    conn.setTimeout(500, () => { conn.destroy(); resolve(false); });
+  });
+}
+
+/**
  * Start the daemon process and wait for it to be ready.
- * No-ops if a daemon is already running (socket exists).
+ * Kills stale daemons and cleans up stale sockets before spawning.
  */
 export async function startDaemon(): Promise<void> {
   const socketPath = getSocketPath();
 
-  // If socket already exists, assume daemon is running (e.g. started by dev.sh).
+  // If socket exists, check if it's actually alive.
   if (fs.existsSync(socketPath)) {
-    console.log('Daemon socket already exists, skipping spawn');
-    return;
+    if (await isSocketAlive(socketPath)) {
+      console.log('Daemon socket is alive, skipping spawn');
+      return;
+    }
+    console.log('Stale socket found, cleaning up...');
   }
+
+  // Kill any leftover daemon processes from previous runs.
+  killStaleDaemons();
+  // Brief pause to let processes exit.
+  await new Promise(r => setTimeout(r, 300));
 
   const daemonPath = getDaemonPath();
 
