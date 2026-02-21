@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum InputEvent {
     KeyDown { keycode: u16, modifiers: Modifiers },
     KeyUp { keycode: u16, modifiers: Modifiers },
+    ModifierChange { modifiers: Modifiers },
     MouseMove { dx: i32, dy: i32 },
     MouseMoveAbsolute { x: i32, y: i32 },
     MouseButtonDown { button: MouseButton },

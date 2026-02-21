@@ -722,6 +722,9 @@ async fn main() -> Result<()> {
                                     InputEvent::KeyUp { keycode, .. } => {
                                         debug!("Injecting KeyUp(keycode={}) from {}", keycode, machine_id);
                                     }
+                                    InputEvent::ModifierChange { modifiers } => {
+                                        debug!("Injecting ModifierChange({:?}) from {}", modifiers, machine_id);
+                                    }
                                     _ => {}
                                 }
                                 // Inject received input event locally.
@@ -930,6 +933,9 @@ async fn main() -> Result<()> {
                                 }
                                 InputEvent::KeyUp { keycode, .. } => {
                                     debug!("Forwarding KeyUp(keycode={}) to {}", keycode, target_id);
+                                }
+                                InputEvent::ModifierChange { modifiers } => {
+                                    debug!("Forwarding ModifierChange({:?}) to {}", modifiers, target_id);
                                 }
                                 _ => {}
                             }

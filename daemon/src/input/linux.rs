@@ -464,6 +464,10 @@ impl InputInjector for LinuxInjector {
                 }
                 self.syn()?;
             }
+            InputEvent::ModifierChange { modifiers: _ } => {
+                // Linux handles modifiers implicitly with key events, no separate action needed
+                // This ensures we don't error on ModifierChange events from macOS peers
+            }
         }
         Ok(())
     }

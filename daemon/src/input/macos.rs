@@ -278,15 +278,22 @@ fn convert_event(
             let keycode =
                 event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
             let modifiers = extract_modifiers(event.get_flags());
+            debug!("Captured KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
             Some(InputEvent::KeyDown { keycode, modifiers })
         }
         CGEventType::KeyUp => {
             let keycode =
                 event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
             let modifiers = extract_modifiers(event.get_flags());
+            debug!("Captured KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
             Some(InputEvent::KeyUp { keycode, modifiers })
         }
-        CGEventType::FlagsChanged => None,
+        CGEventType::FlagsChanged => {
+            // Handle modifier key changes (Shift, Ctrl, Alt, Cmd press/release)
+            let flags = event.get_flags();
+            let modifiers = extract_modifiers(flags);
+            Some(InputEvent::ModifierChange { modifiers })
+        },
         CGEventType::MouseMoved
         | CGEventType::LeftMouseDragged
         | CGEventType::RightMouseDragged
@@ -348,6 +355,23 @@ fn extract_modifiers(flags: CGEventFlags) -> Modifiers {
     }
 }
 
+fn modifiers_to_cg_flags(modifiers: Modifiers) -> CGEventFlags {
+    let mut flags = CGEventFlags::CGEventFlagNull;
+    if modifiers.shift {
+        flags |= CGEventFlags::CGEventFlagShift;
+    }
+    if modifiers.control {
+        flags |= CGEventFlags::CGEventFlagControl;
+    }
+    if modifiers.alt {
+        flags |= CGEventFlags::CGEventFlagAlternate;
+    }
+    if modifiers.meta {
+        flags |= CGEventFlags::CGEventFlagCommand;
+    }
+    flags
+}
+
 fn macos_button_to_button(button: u32) -> MouseButton {
     match button {
         0 => MouseButton::Left,
@@ -374,14 +398,26 @@ impl InputInjector for MacOSInjector {
             .map_err(|_| anyhow::anyhow!("Failed to create CGEventSource"))?;
 
         match event {
-            InputEvent::KeyDown { keycode, .. } => {
+            InputEvent::KeyDown { keycode, modifiers } => {
+                debug!("Injecting KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
                 let cg_event = CGEvent::new_keyboard_event(source, *keycode, true)
                     .map_err(|_| anyhow::anyhow!("Failed to create keyboard event"))?;
+                cg_event.set_flags(modifiers_to_cg_flags(*modifiers));
                 cg_event.post(CGEventTapLocation::HID);
             }
-            InputEvent::KeyUp { keycode, .. } => {
+            InputEvent::KeyUp { keycode, modifiers } => {
+                debug!("Injecting KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
                 let cg_event = CGEvent::new_keyboard_event(source, *keycode, false)
                     .map_err(|_| anyhow::anyhow!("Failed to create keyboard event"))?;
+                cg_event.set_flags(modifiers_to_cg_flags(*modifiers));
+                cg_event.post(CGEventTapLocation::HID);
+            }
+            InputEvent::ModifierChange { modifiers } => {
+                // Create a flags changed event to update modifier state
+                let cg_event = CGEvent::new(source)
+                    .map_err(|_| anyhow::anyhow!("Failed to create flags changed event"))?;
+                cg_event.set_type(CGEventType::FlagsChanged);
+                cg_event.set_flags(modifiers_to_cg_flags(*modifiers));
                 cg_event.post(CGEventTapLocation::HID);
             }
             InputEvent::MouseMove { dx, dy } => {
