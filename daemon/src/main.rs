@@ -553,11 +553,31 @@ async fn main() -> Result<()> {
                         connections.insert(machine_id.clone(), handle);
                         connecting.remove(&machine_id);
 
-                        // Restore saved position if available, otherwise auto-position to the right.
-                        if let Some(saved) = config.saved_screens.iter().find(|s| s.machine_id == machine_id) {
-                            arrangement.set_screen(machine_id.clone(), saved.x, saved.y, peer_sw, peer_sh);
-                            info!("Screen arrangement: {} restored to saved position ({}, {})", machine_id, saved.x, saved.y);
+                        // Restore saved position if available and non-overlapping with local screen,
+                        // otherwise auto-position to the right.
+                        let local_screen = arrangement.screens.get(&config.machine_id).cloned();
+                        let restored = if let Some(saved) = config.saved_screens.iter().find(|s| s.machine_id == machine_id) {
+                            // Check saved position doesn't overlap local screen.
+                            let overlaps = if let Some(ref ls) = local_screen {
+                                saved.x < ls.x + ls.width as i32
+                                    && saved.x + peer_sw as i32 > ls.x
+                                    && saved.y < ls.y + ls.height as i32
+                                    && saved.y + peer_sh as i32 > ls.y
+                            } else {
+                                false
+                            };
+                            if !overlaps {
+                                arrangement.set_screen(machine_id.clone(), saved.x, saved.y, peer_sw, peer_sh);
+                                info!("Screen arrangement: {} restored to saved position ({}, {})", machine_id, saved.x, saved.y);
+                                true
+                            } else {
+                                info!("Screen arrangement: {} saved position ({}, {}) overlaps local screen, auto-positioning", machine_id, saved.x, saved.y);
+                                false
+                            }
                         } else {
+                            false
+                        };
+                        if !restored {
                             let max_x = arrangement.screens.values()
                                 .map(|s| s.x + s.width as i32)
                                 .max()
@@ -683,9 +703,18 @@ async fn main() -> Result<()> {
                                     debug!("Pong from {} (RTT: {}ms)", machine_id, rtt);
                                 }
                             }
-                            WireMessage::Input(input_event) => {
+                            WireMessage::Input(ref input_event) => {
+                                match input_event {
+                                    InputEvent::KeyDown { keycode, .. } => {
+                                        debug!("Injecting KeyDown(keycode={}) from {}", keycode, machine_id);
+                                    }
+                                    InputEvent::KeyUp { keycode, .. } => {
+                                        debug!("Injecting KeyUp(keycode={}) from {}", keycode, machine_id);
+                                    }
+                                    _ => {}
+                                }
                                 // Inject received input event locally.
-                                if let Err(e) = injector.inject(&input_event) {
+                                if let Err(e) = injector.inject(input_event) {
                                     warn!("Failed to inject input: {}", e);
                                 }
                             }
@@ -859,6 +888,15 @@ async fn main() -> Result<()> {
                     FocusState::Remote(target_id) => {
                         // Forward input to remote peer.
                         if let Some(handle) = connections.get(target_id) {
+                            match &input_event {
+                                InputEvent::KeyDown { keycode, .. } => {
+                                    debug!("Forwarding KeyDown(keycode={}) to {}", keycode, target_id);
+                                }
+                                InputEvent::KeyUp { keycode, .. } => {
+                                    debug!("Forwarding KeyUp(keycode={}) to {}", keycode, target_id);
+                                }
+                                _ => {}
+                            }
                             let _ = handle.send(WireMessage::Input(input_event)).await;
                             last_remote_send = Instant::now();
                         }

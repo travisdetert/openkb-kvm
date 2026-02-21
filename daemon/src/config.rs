@@ -73,6 +73,10 @@ impl Config {
     /// Apply saved screen positions to an arrangement (for screens that exist in it).
     pub fn apply_saved_screens(&self, arrangement: &mut ScreenArrangement) {
         for saved in &self.saved_screens {
+            // Never move the local screen — its position must match X11 coordinates (0,0).
+            if saved.machine_id == self.machine_id {
+                continue;
+            }
             if arrangement.screens.contains_key(&saved.machine_id) {
                 arrangement.set_screen(
                     saved.machine_id.clone(),
