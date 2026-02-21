@@ -8,6 +8,10 @@
     "build:daemon": "bash scripts/build-daemon.sh",
     "dev:ui": "cd ui && npm run dev",
     "build": "npm run build:daemon && cd ui && npm run build",
-    "package": "bash scripts/package-all.sh"
+    "package": "bash scripts/package-all.sh",
+    "restart": "bash scripts/restart.sh",
+    "restart:force": "bash scripts/restart.sh force",
+    "restart:clean": "bash scripts/restart.sh clean",
+    "status": "bash scripts/restart.sh status"
   }
 }
