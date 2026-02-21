@@ -403,6 +403,18 @@ async fn main() -> Result<()> {
                             uptime_secs: daemon_start.elapsed().as_secs(),
                         };
                         let _ = broadcast_tx.send(DaemonEvent::Status(status)).await;
+
+                        // Also send current arrangement so UI reflects saved positions.
+                        let ui_screens: Vec<ScreenRect> = arrangement.screens.values().map(|s| {
+                            ScreenRect {
+                                machine_id: s.machine_id.clone(),
+                                x: s.x,
+                                y: s.y,
+                                width: s.width,
+                                height: s.height,
+                            }
+                        }).collect();
+                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens }).await;
                     }
                     UiRequest::GetDiagnostics => {
                         let uptime = daemon_start.elapsed().as_secs();

@@ -107,43 +107,51 @@ function computeEdgeIndicators(screens: ScreenItem[]): EdgeIndicator[] {
 export function ScreenArrangement() {
   const status = useAppStore((s) => s.status);
   const peers = useAppStore((s) => s.peers);
+  const storeScreens = useAppStore((s) => s.screens);
   const setScreens = useAppStore((s) => s.setScreens);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Build screen list with layout positions.
-  // Local screen anchors at (0,0), peers auto-positioned to the right.
+  // Uses saved positions from the store (via ArrangementUpdated) if available,
+  // otherwise falls back to local at (0,0) and peers auto-positioned to the right.
   const buildScreens = useCallback((): ScreenItem[] => {
-    const screens: ScreenItem[] = [];
+    const savedMap = new Map(storeScreens.map((s) => [s.machine_id, s]));
+    const items: ScreenItem[] = [];
+
     if (status) {
-      screens.push({
+      const saved = savedMap.get(status.machine_id);
+      items.push({
         machine_id: status.machine_id,
         hostname: status.hostname,
-        width: status.screen_width || 1920,
-        height: status.screen_height || 1080,
+        width: saved?.width || status.screen_width || 1920,
+        height: saved?.height || status.screen_height || 1080,
         isLocal: true,
         connected: true,
-        x: 0,
-        y: 0,
+        x: saved?.x ?? 0,
+        y: saved?.y ?? 0,
       });
     }
 
     let nextX = status ? (status.screen_width || 1920) : 0;
     Array.from(peers.values()).forEach((p) => {
-      screens.push({
+      const saved = savedMap.get(p.machine_id);
+      items.push({
         machine_id: p.machine_id,
         hostname: p.hostname,
-        width: p.screen_width || 1920,
-        height: p.screen_height || 1080,
+        width: saved?.width || p.screen_width || 1920,
+        height: saved?.height || p.screen_height || 1080,
         isLocal: false,
         connected: p.connected,
-        x: nextX,
-        y: 0,
+        x: saved?.x ?? nextX,
+        y: saved?.y ?? 0,
       });
-      nextX += p.screen_width || 1920;
+      if (!saved) {
+        nextX += p.screen_width || 1920;
+      }
     });
 
-    return screens;
-  }, [status, peers]);
+    return items;
+  }, [status, peers, storeScreens]);
 
   const [screens, setLocalScreens] = useState<ScreenItem[]>(buildScreens);
   const [dragging, setDragging] = useState<string | null>(null);
@@ -151,12 +159,13 @@ export function ScreenArrangement() {
   const lockedView = useRef<{ scale: number; offsetX: number; offsetY: number } | null>(null);
   const resizing = useRef<{ machineId: string; startX: number; startY: number; startW: number; startH: number } | null>(null);
 
-  // Rebuild screens when peers/status change (only for screens not currently being dragged).
+  // Rebuild screens when peers/status/arrangement change (only for screens not currently being dragged).
   const prevKey = useRef('');
   const currentKey = [
     status?.machine_id,
     ...Array.from(peers.values())
       .map((p) => `${p.machine_id}:${p.connected}`),
+    ...storeScreens.map((s) => `${s.machine_id}:${s.x}:${s.y}:${s.width}:${s.height}`),
   ].join(',');
 
   if (currentKey !== prevKey.current && !dragging && !resizing.current) {

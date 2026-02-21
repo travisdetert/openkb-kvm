@@ -7,6 +7,7 @@ import { createTray, destroyTray } from './tray';
 let mainWindow: BrowserWindow | null = null;
 let ipcBridge: IpcBridge | null = null;
 let tray: any = null;
+let isQuitting = false;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -33,9 +34,9 @@ function createWindow() {
     mainWindow = null;
   });
 
-  // On macOS, minimize to tray instead of closing.
+  // On macOS, minimize to tray instead of closing (unless actually quitting).
   mainWindow.on('close', (event) => {
-    if (process.platform === 'darwin') {
+    if (process.platform === 'darwin' && !isQuitting) {
       event.preventDefault();
       mainWindow?.hide();
     }
@@ -61,7 +62,7 @@ function createWindow() {
   });
 
   // Create system tray.
-  tray = createTray(mainWindow, ipcBridge);
+  tray = createTray(mainWindow);
 }
 
 // Handle IPC from renderer to daemon.
@@ -100,6 +101,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', async () => {
+  isQuitting = true;
   destroyTray();
   ipcBridge?.disconnect();
   await stopDaemon();
