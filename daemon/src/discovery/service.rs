@@ -45,6 +45,7 @@ impl DiscoveryService {
         let instance_name = format!("openkb-{}", &self.machine_id[..8]);
         let mut properties = vec![
             ("machine_id".to_string(), self.machine_id.clone()),
+            ("hostname".to_string(), self.hostname.clone()),
         ];
         if let Some(ref gid) = self.group_id {
             properties.push(("group_id".to_string(), gid.to_string()));
@@ -98,9 +99,15 @@ impl DiscoveryService {
                         let addresses = info.get_addresses();
                         let addr = addresses.iter().next().map(|a| a.to_string()).unwrap_or_default();
 
+                        let peer_hostname = info
+                            .get_properties()
+                            .get("hostname")
+                            .map(|v| v.val_str().to_string())
+                            .unwrap_or_else(|| info.get_hostname().trim_end_matches('.').to_string());
+
                         let peer = DiscoveredPeer {
                             machine_id: peer_machine_id,
-                            hostname: info.get_hostname().to_string(),
+                            hostname: peer_hostname,
                             address: addr,
                             port: info.get_port(),
                             group_id,
