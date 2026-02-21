@@ -1028,8 +1028,8 @@ async fn main() -> Result<()> {
                                 // Release all modifier keys on the remote to prevent stuck keys.
                                 if let Some(handle) = connections.get(&hit.target_machine_id) {
                                     let mods = input::types::Modifiers::default();
-                                    for keycode in [56u16, 59, 55, 58] {
-                                        // Shift, Control, Command, Option (macOS keycodes)
+                                    for keycode in [56u16, 60, 59, 62, 55, 54, 58, 61] {
+                                        // Left/Right: Shift, Control, Command, Option (macOS keycodes)
                                         let _ = handle.send(WireMessage::Input(
                                             InputEvent::KeyUp { keycode, modifiers: mods }
                                         )).await;

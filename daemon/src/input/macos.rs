@@ -289,10 +289,19 @@ fn convert_event(
             Some(InputEvent::KeyUp { keycode, modifiers })
         }
         CGEventType::FlagsChanged => {
-            // Handle modifier key changes (Shift, Ctrl, Alt, Cmd press/release)
+            // Convert modifier press/release into KeyDown/KeyUp with the actual keycode,
+            // so the remote side can inject a proper key event instead of a synthetic FlagsChanged.
+            let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
             let flags = event.get_flags();
             let modifiers = extract_modifiers(flags);
-            Some(InputEvent::ModifierChange { modifiers })
+            let pressed = is_modifier_pressed(keycode, flags);
+            if pressed {
+                debug!("Captured FlagsChanged as KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
+                Some(InputEvent::KeyDown { keycode, modifiers })
+            } else {
+                debug!("Captured FlagsChanged as KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
+                Some(InputEvent::KeyUp { keycode, modifiers })
+            }
         },
         CGEventType::MouseMoved
         | CGEventType::LeftMouseDragged
@@ -344,6 +353,20 @@ fn convert_event(
         }
         _ => None,
     }
+}
+
+/// Determine if a modifier key was pressed or released based on its keycode and current flags.
+/// Maps each modifier keycode to the flag it controls and checks if that flag is set.
+fn is_modifier_pressed(keycode: u16, flags: CGEventFlags) -> bool {
+    let flag = match keycode {
+        56 | 60 => CGEventFlags::CGEventFlagShift,         // Left/Right Shift
+        59 | 62 => CGEventFlags::CGEventFlagControl,       // Left/Right Control
+        58 | 61 => CGEventFlags::CGEventFlagAlternate,     // Left/Right Option
+        55 | 54 => CGEventFlags::CGEventFlagCommand,       // Left/Right Command
+        57     => CGEventFlags::CGEventFlagAlphaShift,     // Caps Lock
+        _      => return false,                            // Unknown modifier key
+    };
+    flags.contains(flag)
 }
 
 fn extract_modifiers(flags: CGEventFlags) -> Modifiers {
@@ -412,13 +435,10 @@ impl InputInjector for MacOSInjector {
                 cg_event.set_flags(modifiers_to_cg_flags(*modifiers));
                 cg_event.post(CGEventTapLocation::HID);
             }
-            InputEvent::ModifierChange { modifiers } => {
-                // Create a flags changed event to update modifier state
-                let cg_event = CGEvent::new(source)
-                    .map_err(|_| anyhow::anyhow!("Failed to create flags changed event"))?;
-                cg_event.set_type(CGEventType::FlagsChanged);
-                cg_event.set_flags(modifiers_to_cg_flags(*modifiers));
-                cg_event.post(CGEventTapLocation::HID);
+            InputEvent::ModifierChange { .. } => {
+                // Legacy path: kept for backward compat with old peers that may still send this.
+                // New code emits KeyDown/KeyUp for modifier keys instead, which is more reliable.
+                debug!("Ignoring legacy ModifierChange event (modifiers are now sent as KeyDown/KeyUp)");
             }
             InputEvent::MouseMove { dx, dy } => {
                 let (cx, cy) = self.cursor_position()?;
