@@ -317,15 +317,9 @@ async fn main() -> Result<()> {
         &config.machine_id,
     );
 
-    // Restore saved screen positions from config.
+    // Log saved screen positions (they'll be restored when each peer connects).
     if !config.saved_screens.is_empty() {
-        config.apply_saved_screens(&mut arrangement);
-        info!("Restored {} saved screen positions from config", config.saved_screens.len());
-
-        // Prune stale saved_screens entries (e.g. from machines that regenerated their UUID).
-        // This saves back only screens currently in the arrangement.
-        config.update_saved_screens(&arrangement);
-        config.save()?;
+        info!("Have {} saved screen positions from config (will restore on peer connect)", config.saved_screens.len());
     }
 
     // Edge detection / heartbeat timers.

@@ -62,21 +62,34 @@ impl Config {
     }
 
     /// Update saved_screens from the current arrangement.
+    /// Screens in the arrangement overwrite their saved entry. Saved entries
+    /// for peers NOT in the arrangement are preserved so that layouts survive
+    /// daemon restarts and temporary disconnects.
     pub fn update_saved_screens(&mut self, arrangement: &ScreenArrangement) {
-        self.saved_screens = arrangement
-            .screens
-            .values()
-            .map(|s| SavedScreen {
-                machine_id: s.machine_id.clone(),
-                x: s.x,
-                y: s.y,
-                width: s.width,
-                height: s.height,
-                edit_epoch: s.edit_epoch,
-                writer_id: s.writer_id.clone(),
-                timestamp: s.timestamp,
-            })
+        use std::collections::HashMap;
+        let mut by_id: HashMap<String, SavedScreen> = self
+            .saved_screens
+            .drain(..)
+            .map(|s| (s.machine_id.clone(), s))
             .collect();
+
+        for s in arrangement.screens.values() {
+            by_id.insert(
+                s.machine_id.clone(),
+                SavedScreen {
+                    machine_id: s.machine_id.clone(),
+                    x: s.x,
+                    y: s.y,
+                    width: s.width,
+                    height: s.height,
+                    edit_epoch: s.edit_epoch,
+                    writer_id: s.writer_id.clone(),
+                    timestamp: s.timestamp,
+                },
+            );
+        }
+
+        self.saved_screens = by_id.into_values().collect();
     }
 
     /// Apply saved screen positions to an arrangement (for screens that exist in it).
