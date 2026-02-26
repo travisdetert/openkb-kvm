@@ -4,6 +4,7 @@
   "private": true,
   "workspaces": ["ui"],
   "scripts": {
+    "start": "bash scripts/dev.sh",
     "dev": "bash scripts/dev.sh",
     "build:daemon": "bash scripts/build-daemon.sh",
     "dev:ui": "cd ui && npm run dev",

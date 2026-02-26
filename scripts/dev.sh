@@ -41,11 +41,9 @@ if [ ! -d "ui/node_modules" ]; then
     bash "$SCRIPT_DIR/setup.sh"
 fi
 
-# ── Build daemon if needed ───────────────────────────────────────────
-if [ ! -f "target/debug/openkb-kvm-daemon" ]; then
-    echo "==> Building daemon..."
-    cargo build --manifest-path daemon/Cargo.toml
-fi
+# ── Build daemon ─────────────────────────────────────────────────────
+echo "==> Building daemon..."
+cargo build --manifest-path daemon/Cargo.toml
 
 echo "==> Starting Vite + Electron (daemon managed by Electron)..."
 cd "$PROJECT_ROOT/ui"
