@@ -111,7 +111,7 @@ wait_for_processes_to_exit() {
 
 # Function to check if ports are free
 check_ports() {
-    local port=24800
+    local port=29800
     
     echo "🔍 Checking if port $port is free..."
     
