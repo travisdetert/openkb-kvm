@@ -18,4 +18,12 @@ pub trait InputCapture: Send {
 
     /// Check if input is currently grabbed.
     fn is_grabbing(&self) -> bool;
+
+    /// Mark whether a remote peer is forwarding input to us.
+    /// When true, physical input triggers a reclaim signal.
+    fn set_receiving_remote(&self, receiving: bool);
+
+    /// Take the receiver for focus reclaim signals.
+    /// Returns None if already taken or not supported.
+    fn take_reclaim_rx(&mut self) -> Option<mpsc::Receiver<()>>;
 }

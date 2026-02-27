@@ -252,30 +252,31 @@ async fn main() -> Result<()> {
     use input::inject::InputInjector;
 
     #[cfg(target_os = "macos")]
-    let (mut capture, injector): (Box<dyn InputCapture>, Box<dyn InputInjector>) = {
+    let (mut capture, injector, mut reclaim_rx): (Box<dyn InputCapture>, Box<dyn InputInjector>, Option<mpsc::Receiver<()>>) = {
         let mut cap = input::macos::MacOSCapture::new();
         if let Err(e) = cap.start(input_event_tx) {
             warn!("Failed to start input capture: {}. Input sharing will not work.", e);
         }
-        (Box::new(cap), Box::new(input::macos::MacOSInjector::new()))
+        let rx = cap.take_reclaim_rx();
+        (Box::new(cap), Box::new(input::macos::MacOSInjector::new()), rx)
     };
 
     #[cfg(target_os = "linux")]
-    let (mut capture, injector): (Box<dyn InputCapture>, Box<dyn InputInjector>) = {
+    let (mut capture, injector, mut reclaim_rx): (Box<dyn InputCapture>, Box<dyn InputInjector>, Option<mpsc::Receiver<()>>) = {
         let mut cap = input::linux::LinuxCapture::new();
         if let Err(e) = cap.start(input_event_tx) {
             warn!("Failed to start input capture: {}. Input sharing will not work.", e);
         }
-        (Box::new(cap), Box::new(input::linux::LinuxInjector::new()))
+        (Box::new(cap), Box::new(input::linux::LinuxInjector::new()), None)
     };
 
     #[cfg(target_os = "windows")]
-    let (mut capture, injector): (Box<dyn InputCapture>, Box<dyn InputInjector>) = {
+    let (mut capture, injector, mut reclaim_rx): (Box<dyn InputCapture>, Box<dyn InputInjector>, Option<mpsc::Receiver<()>>) = {
         let mut cap = input::windows::WindowsCapture::new();
         if let Err(e) = cap.start(input_event_tx) {
             warn!("Failed to start input capture: {}. Input sharing will not work.", e);
         }
-        (Box::new(cap), Box::new(input::windows::WindowsInjector::new()))
+        (Box::new(cap), Box::new(input::windows::WindowsInjector::new()), None)
     };
 
     // Initialize clipboard manager and watcher.
@@ -301,6 +302,8 @@ async fn main() -> Result<()> {
     let mut connections: HashMap<String, PeerConnectionHandle> = HashMap::new();
     let mut arrangement = ScreenArrangement::new();
     let mut focus = FocusState::Local;
+    // Which peer is currently forwarding input to us (if any).
+    let mut controlled_by: Option<String> = None;
     let mut connecting: HashSet<String> = HashSet::new(); // machine_ids we're currently connecting to
     let mut discovered_addresses: HashMap<String, String> = HashMap::new(); // machine_id → address
     let daemon_start = Instant::now();
@@ -386,6 +389,10 @@ async fn main() -> Result<()> {
                                     let _ = capture.release();
                                     info!("Focus returned to local (peer disconnected)");
                                 }
+                            }
+                            if controlled_by.as_ref() == Some(&machine_id) {
+                                controlled_by = None;
+                                capture.set_receiving_remote(false);
                             }
                             peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id }).await;
@@ -751,6 +758,10 @@ async fn main() -> Result<()> {
                                     info!("Focus returned to local (peer disconnected)");
                                 }
                             }
+                            if controlled_by.as_ref() == Some(&machine_id) {
+                                controlled_by = None;
+                                capture.set_receiving_remote(false);
+                            }
 
                             peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id: machine_id.clone() }).await;
@@ -831,6 +842,8 @@ async fn main() -> Result<()> {
                                 }
                                 // Peer is sending us focus - we become the active machine.
                                 focus = FocusState::Local;
+                                controlled_by = Some(machine_id.clone());
+                                capture.set_receiving_remote(true);
                                 // Coordinates are target-local, use directly.
                                 let _ = injector.warp_cursor(x, y);
                                 let _ = capture.release();
@@ -840,7 +853,25 @@ async fn main() -> Result<()> {
                                     input::visual::flash_screen();
                                     input::visual::enlarge_cursor_briefly();
                                 }
-                                info!("Focus received - now controlling locally");
+                                info!("Focus received from {} - now controlling locally (controlled_by set)", machine_id);
+                            }
+                            WireMessage::FocusReclaim => {
+                                info!("FocusReclaim from {} - local user reclaimed input", machine_id);
+                                // The remote user physically used their machine.
+                                // Release our grab and return to local focus.
+                                if let FocusState::Remote(ref target_id) = focus {
+                                    if target_id == &machine_id {
+                                        focus = FocusState::Local;
+                                        let _ = capture.release();
+                                        last_edge_transition = Instant::now();
+                                        #[cfg(target_os = "macos")]
+                                        {
+                                            input::visual::flash_screen();
+                                            input::visual::enlarge_cursor_briefly();
+                                        }
+                                        info!("Focus returned to local (remote user reclaimed)");
+                                    }
+                                }
                             }
                             WireMessage::FocusLeave => {
                                 debug!("FocusLeave from {}", machine_id);
@@ -1110,6 +1141,24 @@ async fn main() -> Result<()> {
                 }
             }
 
+            // Physical input detected while a remote peer is controlling us.
+            // Send FocusReclaim to tell the controller to release its grab.
+            Some(()) = async {
+                match reclaim_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(ref controller_id) = controlled_by {
+                    info!("Local physical input detected - sending FocusReclaim to {}", controller_id);
+                    if let Some(handle) = connections.get(controller_id) {
+                        let _ = handle.send(WireMessage::FocusReclaim).await;
+                    }
+                    controlled_by = None;
+                    last_edge_transition = Instant::now();
+                }
+            }
+
             // Local clipboard changes — broadcast to all peers.
             Some(event) = clipboard_event_rx.recv() => {
                 debug!("Broadcasting clipboard change ({} chars) to {} peers", event.content.len(), connections.len());
@@ -1188,6 +1237,8 @@ async fn main() -> Result<()> {
 
                                 // Transition to Remote focus.
                                 focus = FocusState::Remote(hit.target_machine_id.clone());
+                                controlled_by = None;
+                                capture.set_receiving_remote(false);
                                 last_edge_transition = Instant::now();
 
                                 // Warp cursor back from edge to prevent getting stuck.

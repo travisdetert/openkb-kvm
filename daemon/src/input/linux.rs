@@ -128,6 +128,14 @@ impl InputCapture for LinuxCapture {
     fn is_grabbing(&self) -> bool {
         self.grabbing.load(Ordering::SeqCst)
     }
+
+    fn set_receiving_remote(&self, _receiving: bool) {
+        // TODO: implement physical input detection for Linux
+    }
+
+    fn take_reclaim_rx(&mut self) -> Option<mpsc::Receiver<()>> {
+        None
+    }
 }
 
 fn read_device_events(

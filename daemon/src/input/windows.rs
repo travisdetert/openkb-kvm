@@ -70,6 +70,14 @@ impl InputCapture for WindowsCapture {
     fn is_grabbing(&self) -> bool {
         self.grabbing.load(Ordering::SeqCst)
     }
+
+    fn set_receiving_remote(&self, _receiving: bool) {
+        // TODO: implement physical input detection for Windows
+    }
+
+    fn take_reclaim_rx(&mut self) -> Option<mpsc::Receiver<()>> {
+        None
+    }
 }
 
 struct HookState {

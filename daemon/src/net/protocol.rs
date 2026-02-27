@@ -33,6 +33,9 @@ pub enum WireMessage {
         clipboard_text: Option<String>,
     },
     FocusLeave,
+    /// Sent by the receiving machine when the local user physically
+    /// reclaims input, telling the sender to release its grab.
+    FocusReclaim,
 
     // -- Heartbeat --
     Ping(u64),

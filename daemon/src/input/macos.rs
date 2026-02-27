@@ -16,18 +16,37 @@ use super::capture::InputCapture;
 use super::inject::InputInjector;
 use super::types::{InputEvent, Modifiers, MouseButton};
 
+/// Magic value set on CGEventSourceUserData for injected (forwarded) events.
+/// Physical hardware events have userData=0, so we can distinguish them.
+const INJECTED_EVENT_TAG: i64 = 0x4F4B_4B56_4D00; // "OKKVM\0"
+
 /// macOS input capture using CGEventTap.
 pub struct MacOSCapture {
     running: Arc<AtomicBool>,
     grabbing: Arc<AtomicBool>,
+    /// Set to true when a remote peer is forwarding input to us.
+    /// Physical input detected while this is true triggers a reclaim signal.
+    receiving_remote: Arc<AtomicBool>,
+    /// Fires once when local physical input is detected while receiving remote input.
+    reclaim_tx: mpsc::Sender<()>,
+    pub reclaim_rx: Option<mpsc::Receiver<()>>,
 }
 
 impl MacOSCapture {
     pub fn new() -> Self {
+        let (reclaim_tx, reclaim_rx) = mpsc::channel(4);
         Self {
             running: Arc::new(AtomicBool::new(false)),
             grabbing: Arc::new(AtomicBool::new(false)),
+            receiving_remote: Arc::new(AtomicBool::new(false)),
+            reclaim_tx,
+            reclaim_rx: Some(reclaim_rx),
         }
+    }
+
+    /// Mark that a remote peer is now forwarding input to us.
+    pub fn set_receiving_remote(&self, receiving: bool) {
+        self.receiving_remote.store(receiving, Ordering::SeqCst);
     }
 }
 
@@ -41,9 +60,11 @@ impl InputCapture for MacOSCapture {
 
         let running = self.running.clone();
         let grabbing = self.grabbing.clone();
+        let receiving_remote = self.receiving_remote.clone();
+        let reclaim_tx = self.reclaim_tx.clone();
 
         std::thread::spawn(move || {
-            run_event_tap(tx, running, grabbing);
+            run_event_tap(tx, running, grabbing, receiving_remote, reclaim_tx);
         });
 
         Ok(())
@@ -69,6 +90,14 @@ impl InputCapture for MacOSCapture {
 
     fn is_grabbing(&self) -> bool {
         self.grabbing.load(Ordering::SeqCst)
+    }
+
+    fn set_receiving_remote(&self, receiving: bool) {
+        self.receiving_remote.store(receiving, Ordering::SeqCst);
+    }
+
+    fn take_reclaim_rx(&mut self) -> Option<mpsc::Receiver<()>> {
+        self.reclaim_rx.take()
     }
 }
 
@@ -120,6 +149,8 @@ mod ffi {
 struct TapState {
     tx: mpsc::Sender<InputEvent>,
     grabbing: Arc<AtomicBool>,
+    receiving_remote: Arc<AtomicBool>,
+    reclaim_tx: mpsc::Sender<()>,
     tap: core_foundation::mach_port::CFMachPortRef,
 }
 
@@ -127,6 +158,8 @@ fn run_event_tap(
     tx: mpsc::Sender<InputEvent>,
     running: Arc<AtomicBool>,
     grabbing: Arc<AtomicBool>,
+    receiving_remote: Arc<AtomicBool>,
+    reclaim_tx: mpsc::Sender<()>,
 ) {
     use core_foundation::runloop::CFRunLoop;
 
@@ -149,6 +182,8 @@ fn run_event_tap(
     let state = Box::new(TapState {
         tx,
         grabbing,
+        receiving_remote,
+        reclaim_tx,
         tap: std::ptr::null_mut(),
     });
     let state_ptr = Box::into_raw(state);
@@ -197,10 +232,25 @@ fn run_event_tap(
             }
         }
 
+        // Check if this event was injected by us (forwarded from remote peer).
+        let user_data = event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA);
+        let is_injected = user_data == INJECTED_EVENT_TAG;
+
         let input_event = convert_event(event_type, &event);
 
         // Don't drop the CGEvent - we don't own it.
         std::mem::forget(event);
+
+        // If we're receiving remote input and this is physical (not injected),
+        // signal the main loop to reclaim focus from the remote controller.
+        if !is_injected
+            && input_event.is_some()
+            && state.receiving_remote.load(Ordering::SeqCst)
+        {
+            // Fire once - clear the flag to avoid spamming.
+            state.receiving_remote.store(false, Ordering::SeqCst);
+            let _ = state.reclaim_tx.try_send(());
+        }
 
         if let Some(input_event) = input_event {
             let _ = state.tx.blocking_send(input_event);
@@ -420,12 +470,18 @@ impl InputInjector for MacOSInjector {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
             .map_err(|_| anyhow::anyhow!("Failed to create CGEventSource"))?;
 
+        /// Tag a CGEvent as injected so the event tap can distinguish it from physical input.
+        fn tag(ev: &CGEvent) {
+            ev.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, INJECTED_EVENT_TAG);
+        }
+
         match event {
             InputEvent::KeyDown { keycode, modifiers } => {
                 debug!("Injecting KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
                 let cg_event = CGEvent::new_keyboard_event(source, *keycode, true)
                     .map_err(|_| anyhow::anyhow!("Failed to create keyboard event"))?;
                 cg_event.set_flags(modifiers_to_cg_flags(*modifiers));
+                tag(&cg_event);
                 cg_event.post(CGEventTapLocation::HID);
             }
             InputEvent::KeyUp { keycode, modifiers } => {
@@ -433,11 +489,10 @@ impl InputInjector for MacOSInjector {
                 let cg_event = CGEvent::new_keyboard_event(source, *keycode, false)
                     .map_err(|_| anyhow::anyhow!("Failed to create keyboard event"))?;
                 cg_event.set_flags(modifiers_to_cg_flags(*modifiers));
+                tag(&cg_event);
                 cg_event.post(CGEventTapLocation::HID);
             }
             InputEvent::ModifierChange { .. } => {
-                // Legacy path: kept for backward compat with old peers that may still send this.
-                // New code emits KeyDown/KeyUp for modifier keys instead, which is more reliable.
                 debug!("Ignoring legacy ModifierChange event (modifiers are now sent as KeyDown/KeyUp)");
             }
             InputEvent::MouseMove { dx, dy } => {
@@ -448,6 +503,7 @@ impl InputInjector for MacOSInjector {
                 let cg_event =
                     CGEvent::new_mouse_event(source, CGEventType::MouseMoved, point, CGMouseButton::Left)
                         .map_err(|_| anyhow::anyhow!("Failed to create mouse move event"))?;
+                tag(&cg_event);
                 cg_event.post(CGEventTapLocation::HID);
             }
             InputEvent::MouseMoveAbsolute { x, y } => {
@@ -455,6 +511,7 @@ impl InputInjector for MacOSInjector {
                 let cg_event =
                     CGEvent::new_mouse_event(source, CGEventType::MouseMoved, point, CGMouseButton::Left)
                         .map_err(|_| anyhow::anyhow!("Failed to create mouse move event"))?;
+                tag(&cg_event);
                 cg_event.post(CGEventTapLocation::HID);
             }
             InputEvent::MouseButtonDown { button } => {
@@ -463,6 +520,7 @@ impl InputInjector for MacOSInjector {
                 let point = CGPoint::new(cx as f64, cy as f64);
                 let cg_event = CGEvent::new_mouse_event(source, event_type, point, cg_button)
                     .map_err(|_| anyhow::anyhow!("Failed to create mouse button event"))?;
+                tag(&cg_event);
                 cg_event.post(CGEventTapLocation::HID);
             }
             InputEvent::MouseButtonUp { button } => {
@@ -471,6 +529,7 @@ impl InputInjector for MacOSInjector {
                 let point = CGPoint::new(cx as f64, cy as f64);
                 let cg_event = CGEvent::new_mouse_event(source, event_type, point, cg_button)
                     .map_err(|_| anyhow::anyhow!("Failed to create mouse button event"))?;
+                tag(&cg_event);
                 cg_event.post(CGEventTapLocation::HID);
             }
             InputEvent::ScrollWheel { dx, dy } => {
@@ -484,6 +543,7 @@ impl InputInjector for MacOSInjector {
                     );
                     if !cg_event.is_null() {
                         let event = CGEvent::from_ptr(cg_event);
+                        tag(&event);
                         event.post(CGEventTapLocation::HID);
                     }
                 }

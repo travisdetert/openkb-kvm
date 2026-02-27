@@ -7,6 +7,9 @@ interface ScreenItem {
   hostname: string;
   width: number;
   height: number;
+  /** Actual screen resolution for display label */
+  realWidth: number;
+  realHeight: number;
   isLocal: boolean;
   connected: boolean;
   x: number;
@@ -21,6 +24,8 @@ interface EdgeIndicator {
   y2: number;
 }
 
+const UNIFORM_W = 1920; // All screens rendered at same size in layout
+const UNIFORM_H = 1080;
 const MIN_SCREEN_W = 400;
 const MIN_SCREEN_H = 300;
 const SNAP_THRESHOLD = 100; // logical pixels
@@ -157,8 +162,10 @@ export function ScreenArrangement() {
       items.push({
         machine_id: status.machine_id,
         hostname: status.hostname,
-        width: saved?.width || status.screen_width || 1920,
-        height: saved?.height || status.screen_height || 1080,
+        width: UNIFORM_W,
+        height: UNIFORM_H,
+        realWidth: status.screen_width || 1920,
+        realHeight: status.screen_height || 1080,
         isLocal: true,
         connected: true,
         x: saved?.x ?? 0,
@@ -166,21 +173,23 @@ export function ScreenArrangement() {
       });
     }
 
-    let nextX = status ? (status.screen_width || 1920) : 0;
+    let nextX = status ? UNIFORM_W : 0;
     Array.from(peers.values()).forEach((p) => {
       const saved = savedMap.get(p.machine_id);
       items.push({
         machine_id: p.machine_id,
         hostname: p.hostname,
-        width: saved?.width || p.screen_width || 1920,
-        height: saved?.height || p.screen_height || 1080,
+        width: UNIFORM_W,
+        height: UNIFORM_H,
+        realWidth: p.screen_width || 1920,
+        realHeight: p.screen_height || 1080,
         isLocal: false,
         connected: p.connected,
         x: saved?.x ?? nextX,
         y: saved?.y ?? 0,
       });
       if (!saved) {
-        nextX += p.screen_width || 1920;
+        nextX += UNIFORM_W;
       }
     });
 
@@ -233,8 +242,8 @@ export function ScreenArrangement() {
         machine_id: s.machine_id,
         x: s.x,
         y: s.y,
-        width: s.width,
-        height: s.height,
+        width: s.realWidth,
+        height: s.realHeight,
       }));
       setScreens(rects);
       window.daemon.sendRequest({
@@ -461,7 +470,7 @@ export function ScreenArrangement() {
             </text>
             {/* Dimensions */}
             <text x={cx} y={cy + FONT_LABEL / 2 + 10} className="svg-screen-dims" textAnchor="middle" dominantBaseline="middle">
-              {screen.width}x{screen.height}
+              {screen.realWidth}x{screen.realHeight}
             </text>
             {/* Offline badge */}
             {!screen.connected && (
@@ -469,16 +478,6 @@ export function ScreenArrangement() {
                 OFFLINE
               </text>
             )}
-            {/* Resize handle */}
-            <rect
-              x={screen.x + screen.width - 50}
-              y={screen.y + screen.height - 50}
-              width={50}
-              height={50}
-              rx={8}
-              className="svg-resize-handle"
-              onMouseDown={(e) => handleResizeDown(e, screen.machine_id)}
-            />
           </g>
         );
       })}
