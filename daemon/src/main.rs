@@ -534,10 +534,12 @@ async fn main() -> Result<()> {
                         let _ = broadcast_tx.send(DaemonEvent::Diagnostics(diagnostics)).await;
                     }
                     UiRequest::UpdateArrangement { screens } => {
-                        for rect in screens {
-                            arrangement.set_screen_from_ui(rect.machine_id.clone(), rect.x, rect.y, rect.width, rect.height, &config.machine_id);
-                        }
-                        info!("Screen arrangement updated from UI ({} screens)", screens.len());
+                        let batch: Vec<(String, i32, i32, u32, u32)> = screens.iter().map(|r| {
+                            (r.machine_id.clone(), r.x, r.y, r.width, r.height)
+                        }).collect();
+                        arrangement.set_screens_from_ui(&batch, &config.machine_id);
+                        info!("Screen arrangement updated from UI ({} screens, epoch={})",
+                            screens.len(), arrangement.edit_epoch_counter);
 
                         // Suppress false edge hits from arrangement change.
                         last_edge_transition = Instant::now();
@@ -884,20 +886,10 @@ async fn main() -> Result<()> {
                                     None => (0, 0),
                                 };
 
-                                // If any screen in the remote layout was user-edited
-                                // (epoch > 0), the entire layout's relative positions
-                                // are intentional. Propagate the max epoch to all
-                                // screens so the whole arrangement wins the CRDT merge
-                                // against auto-positioned versions (epoch=0).
-                                let max_epoch = peer_screens.iter()
-                                    .map(|s| s.edit_epoch)
-                                    .max()
-                                    .unwrap_or(0);
-                                let max_ts = peer_screens.iter()
-                                    .map(|s| s.timestamp)
-                                    .max()
-                                    .unwrap_or(0);
-
+                                // Transform remote positions to local coordinate
+                                // system. Each screen keeps its own CRDT metadata
+                                // (edit_epoch, timestamp, writer_id) intact — the
+                                // per-screen LWW merge handles conflict resolution.
                                 let remote_positions: Vec<screen::arrangement::ScreenPosition> = peer_screens.iter().map(|s| {
                                     screen::arrangement::ScreenPosition {
                                         machine_id: s.machine_id.clone(),
@@ -905,9 +897,9 @@ async fn main() -> Result<()> {
                                         y: s.y - dy,
                                         width: s.width,
                                         height: s.height,
-                                        edit_epoch: s.edit_epoch.max(max_epoch),
+                                        edit_epoch: s.edit_epoch,
                                         writer_id: s.writer_id.clone(),
-                                        timestamp: if s.edit_epoch < max_epoch { max_ts } else { s.timestamp },
+                                        timestamp: s.timestamp,
                                     }
                                 }).collect();
 

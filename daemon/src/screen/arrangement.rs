@@ -90,6 +90,34 @@ impl ScreenArrangement {
         );
     }
 
+    /// Batch UI edit: bumps epoch ONCE and applies the same epoch to all
+    /// screens. This ensures the entire arrangement is treated as a single
+    /// atomic edit in the CRDT, so it wins or loses as a unit.
+    pub fn set_screens_from_ui(
+        &mut self,
+        screens: &[(String, i32, i32, u32, u32)],
+        local_machine_id: &str,
+    ) {
+        self.edit_epoch_counter += 1;
+        let epoch = self.edit_epoch_counter;
+        let ts = now_millis();
+        for (machine_id, x, y, width, height) in screens {
+            self.screens.insert(
+                machine_id.clone(),
+                ScreenPosition {
+                    machine_id: machine_id.clone(),
+                    x: *x,
+                    y: *y,
+                    width: *width,
+                    height: *height,
+                    edit_epoch: epoch,
+                    writer_id: local_machine_id.to_string(),
+                    timestamp: ts,
+                },
+            );
+        }
+    }
+
     /// Restore from saved config, preserving CRDT metadata.
     pub fn set_screen_from_saved(&mut self, pos: ScreenPosition) {
         if pos.edit_epoch > self.edit_epoch_counter {
