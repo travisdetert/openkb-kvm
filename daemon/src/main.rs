@@ -911,9 +911,10 @@ async fn main() -> Result<()> {
                                     }
                                 }).collect();
 
-                                if dx != 0 || dy != 0 {
-                                    debug!("Transformed remote layout by ({}, {}) to local coords", -dx, -dy);
-                                }
+                                info!("Transformed remote layout by ({}, {}) to local coords: {:?}",
+                                    -dx, -dy,
+                                    remote_positions.iter().map(|s| format!("{}@({},{} {}x{} e={})", &s.machine_id[..8], s.x, s.y, s.width, s.height, s.edit_epoch)).collect::<Vec<_>>()
+                                );
 
                                 let changed = arrangement.merge(&remote_positions);
 
@@ -1144,9 +1145,9 @@ async fn main() -> Result<()> {
                         static EDGE_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                         let tick = EDGE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if tick % 300 == 0 {
-                            debug!("Edge poll: cursor=({},{}) arrangement={:?}",
-                                cx, cy,
-                                arrangement.screens.iter().map(|(id, s)| format!("{}@({},{} {}x{})", &id[..8], s.x, s.y, s.width, s.height)).collect::<Vec<_>>()
+                            info!("Edge poll: focus={:?} conns={} cursor=({},{}) arrangement={:?}",
+                                focus, connections.len(), cx, cy,
+                                arrangement.screens.iter().map(|(id, s)| format!("{}@({},{} {}x{} e={})", &id[..8], s.x, s.y, s.width, s.height, s.edit_epoch)).collect::<Vec<_>>()
                             );
                         }
 
