@@ -1145,8 +1145,19 @@ async fn main() -> Result<()> {
                         static EDGE_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                         let tick = EDGE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if tick % 300 == 0 {
-                            info!("Edge poll: focus={:?} conns={} cursor=({},{}) arrangement={:?}",
-                                focus, connections.len(), cx, cy,
+                            let local_screen = arrangement.screens.get(&config.machine_id);
+                            let edges = if let Some(ls) = local_screen {
+                                format!("local_bounds=[x:{}..{} y:{}..{}] at_edge=[L:{} R:{} T:{} B:{}]",
+                                    ls.x, ls.x + ls.width as i32,
+                                    ls.y, ls.y + ls.height as i32,
+                                    cx <= ls.x + 5, cx >= ls.x + ls.width as i32 - 5,
+                                    cy <= ls.y + 5, cy >= ls.y + ls.height as i32 - 5,
+                                )
+                            } else {
+                                "NO LOCAL SCREEN IN ARRANGEMENT".to_string()
+                            };
+                            info!("Edge poll: focus={:?} conns={} cursor=({},{}) {} screens={:?}",
+                                focus, connections.len(), cx, cy, edges,
                                 arrangement.screens.iter().map(|(id, s)| format!("{}@({},{} {}x{} e={})", &id[..8], s.x, s.y, s.width, s.height, s.edit_epoch)).collect::<Vec<_>>()
                             );
                         }
