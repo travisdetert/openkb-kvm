@@ -15,6 +15,7 @@ function createWindow() {
     height: 768,
     minWidth: 800,
     minHeight: 600,
+    fullscreen: true,
     title: 'OpenKB-KVM',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),

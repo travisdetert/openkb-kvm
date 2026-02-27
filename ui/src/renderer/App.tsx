@@ -1,11 +1,8 @@
 import React from 'react';
 import { useDaemonConnection } from './hooks/useDaemonConnection';
 import { useAppStore } from './store';
-import { DeviceList } from './components/DeviceList';
 import { ScreenArrangement } from './components/ScreenArrangement';
-import { GroupPanel } from './components/GroupPanel';
-import { FileTransfer } from './components/FileTransfer';
-import { Settings } from './components/Settings';
+import { DeviceDetail } from './components/DeviceDetail';
 import { AuthDialog } from './components/AuthDialog';
 
 export default function App() {
@@ -28,16 +25,10 @@ export default function App() {
       </header>
 
       <div className="main-content">
-        <aside className="sidebar">
-          <DeviceList />
-          <GroupPanel />
-          <FileTransfer />
-          <Settings />
-        </aside>
-
         <div className="center-panel">
           <ScreenArrangement />
         </div>
+        <DeviceDetail />
       </div>
 
       {authRequests.length > 0 && <AuthDialog request={authRequests[0]} />}

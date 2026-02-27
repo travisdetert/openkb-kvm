@@ -35,6 +35,10 @@ interface AppState {
   addAuthRequest: (req: { machine_id: string; hostname: string; fingerprint: string }) => void;
   removeAuthRequest: (machineId: string) => void;
 
+  // Selected device (for detail panel).
+  selectedDevice: string | null;
+  setSelectedDevice: (id: string | null) => void;
+
   // Errors.
   lastError: string | null;
   setError: (error: string | null) => void;
@@ -116,6 +120,9 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => ({
       authRequests: state.authRequests.filter((r) => r.machine_id !== machineId),
     })),
+
+  selectedDevice: null,
+  setSelectedDevice: (id) => set({ selectedDevice: id }),
 
   lastError: null,
   setError: (error) => set({ lastError: error }),

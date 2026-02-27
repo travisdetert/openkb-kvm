@@ -151,7 +151,10 @@ export function ScreenArrangement() {
   const peers = useAppStore((s) => s.peers);
   const storeScreens = useAppStore((s) => s.screens);
   const setScreens = useAppStore((s) => s.setScreens);
+  const selectedDevice = useAppStore((s) => s.selectedDevice);
+  const setSelectedDevice = useAppStore((s) => s.setSelectedDevice);
   const svgRef = useRef<SVGSVGElement>(null);
+  const mouseDownPos = useRef<{ x: number; y: number } | null>(null);
 
   const buildScreens = useCallback((): ScreenItem[] => {
     const savedMap = new Map(storeScreens.map((s) => [s.machine_id, s]));
@@ -264,6 +267,7 @@ export function ScreenArrangement() {
       const screen = screens.find((s) => s.machine_id === machineId);
       if (!screen) return;
 
+      mouseDownPos.current = { x: e.clientX, y: e.clientY };
       const pt = clientToSVG(svg, e.clientX, e.clientY);
       dragStartSVG.current = { x: pt.x - screen.x, y: pt.y - screen.y };
       lockedViewBox.current = computeViewBox(screens, VIEWBOX_PADDING);
@@ -368,9 +372,10 @@ export function ScreenArrangement() {
     [dragging]
   );
 
-  const handleMouseUp = useCallback(() => {
+  const handleMouseUp = useCallback((e: React.MouseEvent) => {
     if (resizing.current) {
       resizing.current = null;
+      mouseDownPos.current = null;
       setLocalScreens((prev) => {
         sendArrangement(prev);
         // Update locked viewBox to fit new sizes without re-centering jump.
@@ -381,6 +386,18 @@ export function ScreenArrangement() {
     }
 
     if (dragging) {
+      // Detect click vs drag: < 5px movement = click
+      const downPos = mouseDownPos.current;
+      if (downPos) {
+        const dx = e.clientX - downPos.x;
+        const dy = e.clientY - downPos.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < 5) {
+          setSelectedDevice(dragging);
+        }
+      }
+      mouseDownPos.current = null;
+
       setLocalScreens((prev) => {
         const snapped = snapGroupToEdges(prev, dragging, dragGroup.current);
         sendArrangement(snapped);
@@ -391,7 +408,7 @@ export function ScreenArrangement() {
       dragGroup.current = null;
       setDragging(null);
     }
-  }, [dragging, sendArrangement]);
+  }, [dragging, sendArrangement, setSelectedDevice]);
 
   if (screens.length === 0) {
     return (
@@ -417,6 +434,7 @@ export function ScreenArrangement() {
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
+      onClick={(e) => { if (e.target === svgRef.current) setSelectedDevice(null); }}
     >
       {/* Edge indicators */}
       {edgeIndicators.map((ind) => (
@@ -436,12 +454,15 @@ export function ScreenArrangement() {
         const isInGroup = dragging && dragGroup.current?.has(screen.machine_id);
         const isUnlocked = unlockedScreens.has(screen.machine_id);
 
+        const isSelected = selectedDevice === screen.machine_id;
+
         const rectClass = [
           'svg-screen-rect',
           screen.isLocal ? 'local' : '',
           !screen.connected ? 'offline' : '',
           isInGroup ? 'dragging' : '',
           isUnlocked ? 'unlocked' : '',
+          isSelected ? 'selected' : '',
         ].filter(Boolean).join(' ');
 
         return (
