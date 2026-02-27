@@ -155,6 +155,13 @@ body {
   width: 100%;
   max-width: 700px;
   height: 300px;
+  border: none;
+  outline: none;
+  overflow: visible;
+}
+
+.screen-arrangement-svg *:focus {
+  outline: none;
 }
 
 .svg-screen-rect {

@@ -203,12 +203,27 @@ export function ScreenArrangement() {
     ...storeScreens.map((s) => `${s.machine_id}:${s.x}:${s.y}:${s.width}:${s.height}`),
   ].join(',');
 
+  // Track which screen IDs exist — only recalculate viewBox when set changes.
+  const prevScreenIds = useRef('');
+  const currentScreenIds = [
+    status?.machine_id,
+    ...Array.from(peers.values()).map((p) => p.machine_id),
+  ].sort().join(',');
+  const screenSetChanged = currentScreenIds !== prevScreenIds.current;
+
   if (currentKey !== prevKey.current && !dragging && !resizing.current) {
     prevKey.current = currentKey;
     setLocalScreens(buildScreens());
   }
 
-  const viewBox = (dragging || resizing.current) && lockedViewBox.current
+  // Only recalculate viewBox when the set of screens changes (peer added/removed),
+  // not when screens are just repositioned. This prevents annoying re-centering.
+  if (screenSetChanged) {
+    prevScreenIds.current = currentScreenIds;
+    lockedViewBox.current = null; // force recalc
+  }
+
+  const viewBox = lockedViewBox.current
     ? lockedViewBox.current
     : computeViewBox(screens, VIEWBOX_PADDING);
 
@@ -347,9 +362,10 @@ export function ScreenArrangement() {
   const handleMouseUp = useCallback(() => {
     if (resizing.current) {
       resizing.current = null;
-      lockedViewBox.current = null;
       setLocalScreens((prev) => {
         sendArrangement(prev);
+        // Update locked viewBox to fit new sizes without re-centering jump.
+        lockedViewBox.current = computeViewBox(prev, VIEWBOX_PADDING);
         return prev;
       });
       return;
@@ -359,9 +375,10 @@ export function ScreenArrangement() {
       setLocalScreens((prev) => {
         const snapped = snapGroupToEdges(prev, dragging, dragGroup.current);
         sendArrangement(snapped);
+        // Keep viewBox locked to the post-snap layout.
+        lockedViewBox.current = computeViewBox(snapped, VIEWBOX_PADDING);
         return snapped;
       });
-      lockedViewBox.current = null;
       dragGroup.current = null;
       setDragging(null);
     }
