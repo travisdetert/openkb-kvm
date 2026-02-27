@@ -515,9 +515,13 @@ impl InputInjector for MacOSInjector {
     }
 
     fn screen_size(&self) -> Result<(u32, u32)> {
+        // Use display bounds in points (not pixels) to match CGEvent.location()
+        // coordinate space. pixels_wide()/pixels_high() returns physical pixels
+        // which are 2x on Retina displays, causing edge detection to fail.
         let display = CGDisplay::main();
-        let width = display.pixels_wide() as u32;
-        let height = display.pixels_high() as u32;
+        let bounds = display.bounds();
+        let width = bounds.size.width as u32;
+        let height = bounds.size.height as u32;
         Ok((width, height))
     }
 }
