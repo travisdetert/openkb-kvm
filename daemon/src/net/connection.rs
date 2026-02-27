@@ -70,6 +70,8 @@ pub enum PeerEvent {
         screen_width: u32,
         screen_height: u32,
         framed: Framed<PeerStream, MessageCodec>,
+        /// True if we initiated the connection (client), false if peer connected to us (server).
+        is_initiator: bool,
     },
     /// An inbound handshake failed (TLS or protocol error).
     HandshakeFailed { address: String },

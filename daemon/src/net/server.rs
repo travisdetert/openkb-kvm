@@ -166,6 +166,7 @@ async fn handle_inbound(
             screen_width: peer_sw,
             screen_height: peer_sh,
             framed,
+            is_initiator: false,
         })
         .await;
 

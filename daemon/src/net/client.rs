@@ -136,6 +136,7 @@ pub async fn connect_to_peer(
             screen_width: peer_sw,
             screen_height: peer_sh,
             framed,
+            is_initiator: true,
         })
         .await;
 

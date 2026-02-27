@@ -584,11 +584,36 @@ async fn main() -> Result<()> {
                         screen_width: peer_sw,
                         screen_height: peer_sh,
                         framed,
+                        is_initiator,
                     } => {
-                        // Don't connect to ourselves or duplicate.
-                        if machine_id == config.machine_id || connections.contains_key(&machine_id) {
-                            info!("Skipping duplicate/self connection for {}", machine_id);
+                        // Don't connect to ourselves.
+                        if machine_id == config.machine_id {
+                            info!("Skipping self-connection");
                             continue;
+                        }
+
+                        // Handle duplicate connections deterministically.
+                        // When both sides connect simultaneously, the machine
+                        // with the LOWER ID keeps its INITIATED (outgoing)
+                        // connection. Both sides apply the same rule so they
+                        // agree on which connection to keep.
+                        if connections.contains_key(&machine_id) {
+                            let we_are_lower = config.machine_id < machine_id;
+                            let keep_new = if we_are_lower {
+                                is_initiator // we're lower, keep our outgoing
+                            } else {
+                                !is_initiator // we're higher, keep incoming (peer's outgoing)
+                            };
+                            if keep_new {
+                                info!("Replacing existing connection with {} (initiator={}, we_are_lower={})",
+                                    machine_id, is_initiator, we_are_lower);
+                                connections.remove(&machine_id);
+                                // Fall through to set up the new connection
+                            } else {
+                                info!("Keeping existing connection, dropping duplicate with {} (initiator={}, we_are_lower={})",
+                                    machine_id, is_initiator, we_are_lower);
+                                continue;
+                            }
                         }
 
                         info!("Peer connected: {} ({}) at {} - {}x{}", peer_hostname, machine_id, address, peer_sw, peer_sh);
@@ -646,6 +671,13 @@ async fn main() -> Result<()> {
                             arrangement.set_screen(machine_id.clone(), max_x, 0, peer_sw, peer_sh, &config.machine_id);
                             info!("Screen arrangement: {} auto-positioned at x={}", machine_id, max_x);
                         }
+
+                        // Log arrangement after positioning peer.
+                        info!("Arrangement after peer connect: {:?}",
+                            arrangement.screens.iter().map(|(id, s)|
+                                format!("{}@({},{} {}x{} e={})", &id[..8], s.x, s.y, s.width, s.height, s.edit_epoch)
+                            ).collect::<Vec<_>>()
+                        );
 
                         // Suppress false edge hits caused by cursor already being at a
                         // boundary when the arrangement changes.
@@ -911,6 +943,13 @@ async fn main() -> Result<()> {
                                         }
                                     }
                                 }
+
+                                // Log final arrangement after merge + re-pin for debugging.
+                                info!("Arrangement after merge: {:?}",
+                                    arrangement.screens.iter().map(|(id, s)|
+                                        format!("{}@({},{} {}x{} e={})", &id[..8], s.x, s.y, s.width, s.height, s.edit_epoch)
+                                    ).collect::<Vec<_>>()
+                                );
 
                                 // Suppress false edge hits from arrangement change.
                                 last_edge_transition = Instant::now();
