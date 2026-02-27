@@ -469,7 +469,9 @@ export function ScreenArrangement() {
   );
 }
 
-/** Snap the dragged group's edges to align with non-group screens' edges. */
+/** Snap the dragged group's edges to align with non-group screens' edges.
+ *  Always snaps to the nearest edge — no threshold limit. Screens will
+ *  always end up abutting another screen. */
 function snapGroupToEdges(
   screens: ScreenItem[],
   draggedId: string,
@@ -479,12 +481,12 @@ function snapGroupToEdges(
   const groupScreens = screens.filter((s) => groupIds.has(s.machine_id));
   const otherScreens = screens.filter((s) => !groupIds.has(s.machine_id));
 
-  if (groupScreens.length === 0) return screens;
+  if (groupScreens.length === 0 || otherScreens.length === 0) return screens;
 
   let bestDx = 0;
   let bestDy = 0;
-  let bestDistX = SNAP_THRESHOLD;
-  let bestDistY = SNAP_THRESHOLD;
+  let bestDistX = Infinity;
+  let bestDistY = Infinity;
 
   for (const member of groupScreens) {
     const mRight = member.x + member.width;
@@ -494,6 +496,7 @@ function snapGroupToEdges(
       const oRight = other.x + other.width;
       const oBottom = other.y + other.height;
 
+      // X-axis snaps: left-to-right, right-to-left, left-to-left, right-to-right
       const xSnaps = [
         { dist: Math.abs(member.x - oRight), dx: oRight - member.x },
         { dist: Math.abs(mRight - other.x), dx: other.x - mRight },
@@ -507,6 +510,7 @@ function snapGroupToEdges(
         }
       }
 
+      // Y-axis snaps: top-to-bottom, bottom-to-top, top-to-top, bottom-to-bottom
       const ySnaps = [
         { dist: Math.abs(member.y - oBottom), dy: oBottom - member.y },
         { dist: Math.abs(mBottom - other.y), dy: other.y - mBottom },

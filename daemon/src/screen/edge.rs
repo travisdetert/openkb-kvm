@@ -57,9 +57,10 @@ pub fn detect_edge_hit(
     }?;
 
     // Find the nearest screen in the edge direction.
-    // Instead of requiring pixel-perfect adjacency, find any screen that:
-    // 1. Is generally in the correct direction (its center is past our edge)
-    // 2. Has vertical/horizontal overlap with the cursor position
+    // No pixel-perfect adjacency required — find any screen whose center
+    // is past our edge in the correct direction. No cursor-in-range check
+    // either, so screens of different sizes always allow crossing (entry
+    // point is clamped to the target's bounds).
     let mut best: Option<(&str, &ScreenPosition, i32)> = None;
 
     for (id, screen) in &arrangement.screens {
@@ -67,42 +68,34 @@ pub fn detect_edge_hit(
             continue;
         }
 
-        let (in_direction, distance, cursor_in_range) = match edge {
+        let (in_direction, distance) = match edge {
             ScreenEdge::Right => {
-                // Screen must be to the right (its left edge near or past our right edge)
                 let local_right = local.x + local.width as i32;
                 let dist = (screen.x - local_right).abs();
                 let in_dir = screen.x + screen.width as i32 / 2 > local.x + local.width as i32 / 2;
-                let in_range = cursor_y >= screen.y && cursor_y < screen.y + screen.height as i32;
-                (in_dir, dist, in_range)
+                (in_dir, dist)
             }
             ScreenEdge::Left => {
-                // Screen must be to the left
                 let screen_right = screen.x + screen.width as i32;
                 let dist = (screen_right - local.x).abs();
                 let in_dir = screen.x + screen.width as i32 / 2 < local.x + local.width as i32 / 2;
-                let in_range = cursor_y >= screen.y && cursor_y < screen.y + screen.height as i32;
-                (in_dir, dist, in_range)
+                (in_dir, dist)
             }
             ScreenEdge::Bottom => {
-                // Screen must be below
                 let local_bottom = local.y + local.height as i32;
                 let dist = (screen.y - local_bottom).abs();
                 let in_dir = screen.y + screen.height as i32 / 2 > local.y + local.height as i32 / 2;
-                let in_range = cursor_x >= screen.x && cursor_x < screen.x + screen.width as i32;
-                (in_dir, dist, in_range)
+                (in_dir, dist)
             }
             ScreenEdge::Top => {
-                // Screen must be above
                 let screen_bottom = screen.y + screen.height as i32;
                 let dist = (screen_bottom - local.y).abs();
                 let in_dir = screen.y + screen.height as i32 / 2 < local.y + local.height as i32 / 2;
-                let in_range = cursor_x >= screen.x && cursor_x < screen.x + screen.width as i32;
-                (in_dir, dist, in_range)
+                (in_dir, dist)
             }
         };
 
-        if in_direction && cursor_in_range {
+        if in_direction {
             if best.is_none() || distance < best.unwrap().2 {
                 best = Some((id.as_str(), screen, distance));
             }
@@ -131,11 +124,15 @@ fn compute_entry_point(
 ) -> (i32, i32) {
     // All coordinates are target-local (relative to target screen's top-left).
     // Each peer re-pins itself at (0,0), so arrangement coords can't be used.
+    // Clamp to target bounds so mismatched screen sizes still produce valid entry points.
+    let clamp_x = |x: i32| x.max(DEADZONE_PX + 1).min(target.width as i32 - DEADZONE_PX - 1);
+    let clamp_y = |y: i32| y.max(DEADZONE_PX + 1).min(target.height as i32 - DEADZONE_PX - 1);
+
     match edge {
-        ScreenEdge::Right => (DEADZONE_PX + 1, cursor_y - target.y),
-        ScreenEdge::Left => (target.width as i32 - DEADZONE_PX - 1, cursor_y - target.y),
-        ScreenEdge::Bottom => (cursor_x - target.x, DEADZONE_PX + 1),
-        ScreenEdge::Top => (cursor_x - target.x, target.height as i32 - DEADZONE_PX - 1),
+        ScreenEdge::Right => (DEADZONE_PX + 1, clamp_y(cursor_y - target.y)),
+        ScreenEdge::Left => (target.width as i32 - DEADZONE_PX - 1, clamp_y(cursor_y - target.y)),
+        ScreenEdge::Bottom => (clamp_x(cursor_x - target.x), DEADZONE_PX + 1),
+        ScreenEdge::Top => (clamp_x(cursor_x - target.x), target.height as i32 - DEADZONE_PX - 1),
     }
 }
 
