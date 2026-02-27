@@ -22,6 +22,10 @@ pub struct EdgeHit {
 
 /// Detects when the cursor hits the edge of a screen and determines
 /// which adjacent machine (if any) should receive focus.
+///
+/// Uses fuzzy adjacency: finds the nearest screen in the edge direction
+/// that has vertical/horizontal overlap with the cursor position, tolerating
+/// gaps and overlaps from imprecise UI arrangements.
 pub fn detect_edge_hit(
     arrangement: &ScreenArrangement,
     local_machine_id: &str,
@@ -31,8 +35,6 @@ pub fn detect_edge_hit(
     let local = arrangement.screens.get(local_machine_id)?;
 
     // Only detect edges when cursor is within or very near the local screen.
-    // If cursor is far outside (e.g. X11 virtual desktop extends beyond physical
-    // monitor), ignore it to avoid false edge hits.
     let margin = DEADZONE_PX + 50;
     if cursor_x < local.x - margin
         || cursor_x > local.x + local.width as i32 + margin
@@ -54,54 +56,69 @@ pub fn detect_edge_hit(
         None
     }?;
 
-    // Find the adjacent screen.
+    // Find the nearest screen in the edge direction.
+    // Instead of requiring pixel-perfect adjacency, find any screen that:
+    // 1. Is generally in the correct direction (its center is past our edge)
+    // 2. Has vertical/horizontal overlap with the cursor position
+    let mut best: Option<(&str, &ScreenPosition, i32)> = None;
+
     for (id, screen) in &arrangement.screens {
         if id == local_machine_id {
             continue;
         }
 
-        if is_adjacent(local, screen, edge, cursor_y, cursor_x) {
-            let (entry_x, entry_y) = compute_entry_point(screen, edge, cursor_x, cursor_y, local);
-            return Some(EdgeHit {
-                edge,
-                target_machine_id: id.clone(),
-                entry_x,
-                entry_y,
-            });
+        let (in_direction, distance, cursor_in_range) = match edge {
+            ScreenEdge::Right => {
+                // Screen must be to the right (its left edge near or past our right edge)
+                let local_right = local.x + local.width as i32;
+                let dist = (screen.x - local_right).abs();
+                let in_dir = screen.x + screen.width as i32 / 2 > local.x + local.width as i32 / 2;
+                let in_range = cursor_y >= screen.y && cursor_y < screen.y + screen.height as i32;
+                (in_dir, dist, in_range)
+            }
+            ScreenEdge::Left => {
+                // Screen must be to the left
+                let screen_right = screen.x + screen.width as i32;
+                let dist = (screen_right - local.x).abs();
+                let in_dir = screen.x + screen.width as i32 / 2 < local.x + local.width as i32 / 2;
+                let in_range = cursor_y >= screen.y && cursor_y < screen.y + screen.height as i32;
+                (in_dir, dist, in_range)
+            }
+            ScreenEdge::Bottom => {
+                // Screen must be below
+                let local_bottom = local.y + local.height as i32;
+                let dist = (screen.y - local_bottom).abs();
+                let in_dir = screen.y + screen.height as i32 / 2 > local.y + local.height as i32 / 2;
+                let in_range = cursor_x >= screen.x && cursor_x < screen.x + screen.width as i32;
+                (in_dir, dist, in_range)
+            }
+            ScreenEdge::Top => {
+                // Screen must be above
+                let screen_bottom = screen.y + screen.height as i32;
+                let dist = (screen_bottom - local.y).abs();
+                let in_dir = screen.y + screen.height as i32 / 2 < local.y + local.height as i32 / 2;
+                let in_range = cursor_x >= screen.x && cursor_x < screen.x + screen.width as i32;
+                (in_dir, dist, in_range)
+            }
+        };
+
+        if in_direction && cursor_in_range {
+            if best.is_none() || distance < best.unwrap().2 {
+                best = Some((id.as_str(), screen, distance));
+            }
         }
     }
 
-    None
-}
-
-fn is_adjacent(
-    local: &ScreenPosition,
-    other: &ScreenPosition,
-    edge: ScreenEdge,
-    cursor_y: i32,
-    cursor_x: i32,
-) -> bool {
-    match edge {
-        ScreenEdge::Right => {
-            other.x == local.x + local.width as i32
-                && cursor_y >= other.y
-                && cursor_y < other.y + other.height as i32
-        }
-        ScreenEdge::Left => {
-            other.x + other.width as i32 == local.x
-                && cursor_y >= other.y
-                && cursor_y < other.y + other.height as i32
-        }
-        ScreenEdge::Bottom => {
-            other.y == local.y + local.height as i32
-                && cursor_x >= other.x
-                && cursor_x < other.x + other.width as i32
-        }
-        ScreenEdge::Top => {
-            other.y + other.height as i32 == local.y
-                && cursor_x >= other.x
-                && cursor_x < other.x + other.width as i32
-        }
+    if let Some((target_id, target, _)) = best {
+        let (entry_x, entry_y) = compute_entry_point(target, edge, cursor_x, cursor_y, local);
+        Some(EdgeHit {
+            edge,
+            target_machine_id: target_id.to_string(),
+            entry_x,
+            entry_y,
+        })
+    } else {
+        None
     }
 }
 
@@ -201,5 +218,29 @@ mod tests {
         let hit = detect_edge_hit(&arr, "left", 1916, 500).unwrap();
         assert_eq!(hit.entry_x, DEADZONE_PX + 1); // target-local x
         assert_eq!(hit.entry_y, 500); // same y since both at y=0
+    }
+
+    #[test]
+    fn overlapping_screens_still_detect() {
+        // Screens overlap by 660px horizontally — fuzzy adjacency should work
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("a".into(), 0, 0, 1920, 1080, "a");
+        arr.set_screen("b".into(), -1260, 0, 1920, 1200, "a");
+
+        let hit = detect_edge_hit(&arr, "a", 4, 500).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Left);
+        assert_eq!(hit.target_machine_id, "b");
+    }
+
+    #[test]
+    fn gap_between_screens_still_detect() {
+        // 100px gap between screens — fuzzy adjacency should work
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("a".into(), 0, 0, 1920, 1080, "a");
+        arr.set_screen("b".into(), 2020, 0, 1920, 1080, "a");
+
+        let hit = detect_edge_hit(&arr, "a", 1916, 500).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Right);
+        assert_eq!(hit.target_machine_id, "b");
     }
 }
