@@ -307,20 +307,29 @@ async fn main() -> Result<()> {
     let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
     let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
 
-    // Add local screen to arrangement, preserving CRDT metadata from saved
-    // config so that user-arranged layouts propagate correctly to peers.
-    if let Some(saved) = config.saved_screens.iter().find(|s| s.machine_id == config.machine_id) {
+    // Add local screen to arrangement. Use the max edit_epoch from ALL
+    // saved screens so the local screen is part of the same user-edited
+    // layout and wins CRDT merges against auto-positioned peers.
+    let max_saved_epoch = config.saved_screens.iter()
+        .map(|s| s.edit_epoch)
+        .max()
+        .unwrap_or(0);
+    let max_saved_ts = config.saved_screens.iter()
+        .map(|s| s.timestamp)
+        .max()
+        .unwrap_or(0);
+    if max_saved_epoch > 0 {
         arrangement.set_screen_from_saved(screen::arrangement::ScreenPosition {
             machine_id: config.machine_id.clone(),
             x: 0, // always pin local at origin
             y: 0,
             width: screen_width,
             height: screen_height,
-            edit_epoch: saved.edit_epoch,
-            writer_id: saved.writer_id.clone(),
-            timestamp: saved.timestamp,
+            edit_epoch: max_saved_epoch,
+            writer_id: config.machine_id.clone(),
+            timestamp: max_saved_ts,
         });
-        info!("Local screen restored with edit_epoch={}", saved.edit_epoch);
+        info!("Local screen restored with edit_epoch={}", max_saved_epoch);
     } else {
         arrangement.set_screen(
             config.machine_id.clone(),
@@ -843,6 +852,20 @@ async fn main() -> Result<()> {
                                     None => (0, 0),
                                 };
 
+                                // If any screen in the remote layout was user-edited
+                                // (epoch > 0), the entire layout's relative positions
+                                // are intentional. Propagate the max epoch to all
+                                // screens so the whole arrangement wins the CRDT merge
+                                // against auto-positioned versions (epoch=0).
+                                let max_epoch = peer_screens.iter()
+                                    .map(|s| s.edit_epoch)
+                                    .max()
+                                    .unwrap_or(0);
+                                let max_ts = peer_screens.iter()
+                                    .map(|s| s.timestamp)
+                                    .max()
+                                    .unwrap_or(0);
+
                                 let remote_positions: Vec<screen::arrangement::ScreenPosition> = peer_screens.iter().map(|s| {
                                     screen::arrangement::ScreenPosition {
                                         machine_id: s.machine_id.clone(),
@@ -850,9 +873,9 @@ async fn main() -> Result<()> {
                                         y: s.y - dy,
                                         width: s.width,
                                         height: s.height,
-                                        edit_epoch: s.edit_epoch,
+                                        edit_epoch: s.edit_epoch.max(max_epoch),
                                         writer_id: s.writer_id.clone(),
-                                        timestamp: s.timestamp,
+                                        timestamp: if s.edit_epoch < max_epoch { max_ts } else { s.timestamp },
                                     }
                                 }).collect();
 
