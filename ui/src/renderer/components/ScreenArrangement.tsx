@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store';
 import type { ScreenRect } from '../types';
 
@@ -153,8 +153,29 @@ export function ScreenArrangement() {
   const setScreens = useAppStore((s) => s.setScreens);
   const selectedDevice = useAppStore((s) => s.selectedDevice);
   const setSelectedDevice = useAppStore((s) => s.setSelectedDevice);
+  const focusState = useAppStore((s) => s.focusState);
   const svgRef = useRef<SVGSVGElement>(null);
   const mouseDownPos = useRef<{ x: number; y: number } | null>(null);
+  const [flashDevice, setFlashDevice] = useState<string | null>(null);
+  const prevFocusState = useRef(focusState);
+
+  // Flash the focused screen briefly when focus changes.
+  useEffect(() => {
+    if (focusState === prevFocusState.current) return;
+    prevFocusState.current = focusState;
+
+    let focusedId: string | null = null;
+    if (focusState === 'local') {
+      focusedId = status?.machine_id ?? null;
+    } else if (focusState.startsWith('remote:')) {
+      focusedId = focusState.slice(7);
+    }
+    if (!focusedId) return;
+
+    setFlashDevice(focusedId);
+    const timer = setTimeout(() => setFlashDevice(null), 600);
+    return () => clearTimeout(timer);
+  }, [focusState, status?.machine_id]);
 
   const buildScreens = useCallback((): ScreenItem[] => {
     const savedMap = new Map(storeScreens.map((s) => [s.machine_id, s]));
@@ -455,6 +476,7 @@ export function ScreenArrangement() {
         const isUnlocked = unlockedScreens.has(screen.machine_id);
 
         const isSelected = selectedDevice === screen.machine_id;
+        const isFlashing = flashDevice === screen.machine_id;
 
         const rectClass = [
           'svg-screen-rect',
@@ -463,6 +485,7 @@ export function ScreenArrangement() {
           isInGroup ? 'dragging' : '',
           isUnlocked ? 'unlocked' : '',
           isSelected ? 'selected' : '',
+          isFlashing ? 'focus-flash' : '',
         ].filter(Boolean).join(' ');
 
         return (

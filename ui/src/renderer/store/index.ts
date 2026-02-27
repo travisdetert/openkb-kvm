@@ -35,6 +35,10 @@ interface AppState {
   addAuthRequest: (req: { machine_id: string; hostname: string; fingerprint: string }) => void;
   removeAuthRequest: (machineId: string) => void;
 
+  // Focus state from daemon.
+  focusState: string;
+  setFocusState: (focus: string) => void;
+
   // Selected device (for detail panel).
   selectedDevice: string | null;
   setSelectedDevice: (id: string | null) => void;
@@ -120,6 +124,9 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => ({
       authRequests: state.authRequests.filter((r) => r.machine_id !== machineId),
     })),
+
+  focusState: 'local',
+  setFocusState: (focus) => set({ focusState: focus }),
 
   selectedDevice: null,
   setSelectedDevice: (id) => set({ selectedDevice: id }),

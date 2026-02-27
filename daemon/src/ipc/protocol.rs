@@ -90,6 +90,8 @@ pub enum DaemonEvent {
     DeviceList { devices: Vec<PeerInfo> },
     /// Screen arrangement was updated (from peer sync or local change).
     ArrangementUpdated { screens: Vec<ScreenRect> },
+    /// Focus changed (local ↔ remote).
+    FocusChanged { focus: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

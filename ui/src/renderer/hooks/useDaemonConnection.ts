@@ -73,6 +73,9 @@ export function useDaemonConnection() {
         case 'ArrangementUpdated':
           store.setScreens(event.payload.screens);
           break;
+        case 'FocusChanged':
+          store.setFocusState(event.payload.focus);
+          break;
         case 'Pong':
           // Connection alive.
           break;

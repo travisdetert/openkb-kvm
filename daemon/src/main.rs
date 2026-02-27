@@ -302,6 +302,18 @@ async fn main() -> Result<()> {
     let mut connections: HashMap<String, PeerConnectionHandle> = HashMap::new();
     let mut arrangement = ScreenArrangement::new();
     let mut focus = FocusState::Local;
+
+    // Macro to set focus and broadcast the change to the UI.
+    macro_rules! set_focus {
+        ($focus:expr, $new_state:expr, $broadcast_tx:expr) => {{
+            $focus = $new_state;
+            let focus_str = match &$focus {
+                FocusState::Local => "local".to_string(),
+                FocusState::Remote(id) => format!("remote:{}", id),
+            };
+            let _ = $broadcast_tx.send(DaemonEvent::FocusChanged { focus: focus_str }).await;
+        }};
+    }
     // Which peer is currently forwarding input to us (if any).
     let mut controlled_by: Option<String> = None;
     let mut connecting: HashSet<String> = HashSet::new(); // machine_ids we're currently connecting to
@@ -385,7 +397,7 @@ async fn main() -> Result<()> {
                             arrangement.remove_screen(&machine_id);
                             if let FocusState::Remote(ref id) = focus {
                                 if id == &machine_id {
-                                    focus = FocusState::Local;
+                                    set_focus!(focus, FocusState::Local, broadcast_tx);
                                     let _ = capture.release();
                                     info!("Focus returned to local (peer disconnected)");
                                 }
@@ -753,7 +765,7 @@ async fn main() -> Result<()> {
                             // If focus was on this peer, return to local.
                             if let FocusState::Remote(ref id) = focus {
                                 if id == &machine_id {
-                                    focus = FocusState::Local;
+                                    set_focus!(focus, FocusState::Local, broadcast_tx);
                                     let _ = capture.release();
                                     info!("Focus returned to local (peer disconnected)");
                                 }
@@ -841,7 +853,7 @@ async fn main() -> Result<()> {
                                     }
                                 }
                                 // Peer is sending us focus - we become the active machine.
-                                focus = FocusState::Local;
+                                set_focus!(focus, FocusState::Local, broadcast_tx);
                                 controlled_by = Some(machine_id.clone());
                                 capture.set_receiving_remote(true);
                                 // Coordinates are target-local, use directly.
@@ -861,7 +873,7 @@ async fn main() -> Result<()> {
                                 // Release our grab and return to local focus.
                                 if let FocusState::Remote(ref target_id) = focus {
                                     if target_id == &machine_id {
-                                        focus = FocusState::Local;
+                                        set_focus!(focus, FocusState::Local, broadcast_tx);
                                         let _ = capture.release();
                                         last_edge_transition = Instant::now();
                                         #[cfg(target_os = "macos")]
@@ -1236,7 +1248,7 @@ async fn main() -> Result<()> {
                                 }
 
                                 // Transition to Remote focus.
-                                focus = FocusState::Remote(hit.target_machine_id.clone());
+                                set_focus!(focus, FocusState::Remote(hit.target_machine_id.clone()), broadcast_tx);
                                 controlled_by = None;
                                 capture.set_receiving_remote(false);
                                 last_edge_transition = Instant::now();
@@ -1288,7 +1300,7 @@ async fn main() -> Result<()> {
                 if let FocusState::Remote(ref _target_id) = focus {
                     if !capture.is_grabbing() {
                         warn!("Grab was force-released (escape hotkey) - returning focus to local");
-                        focus = FocusState::Local;
+                        set_focus!(focus, FocusState::Local, broadcast_tx);
                         last_edge_transition = Instant::now();
                     }
                 }
@@ -1301,7 +1313,7 @@ async fn main() -> Result<()> {
                             "Safety timeout: remote peer {} unreachable, releasing grab",
                             target_id
                         );
-                        focus = FocusState::Local;
+                        set_focus!(focus, FocusState::Local, broadcast_tx);
                         last_edge_transition = Instant::now();
                         let _ = capture.release();
 
@@ -1327,7 +1339,7 @@ async fn main() -> Result<()> {
 
                         if let FocusState::Remote(ref id) = focus {
                             if id == &machine_id {
-                                focus = FocusState::Local;
+                                set_focus!(focus, FocusState::Local, broadcast_tx);
                                 let _ = capture.release();
                                 info!("Focus returned to local (peer timed out)");
                             }

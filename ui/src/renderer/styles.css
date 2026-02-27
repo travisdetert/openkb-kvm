@@ -381,6 +381,36 @@ input[type="text"]:focus {
   filter: drop-shadow(0 0 60px rgba(0, 230, 118, 0.6));
 }
 
+.svg-screen-rect.focus-flash {
+  animation: focus-pulse 0.6s ease-out;
+}
+
+@keyframes focus-pulse {
+  0% {
+    stroke-width: 24;
+    filter: drop-shadow(0 0 80px rgba(0, 212, 255, 0.7));
+  }
+  100% {
+    stroke-width: 12;
+    filter: none;
+  }
+}
+
+.svg-screen-rect.focus-flash.local {
+  animation: focus-pulse-local 0.6s ease-out;
+}
+
+@keyframes focus-pulse-local {
+  0% {
+    stroke-width: 24;
+    filter: drop-shadow(0 0 80px rgba(0, 230, 118, 0.7));
+  }
+  100% {
+    stroke-width: 12;
+    filter: none;
+  }
+}
+
 .svg-edge-indicator {
   stroke: var(--warning);
   stroke-linecap: round;
