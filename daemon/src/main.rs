@@ -1171,11 +1171,16 @@ async fn main() -> Result<()> {
                                     let clip = clipboard_manager
                                         .as_ref()
                                         .and_then(|cm| cm.read_text().ok().flatten());
-                                    let _ = handle.send(WireMessage::FocusEnter {
+                                    match handle.send(WireMessage::FocusEnter {
                                         x: hit.entry_x,
                                         y: hit.entry_y,
                                         clipboard_text: clip,
-                                    }).await;
+                                    }).await {
+                                        Ok(_) => info!("FocusEnter sent successfully to {}", hit.target_machine_id),
+                                        Err(e) => error!("Failed to send FocusEnter to {}: {}", hit.target_machine_id, e),
+                                    }
+                                } else {
+                                    error!("Connection lost for {} before FocusEnter could be sent", hit.target_machine_id);
                                 }
 
                                 // Transition to Remote focus.
