@@ -307,15 +307,30 @@ async fn main() -> Result<()> {
     let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
     let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
 
-    // Add local screen to arrangement.
-    arrangement.set_screen(
-        config.machine_id.clone(),
-        0,
-        0,
-        screen_width,
-        screen_height,
-        &config.machine_id,
-    );
+    // Add local screen to arrangement, preserving CRDT metadata from saved
+    // config so that user-arranged layouts propagate correctly to peers.
+    if let Some(saved) = config.saved_screens.iter().find(|s| s.machine_id == config.machine_id) {
+        arrangement.set_screen_from_saved(screen::arrangement::ScreenPosition {
+            machine_id: config.machine_id.clone(),
+            x: 0, // always pin local at origin
+            y: 0,
+            width: screen_width,
+            height: screen_height,
+            edit_epoch: saved.edit_epoch,
+            writer_id: saved.writer_id.clone(),
+            timestamp: saved.timestamp,
+        });
+        info!("Local screen restored with edit_epoch={}", saved.edit_epoch);
+    } else {
+        arrangement.set_screen(
+            config.machine_id.clone(),
+            0,
+            0,
+            screen_width,
+            screen_height,
+            &config.machine_id,
+        );
+    }
 
     // Log saved screen positions (they'll be restored when each peer connects).
     if !config.saved_screens.is_empty() {
@@ -815,12 +830,24 @@ async fn main() -> Result<()> {
                             WireMessage::ScreenLayoutUpdate { screens: peer_screens } => {
                                 info!("ScreenLayoutUpdate from {} ({} screens)", machine_id, peer_screens.len());
 
-                                // Convert wire ScreenInfo to ScreenPosition for merge.
+                                // Transform remote positions to local coordinates before
+                                // merging. The remote sends positions in ITS coordinate
+                                // system (its own screen at origin). We need to re-center
+                                // so that OUR screen is at origin, preserving relative
+                                // positions. Without this, the per-screen CRDT merge can
+                                // mix coordinate systems and create overlapping screens.
+                                let local_in_remote = peer_screens.iter()
+                                    .find(|s| s.machine_id == config.machine_id);
+                                let (dx, dy) = match local_in_remote {
+                                    Some(s) => (s.x, s.y),
+                                    None => (0, 0),
+                                };
+
                                 let remote_positions: Vec<screen::arrangement::ScreenPosition> = peer_screens.iter().map(|s| {
                                     screen::arrangement::ScreenPosition {
                                         machine_id: s.machine_id.clone(),
-                                        x: s.x,
-                                        y: s.y,
+                                        x: s.x - dx,
+                                        y: s.y - dy,
                                         width: s.width,
                                         height: s.height,
                                         edit_epoch: s.edit_epoch,
@@ -828,6 +855,10 @@ async fn main() -> Result<()> {
                                         timestamp: s.timestamp,
                                     }
                                 }).collect();
+
+                                if dx != 0 || dy != 0 {
+                                    debug!("Transformed remote layout by ({}, {}) to local coords", -dx, -dy);
+                                }
 
                                 let changed = arrangement.merge(&remote_positions);
 
@@ -1047,6 +1078,16 @@ async fn main() -> Result<()> {
                     }
 
                     if let Ok((cx, cy)) = injector.cursor_position() {
+                        // Log arrangement state periodically for debugging (every ~5s = 300 ticks at 16ms).
+                        static EDGE_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        let tick = EDGE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if tick % 300 == 0 {
+                            debug!("Edge poll: cursor=({},{}) arrangement={:?}",
+                                cx, cy,
+                                arrangement.screens.iter().map(|(id, s)| format!("{}@({},{} {}x{})", &id[..8], s.x, s.y, s.width, s.height)).collect::<Vec<_>>()
+                            );
+                        }
+
                         if let Some(hit) = detect_edge_hit(
                             &arrangement,
                             &config.machine_id,
