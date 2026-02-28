@@ -42,6 +42,8 @@ pub enum UiRequest {
     SimulatePeerDisconnect { machine_id: String },
     /// Broadcast restart to all peers and re-exec self.
     BroadcastRestart,
+    /// Broadcast "show debug panel" to all peers.
+    BroadcastShowDebugPanel,
 }
 
 /// Messages sent from the daemon to the UI.
@@ -92,6 +94,8 @@ pub enum DaemonEvent {
     ArrangementUpdated { screens: Vec<ScreenRect> },
     /// Focus changed (local ↔ remote).
     FocusChanged { focus: String },
+    /// Remote peer requested we show the debug/config panel.
+    ShowDebugPanel,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -60,7 +60,8 @@ export type DaemonEvent =
   | { type: 'Pong' }
   | { type: 'DeviceList'; payload: { devices: PeerInfo[] } }
   | { type: 'ArrangementUpdated'; payload: { screens: ScreenRect[] } }
-  | { type: 'FocusChanged'; payload: { focus: string } };
+  | { type: 'FocusChanged'; payload: { focus: string } }
+  | { type: 'ShowDebugPanel' };
 
 // UI request types (matching Rust UiRequest enum).
 export type UiRequest =
@@ -75,4 +76,5 @@ export type UiRequest =
   | { type: 'AcceptPeer'; payload: { machine_id: string; fingerprint: string } }
   | { type: 'RejectPeer'; payload: { machine_id: string } }
   | { type: 'UpdateArrangement'; payload: { screens: ScreenRect[] } }
-  | { type: 'SendFile'; payload: { peer_id: string; path: string } };
+  | { type: 'SendFile'; payload: { peer_id: string; path: string } }
+  | { type: 'BroadcastShowDebugPanel' };

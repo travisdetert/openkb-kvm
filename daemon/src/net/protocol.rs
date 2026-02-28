@@ -87,6 +87,9 @@ pub enum WireMessage {
 
     // -- Lifecycle --
     RestartRequest,
+
+    // -- Debug --
+    ShowDebugPanel,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

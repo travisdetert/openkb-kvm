@@ -410,6 +410,12 @@ async fn main() -> Result<()> {
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id }).await;
                         }
                     }
+                    UiRequest::BroadcastShowDebugPanel => {
+                        info!("BroadcastShowDebugPanel requested — notifying all peers");
+                        for handle in connections.values() {
+                            let _ = handle.send(WireMessage::ShowDebugPanel).await;
+                        }
+                    }
                     UiRequest::BroadcastRestart => {
                         info!("BroadcastRestart requested — notifying all peers");
                         for handle in connections.values() {
@@ -894,6 +900,10 @@ async fn main() -> Result<()> {
                                 let _ = std::fs::remove_file(&config.ipc_socket_path);
                                 remove_pid_file();
                                 restart_daemon();
+                            }
+                            WireMessage::ShowDebugPanel => {
+                                info!("ShowDebugPanel received from peer {}", machine_id);
+                                let _ = broadcast_tx.send(DaemonEvent::ShowDebugPanel).await;
                             }
                             WireMessage::ClipboardUpdate { content } => {
                                 debug!("ClipboardUpdate from {} ({} chars)", machine_id, content.len());

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store';
 import type { ScreenRect } from '../types';
 
@@ -26,16 +26,13 @@ interface EdgeIndicator {
 
 const UNIFORM_W = 1920; // All screens rendered at same size in layout
 const UNIFORM_H = 1080;
-const MIN_SCREEN_W = 400;
-const MIN_SCREEN_H = 300;
-const SNAP_THRESHOLD = 100; // logical pixels
-const VIEWBOX_PADDING = 200; // logical pixels of padding around all screens
 // Font sizes in logical (screen) pixels — they scale with the viewBox automatically.
 const FONT_LABEL = 90;
 const FONT_DIMS = 60;
-const FONT_BADGE = 50;
-const FONT_LOCK = 70;
 const EDGE_THICKNESS = 20; // logical pixels
+// Fixed scale: logical units per CSS pixel. Keeps screens a consistent visual size
+// regardless of window size or number of devices. (~256×144px per screen)
+const FIXED_SCALE = 7.5;
 
 /** Check if two screens are pixel-perfectly adjacent (share an edge with overlapping range). */
 function areAdjacent(a: ScreenItem, b: ScreenItem): boolean {
@@ -127,14 +124,14 @@ function computeEdgeIndicators(screens: ScreenItem[]): EdgeIndicator[] {
   return indicators;
 }
 
-/** Compute the viewBox string to fit all screens with padding. */
-function computeViewBox(screens: ScreenItem[], pad: number): string {
-  if (screens.length === 0) return '0 0 1 1';
-  const minX = Math.min(...screens.map((s) => s.x)) - pad;
-  const minY = Math.min(...screens.map((s) => s.y)) - pad;
-  const maxX = Math.max(...screens.map((s) => s.x + s.width)) + pad;
-  const maxY = Math.max(...screens.map((s) => s.y + s.height)) + pad;
-  return `${minX} ${minY} ${maxX - minX} ${maxY - minY}`;
+/** Compute the center of all screens' bounding box. */
+function computeContentCenter(screens: ScreenItem[]): { cx: number; cy: number } {
+  if (screens.length === 0) return { cx: 0, cy: 0 };
+  const minX = Math.min(...screens.map((s) => s.x));
+  const minY = Math.min(...screens.map((s) => s.y));
+  const maxX = Math.max(...screens.map((s) => s.x + s.width));
+  const maxY = Math.max(...screens.map((s) => s.y + s.height));
+  return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
 }
 
 /** Convert a pointer event's client coords to SVG logical coords. */
@@ -155,9 +152,23 @@ export function ScreenArrangement() {
   const setSelectedDevice = useAppStore((s) => s.setSelectedDevice);
   const focusState = useAppStore((s) => s.focusState);
   const svgRef = useRef<SVGSVGElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [containerSize, setContainerSize] = useState({ w: 800, h: 600 });
   const mouseDownPos = useRef<{ x: number; y: number } | null>(null);
   const [flashDevice, setFlashDevice] = useState<string | null>(null);
   const prevFocusState = useRef(focusState);
+
+  // Measure container so we can build a fixed-scale viewBox.
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) setContainerSize({ w: width, h: height });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Flash the focused screen briefly when focus changes.
   useEffect(() => {
@@ -224,8 +235,6 @@ export function ScreenArrangement() {
   const [dragging, setDragging] = useState<string | null>(null);
   const [unlockedScreens, setUnlockedScreens] = useState<Set<string>>(new Set());
   const dragStartSVG = useRef({ x: 0, y: 0 });
-  const lockedViewBox = useRef<string | null>(null);
-  const resizing = useRef<{ machineId: string; startX: number; startY: number; startW: number; startH: number } | null>(null);
   const dragGroup = useRef<Map<string, { x: number; y: number }> | null>(null);
 
   // Rebuild screens when peers/status/arrangement change (only when not interacting).
@@ -236,29 +245,16 @@ export function ScreenArrangement() {
     ...storeScreens.map((s) => `${s.machine_id}:${s.x}:${s.y}:${s.width}:${s.height}`),
   ].join(',');
 
-  // Track which screen IDs exist — only recalculate viewBox when set changes.
-  const prevScreenIds = useRef('');
-  const currentScreenIds = [
-    status?.machine_id,
-    ...Array.from(peers.values()).map((p) => p.machine_id),
-  ].sort().join(',');
-  const screenSetChanged = currentScreenIds !== prevScreenIds.current;
-
-  if (currentKey !== prevKey.current && !dragging && !resizing.current) {
+  if (currentKey !== prevKey.current && !dragging) {
     prevKey.current = currentKey;
     setLocalScreens(buildScreens());
   }
 
-  // Only recalculate viewBox when the set of screens changes (peer added/removed),
-  // not when screens are just repositioned. This prevents annoying re-centering.
-  if (screenSetChanged) {
-    prevScreenIds.current = currentScreenIds;
-    lockedViewBox.current = null; // force recalc
-  }
-
-  const viewBox = lockedViewBox.current
-    ? lockedViewBox.current
-    : computeViewBox(screens, VIEWBOX_PADDING);
+  // Fixed-scale viewBox: container pixels × FIXED_SCALE, centered on content.
+  const { cx, cy } = computeContentCenter(screens);
+  const vbW = containerSize.w * FIXED_SCALE;
+  const vbH = containerSize.h * FIXED_SCALE;
+  const viewBox = `${cx - vbW / 2} ${cy - vbH / 2} ${vbW} ${vbH}`;
 
   const sendArrangement = useCallback(
     (updatedScreens: ScreenItem[]) => {
@@ -291,7 +287,6 @@ export function ScreenArrangement() {
       mouseDownPos.current = { x: e.clientX, y: e.clientY };
       const pt = clientToSVG(svg, e.clientX, e.clientY);
       dragStartSVG.current = { x: pt.x - screen.x, y: pt.y - screen.y };
-      lockedViewBox.current = computeViewBox(screens, VIEWBOX_PADDING);
 
       const groupIds = findConnectedGroup(screens, machineId, unlockedScreens);
       const origins = new Map<string, { x: number; y: number }>();
@@ -325,49 +320,10 @@ export function ScreenArrangement() {
     []
   );
 
-  const handleResizeDown = useCallback(
-    (e: React.MouseEvent, machineId: string) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const svg = svgRef.current;
-      if (!svg) return;
-      const screen = screens.find((s) => s.machine_id === machineId);
-      if (!screen) return;
-
-      const pt = clientToSVG(svg, e.clientX, e.clientY);
-      lockedViewBox.current = computeViewBox(screens, VIEWBOX_PADDING);
-      resizing.current = {
-        machineId,
-        startX: pt.x,
-        startY: pt.y,
-        startW: screen.width,
-        startH: screen.height,
-      };
-      setLocalScreens((prev) => [...prev]);
-    },
-    [screens]
-  );
-
   const handleMouseMove = useCallback(
     (e: React.MouseEvent) => {
       const svg = svgRef.current;
       if (!svg) return;
-
-      if (resizing.current) {
-        const r = resizing.current;
-        const pt = clientToSVG(svg, e.clientX, e.clientY);
-        const dx = pt.x - r.startX;
-        const dy = pt.y - r.startY;
-        const newW = Math.max(MIN_SCREEN_W, Math.round(r.startW + dx));
-        const newH = Math.max(MIN_SCREEN_H, Math.round(r.startH + dy));
-
-        setLocalScreens((prev) =>
-          prev.map((s) =>
-            s.machine_id === r.machineId ? { ...s, width: newW, height: newH } : s
-          )
-        );
-        return;
-      }
 
       if (!dragging || !dragGroup.current) return;
       const pt = clientToSVG(svg, e.clientX, e.clientY);
@@ -394,18 +350,6 @@ export function ScreenArrangement() {
   );
 
   const handleMouseUp = useCallback((e: React.MouseEvent) => {
-    if (resizing.current) {
-      resizing.current = null;
-      mouseDownPos.current = null;
-      setLocalScreens((prev) => {
-        sendArrangement(prev);
-        // Update locked viewBox to fit new sizes without re-centering jump.
-        lockedViewBox.current = computeViewBox(prev, VIEWBOX_PADDING);
-        return prev;
-      });
-      return;
-    }
-
     if (dragging) {
       // Detect click vs drag: < 5px movement = click
       const downPos = mouseDownPos.current;
@@ -422,8 +366,6 @@ export function ScreenArrangement() {
       setLocalScreens((prev) => {
         const snapped = snapGroupToEdges(prev, dragging, dragGroup.current);
         sendArrangement(snapped);
-        // Keep viewBox locked to the post-snap layout.
-        lockedViewBox.current = computeViewBox(snapped, VIEWBOX_PADDING);
         return snapped;
       });
       dragGroup.current = null;
@@ -443,9 +385,10 @@ export function ScreenArrangement() {
   }
 
   const edgeIndicators = computeEdgeIndicators(screens);
-  const cursorStyle = dragging ? 'grabbing' : resizing.current ? 'se-resize' : 'default';
+  const cursorStyle = dragging ? 'grabbing' : 'default';
 
   return (
+    <div ref={containerRef} className="screen-arrangement-container">
     <svg
       ref={svgRef}
       className="screen-arrangement-svg"
@@ -526,6 +469,7 @@ export function ScreenArrangement() {
         );
       })}
     </svg>
+    </div>
   );
 }
 

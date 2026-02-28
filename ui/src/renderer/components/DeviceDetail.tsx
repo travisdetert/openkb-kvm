@@ -113,6 +113,18 @@ export function DeviceDetail() {
           )}
         </section>
 
+        <section className="detail-section">
+          <h3>Debug</h3>
+          <button
+            className="btn btn-sm"
+            onClick={() =>
+              window.daemon.sendRequest({ type: 'BroadcastShowDebugPanel' })
+            }
+          >
+            Show panel on all peers
+          </button>
+        </section>
+
         {deviceTransfers.length > 0 && (
           <section className="detail-section">
             <h3>File Transfers</h3>

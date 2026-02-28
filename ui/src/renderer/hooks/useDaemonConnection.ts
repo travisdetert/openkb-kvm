@@ -76,6 +76,9 @@ export function useDaemonConnection() {
         case 'FocusChanged':
           store.setFocusState(event.payload.focus);
           break;
+        case 'ShowDebugPanel':
+          store.setSelectedDevice(store.status?.machine_id ?? null);
+          break;
         case 'Pong':
           // Connection alive.
           break;
