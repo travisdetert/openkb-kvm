@@ -1,0 +1,168 @@
+# Security
+
+OpenKB-KVM uses TLS 1.3 with self-signed Ed25519 certificates and a Trust-On-First-Use (TOFU) authentication model. All peer-to-peer traffic is encrypted.
+
+## TLS Certificates
+
+Source: `daemon/src/security/cert.rs`
+
+Each daemon generates a self-signed Ed25519 certificate on first run and reuses it across restarts.
+
+### Certificate Details
+
+| Field | Value |
+|-------|-------|
+| Algorithm | Ed25519 (`rcgen::PKCS_ED25519`) |
+| Common Name | `OpenKB-KVM` |
+| Subject Alt Name | `openkb-kvm.local` |
+| Storage | `~/.config/openkb-kvm/cert.pem` and `key.pem` |
+
+### Fingerprint
+
+The certificate fingerprint is a SHA-256 hash of the PEM-encoded certificate, formatted with colon-separated hex bytes:
+
+```
+AA:BB:CC:DD:EE:FF:00:11:22:33:...
+```
+
+This fingerprint is:
+- Included in `Hello`/`HelloAck` handshake messages
+- Displayed to the user during TOFU verification
+- Stored in `known_peers.toml` after trust is established
+
+### Certificate Lifecycle
+
+```mermaid
+flowchart TD
+    A[Daemon starts] --> B{cert.pem exists?}
+    B -->|Yes| C[Load cert + key from disk]
+    B -->|No| D[Generate Ed25519 keypair]
+    D --> E[Create self-signed cert]
+    E --> F[Write cert.pem + key.pem]
+    F --> C
+    C --> G[Compute SHA-256 fingerprint]
+    G --> H[Configure TLS server + client]
+```
+
+### CertManager API
+
+```rust
+struct CertManager {
+    cert_path: PathBuf,
+    key_path: PathBuf,
+}
+
+impl CertManager {
+    fn new() -> Result<Self>
+    fn ensure_cert(&self) -> Result<(String, String, String)>
+    //                               cert_pem, key_pem, fingerprint
+}
+```
+
+## Trust-On-First-Use (TOFU)
+
+Source: `daemon/src/security/auth.rs`
+
+The first time two peers connect, the user is prompted to verify the remote peer's certificate fingerprint. Once accepted, the fingerprint is stored and automatically trusted on subsequent connections.
+
+### TOFU Flow
+
+```mermaid
+sequenceDiagram
+    participant A as Daemon A
+    participant B as Daemon B
+    participant UI as UI (Machine A)
+
+    A->>B: Hello { cert_fingerprint: "AA:BB:..." }
+    B->>A: HelloAck { cert_fingerprint: "CC:DD:..." }
+
+    A->>A: Check known_peers.toml for B's machine_id
+
+    alt First connection (unknown peer)
+        A->>UI: PeerAuthRequest { machine_id, hostname, fingerprint }
+        UI->>UI: Show fingerprint verification dialog
+        alt User accepts
+            UI->>A: AcceptPeer { machine_id, fingerprint }
+            A->>A: Store in known_peers.toml (trusted: true)
+            A->>A: Proceed with connection
+        else User rejects
+            UI->>A: RejectPeer { machine_id }
+            A->>A: Drop connection
+        end
+
+    else Known peer, fingerprint matches
+        A->>A: Auto-trust, proceed with connection
+
+    else Known peer, fingerprint changed
+        A->>UI: PeerAuthRequest (fingerprint mismatch warning)
+        Note over UI: User must re-verify
+    end
+```
+
+### Known Peers Storage
+
+Trusted peers are stored in TOML format at `~/.config/openkb-kvm/known_peers.toml`:
+
+```toml
+[peers.abc-123-def]
+machine_id = "abc-123-def"
+hostname = "work-laptop"
+fingerprint = "AA:BB:CC:DD:..."
+trusted = true
+```
+
+### KnownPeers API
+
+```rust
+struct KnownPeers {
+    peers: HashMap<String, KnownPeer>,
+}
+
+struct KnownPeer {
+    machine_id: String,
+    hostname: String,
+    fingerprint: String,
+    trusted: bool,
+}
+
+impl KnownPeers {
+    fn load() -> Result<Self>                              // Load from known_peers.toml
+    fn save(&self) -> Result<()>                           // Persist to known_peers.toml
+    fn is_known(&self, machine_id: &str) -> bool
+    fn is_trusted(&self, machine_id: &str, fingerprint: &str) -> bool
+    fn trust_peer(&mut self, peer: KnownPeer) -> Result<()>
+    fn remove_peer(&mut self, machine_id: &str) -> Result<()>
+}
+```
+
+### Trust Verification
+
+`is_trusted(machine_id, fingerprint)` returns `true` only if:
+1. The machine_id exists in the known peers map
+2. The stored fingerprint matches the provided fingerprint
+3. The `trusted` flag is `true`
+
+If the fingerprint has changed (e.g., the peer regenerated its certificate), `is_trusted` returns `false` and the user must re-verify.
+
+## TLS Configuration
+
+### Server Side
+
+- Uses `tokio_rustls::TlsAcceptor` with the local cert and key
+- Certificate chain: single self-signed cert
+- Key parsing: tries PKCS8 first, falls back to any recognized private key format
+
+### Client Side
+
+- Uses `tokio_rustls::TlsConnector` with a custom `AcceptAnyCertVerifier`
+- Server name: `openkb-kvm.local`
+- TLS-level certificate verification is disabled — authentication happens at the application layer via TOFU
+- The cert fingerprint from the `Hello`/`HelloAck` message is checked against `known_peers.toml`
+
+## File Paths
+
+| File | Purpose |
+|------|---------|
+| `~/.config/openkb-kvm/cert.pem` | Ed25519 TLS certificate |
+| `~/.config/openkb-kvm/key.pem` | Ed25519 private key |
+| `~/.config/openkb-kvm/known_peers.toml` | Trusted peer fingerprints |

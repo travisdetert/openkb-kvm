@@ -166,3 +166,235 @@ pub struct InputEventInfo {
     pub event_type: String,
     pub detail: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip_request(req: &UiRequest) -> UiRequest {
+        let json = serde_json::to_string(req).unwrap();
+        serde_json::from_str(&json).unwrap()
+    }
+
+    fn roundtrip_event(evt: &DaemonEvent) -> DaemonEvent {
+        let json = serde_json::to_string(evt).unwrap();
+        serde_json::from_str(&json).unwrap()
+    }
+
+    // -- UiRequest tests --
+
+    #[test]
+    fn get_status_shape() {
+        let json = serde_json::to_string(&UiRequest::GetStatus).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["type"], "GetStatus");
+        assert!(v.get("payload").is_none());
+    }
+
+    #[test]
+    fn create_group_shape() {
+        let req = UiRequest::CreateGroup { name: "test".to_string() };
+        let json = serde_json::to_string(&req).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["type"], "CreateGroup");
+        assert_eq!(v["payload"]["name"], "test");
+    }
+
+    #[test]
+    fn join_group_roundtrip() {
+        let id = Uuid::new_v4();
+        let req = UiRequest::JoinGroup { group_id: id };
+        let rt = roundtrip_request(&req);
+        match rt {
+            UiRequest::JoinGroup { group_id } => assert_eq!(group_id, id),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn update_arrangement_roundtrip() {
+        let req = UiRequest::UpdateArrangement {
+            screens: vec![ScreenRect {
+                machine_id: "m1".to_string(),
+                x: 100, y: 200, width: 1920, height: 1080,
+            }],
+        };
+        let rt = roundtrip_request(&req);
+        match rt {
+            UiRequest::UpdateArrangement { screens } => {
+                assert_eq!(screens.len(), 1);
+                assert_eq!(screens[0].x, 100);
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn connect_peer_roundtrip() {
+        let req = UiRequest::ConnectPeer { address: "192.168.1.1:29800".to_string() };
+        let rt = roundtrip_request(&req);
+        match rt {
+            UiRequest::ConnectPeer { address } => assert_eq!(address, "192.168.1.1:29800"),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn ping_roundtrip() {
+        let rt = roundtrip_request(&UiRequest::Ping);
+        assert!(matches!(rt, UiRequest::Ping));
+    }
+
+    #[test]
+    fn simulate_peer_roundtrip() {
+        let req = UiRequest::SimulatePeer {
+            hostname: "test-host".to_string(),
+            address: "10.0.0.1:29800".to_string(),
+            screen_width: 2560,
+            screen_height: 1440,
+        };
+        let rt = roundtrip_request(&req);
+        match rt {
+            UiRequest::SimulatePeer { hostname, screen_width, .. } => {
+                assert_eq!(hostname, "test-host");
+                assert_eq!(screen_width, 2560);
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    // -- DaemonEvent tests --
+
+    #[test]
+    fn pong_shape() {
+        let json = serde_json::to_string(&DaemonEvent::Pong).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["type"], "Pong");
+    }
+
+    #[test]
+    fn peer_lost_shape() {
+        let evt = DaemonEvent::PeerLost { machine_id: "abc".to_string() };
+        let json = serde_json::to_string(&evt).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["type"], "PeerLost");
+        assert_eq!(v["payload"]["machine_id"], "abc");
+    }
+
+    #[test]
+    fn peer_discovered_roundtrip() {
+        let evt = DaemonEvent::PeerDiscovered(PeerInfo {
+            machine_id: "p1".to_string(),
+            hostname: "host".to_string(),
+            address: "1.2.3.4:29800".to_string(),
+            connected: false,
+            group_id: None,
+            screen_width: 1920,
+            screen_height: 1080,
+        });
+        let rt = roundtrip_event(&evt);
+        match rt {
+            DaemonEvent::PeerDiscovered(info) => assert_eq!(info.machine_id, "p1"),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn status_roundtrip() {
+        let evt = DaemonEvent::Status(DaemonStatus {
+            running: true,
+            machine_id: "m1".to_string(),
+            hostname: "myhost".to_string(),
+            groups: vec![],
+            connected_peers: vec![],
+            screen_width: 1920,
+            screen_height: 1080,
+            focus_state: "Local".to_string(),
+            uptime_secs: 42,
+        });
+        let rt = roundtrip_event(&evt);
+        match rt {
+            DaemonEvent::Status(s) => {
+                assert!(s.running);
+                assert_eq!(s.uptime_secs, 42);
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn arrangement_updated_roundtrip() {
+        let evt = DaemonEvent::ArrangementUpdated {
+            screens: vec![ScreenRect {
+                machine_id: "s1".to_string(),
+                x: 0, y: 0, width: 1920, height: 1080,
+            }],
+        };
+        let rt = roundtrip_event(&evt);
+        match rt {
+            DaemonEvent::ArrangementUpdated { screens } => assert_eq!(screens.len(), 1),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn error_roundtrip() {
+        let evt = DaemonEvent::Error { message: "oops".to_string() };
+        let rt = roundtrip_event(&evt);
+        match rt {
+            DaemonEvent::Error { message } => assert_eq!(message, "oops"),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn focus_changed_roundtrip() {
+        let evt = DaemonEvent::FocusChanged { focus: "Remote(peer-1)".to_string() };
+        let rt = roundtrip_event(&evt);
+        match rt {
+            DaemonEvent::FocusChanged { focus } => assert_eq!(focus, "Remote(peer-1)"),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn file_transfer_progress_roundtrip() {
+        let evt = DaemonEvent::FileTransferProgress {
+            transfer_id: "t1".to_string(),
+            filename: "file.txt".to_string(),
+            bytes_sent: 512,
+            bytes_total: 1024,
+        };
+        let rt = roundtrip_event(&evt);
+        match rt {
+            DaemonEvent::FileTransferProgress { bytes_sent, bytes_total, .. } => {
+                assert_eq!(bytes_sent, 512);
+                assert_eq!(bytes_total, 1024);
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn show_debug_panel_roundtrip() {
+        let rt = roundtrip_event(&DaemonEvent::ShowDebugPanel);
+        assert!(matches!(rt, DaemonEvent::ShowDebugPanel));
+    }
+
+    #[test]
+    fn peer_auth_request_roundtrip() {
+        let evt = DaemonEvent::PeerAuthRequest {
+            machine_id: "p1".to_string(),
+            hostname: "peer-host".to_string(),
+            fingerprint: "AA:BB:CC".to_string(),
+        };
+        let rt = roundtrip_event(&evt);
+        match rt {
+            DaemonEvent::PeerAuthRequest { machine_id, fingerprint, .. } => {
+                assert_eq!(machine_id, "p1");
+                assert_eq!(fingerprint, "AA:BB:CC");
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+}

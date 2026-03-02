@@ -1,0 +1,200 @@
+# Networking
+
+Peers communicate over TLS 1.3 connections using a binary wire protocol. Each daemon acts as both a TLS server (accepting inbound connections) and a TLS client (initiating outbound connections).
+
+## Protocol Stack
+
+```
++---------------------+----------------------------+
+|  4-byte BE length   |   bincode(WireMessage)     |
++---------------------+----------------------------+
+          |                        |
+          +--- TLS 1.3 (Ed25519 self-signed) ------+
+          |                                         |
+          +--- TCP (port 29800, nodelay) -----------+
+```
+
+- **Framing**: 4-byte big-endian length prefix followed by a bincode-serialized `WireMessage`
+- **Max frame size**: 10 MB — oversized frames are rejected at the codec level with an `InvalidData` error
+- **Serialization**: bincode (compact binary, no schema overhead)
+- **TLS**: Ed25519 self-signed certificates, authentication via [TOFU](security.md)
+
+Source: `daemon/src/net/codec.rs`
+
+## Wire Messages
+
+All peer-to-peer communication uses the `WireMessage` enum, serialized with bincode.
+
+Source: `daemon/src/net/protocol.rs`
+
+```rust
+enum WireMessage {
+    // Handshake
+    Hello { machine_id, hostname, screen_width, screen_height, cert_fingerprint, group_id },
+    HelloAck { machine_id, hostname, screen_width, screen_height, cert_fingerprint },
+
+    // Input forwarding
+    Input(InputEvent),
+
+    // Focus control
+    FocusEnter { x, y, clipboard_text },
+    FocusLeave,
+    FocusReclaim,
+
+    // Heartbeat
+    Ping(u64),       // sender's timestamp (ms)
+    Pong(u64),       // echoes sender's timestamp
+
+    // File transfer
+    FileOffer { transfer_id, filename, size, sha256 },
+    FileAccept { transfer_id },
+    FileReject { transfer_id },
+    FileChunk { transfer_id, offset, data: Vec<u8> },
+    FileComplete { transfer_id },
+
+    // Group membership
+    GroupJoin { group_id },
+    GroupLeave { group_id },
+    GroupMemberList { group_id, members },
+
+    // Clipboard
+    ClipboardUpdate { content },
+
+    // Screen layout
+    ScreenLayoutUpdate { screens: Vec<ScreenInfo> },
+
+    // Lifecycle
+    RestartRequest,
+    ShowDebugPanel,
+}
+```
+
+### ScreenInfo
+
+Carried inside `ScreenLayoutUpdate` with full CRDT metadata:
+
+```rust
+struct ScreenInfo {
+    machine_id: String,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    edit_epoch: u64,
+    writer_id: String,
+    timestamp: u64,
+}
+```
+
+## Connection Architecture
+
+Each connected peer is represented by a `PeerConnectionHandle` that owns two async tasks:
+
+```
++----------------------------------+
+|     PeerConnectionHandle         |
+|                                  |
+|  machine_id: String              |
+|  hostname: String                |
+|  last_heartbeat: Instant         |
+|                                  |
+|  write_tx --> Writer Task --> TLS stream (out)
+|                                  |
+|  Reader Task <-- TLS stream (in) |
+|      |                           |
+|      +--> peer_event_tx --> Coordinator
++----------------------------------+
+```
+
+- The TLS stream is split into a read half and a write half using `tokio_util::codec::Framed`
+- The **reader task** decodes incoming frames and sends `PeerEvent::Message` to the coordinator
+- The **writer task** receives `WireMessage` values from `write_tx` and encodes them to the stream
+- Both tasks abort automatically when the handle is dropped
+
+Source: `daemon/src/net/connection.rs`
+
+## Connection Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Discovered: mDNS resolved
+    Discovered --> Connecting: auto-connect
+    Connecting --> Connected: Handshake complete
+    Connecting --> Discovered: Handshake failed (retry via discovery)
+
+    state Connected {
+        [*] --> Alive
+        Alive --> Alive: Pong received (reset timer)
+        Alive --> Stale: no Pong for 6s
+    }
+
+    Connected --> Disconnected: error / stale timeout
+    Disconnected --> Connecting: reconnect after 3s (if still discovered)
+    Disconnected --> [*]: mDNS lost
+    Discovered --> [*]: mDNS lost
+```
+
+### Outbound Connection (Client)
+
+1. TCP connect to peer address (with `nodelay`)
+2. TLS handshake using `tokio_rustls::TlsConnector` with `AcceptAnyCertVerifier` (TOFU at app layer)
+3. Send `Hello` message (includes local machine info, fingerprint, optional group ID)
+4. Wait for `HelloAck` response
+5. Emit `PeerEvent::HandshakeComplete` with `is_initiator: true`
+
+Source: `daemon/src/net/client.rs`
+
+### Inbound Connection (Server)
+
+1. Listen on `0.0.0.0:{port}` (TCP)
+2. Accept connection, spawn per-connection task
+3. TLS accept via `tokio_rustls::TlsAcceptor`
+4. Wait for `Hello` from peer
+5. Send `HelloAck`
+6. Emit `PeerEvent::HandshakeComplete` with `is_initiator: false`
+
+TLS server name: `openkb-kvm.local`
+
+Source: `daemon/src/net/server.rs`
+
+### Duplicate Connection Resolution
+
+When both peers discover each other simultaneously, both may initiate connections. The coordinator resolves this deterministically:
+
+```
+if local_machine_id < peer_machine_id:
+    keep the OUTGOING connection (we initiated)
+else:
+    keep the INCOMING connection (peer initiated)
+```
+
+Both sides apply the same lexicographic rule, so they converge on keeping exactly one connection.
+
+## Heartbeat
+
+- **Interval**: every 2 seconds, the coordinator sends `Ping(timestamp_ms)` to all connected peers
+- **Response**: peer replies with `Pong(timestamp_ms)`, echoing the original timestamp
+- **RTT calculation**: `now_ms - original_timestamp` stored in `last_rtt` map
+- **Timeout**: if `last_heartbeat.elapsed() >= 6s`, the peer is considered dead and disconnected
+- **Watchdog**: a 1-second timer checks for stuck focus states (grab held for a dead peer)
+
+## Peer Events
+
+The connection layer communicates with the coordinator via `PeerEvent`:
+
+| Event | Meaning |
+|-------|---------|
+| `HandshakeComplete { ... }` | TLS + Hello/HelloAck succeeded, connection ready |
+| `HandshakeFailed { address }` | Connection or handshake error |
+| `Disconnected { machine_id }` | Reader task hit EOF or error |
+| `Message { machine_id, message }` | Decoded `WireMessage` from peer |
+
+## Key Constants
+
+| Constant | Value | Location |
+|----------|-------|----------|
+| Default port | 29800 | `config.rs` |
+| Max wire frame | 10 MB | `codec.rs` |
+| Heartbeat interval | 2s | `main.rs` |
+| Peer timeout | 6s | `connection.rs` |
+| Reconnect delay | 3s | `main.rs` |

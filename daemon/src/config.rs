@@ -145,3 +145,187 @@ fn default_socket_path() -> String {
         .to_string_lossy()
         .to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screen::arrangement::{ScreenArrangement, ScreenPosition};
+    use std::collections::HashMap;
+
+    fn make_config(machine_id: &str) -> Config {
+        Config {
+            machine_id: machine_id.to_string(),
+            listen_port: 29800,
+            ipc_socket_path: "/tmp/test.sock".to_string(),
+            group_id: None,
+            screen_width: 1920,
+            screen_height: 1080,
+            saved_screens: Vec::new(),
+        }
+    }
+
+    fn make_screen(id: &str, x: i32, y: i32) -> ScreenPosition {
+        ScreenPosition {
+            machine_id: id.to_string(),
+            x,
+            y,
+            width: 1920,
+            height: 1080,
+            edit_epoch: 0,
+            writer_id: String::new(),
+            timestamp: 0,
+        }
+    }
+
+    fn make_arrangement(screens: Vec<ScreenPosition>) -> ScreenArrangement {
+        let mut map = HashMap::new();
+        for s in screens {
+            map.insert(s.machine_id.clone(), s);
+        }
+        ScreenArrangement {
+            screens: map,
+            edit_epoch_counter: 0,
+        }
+    }
+
+    // -- update_saved_screens tests --
+
+    #[test]
+    fn update_saved_screens_adds_new_entries() {
+        let mut cfg = make_config("local");
+        let arr = make_arrangement(vec![make_screen("peer-a", 1920, 0)]);
+        cfg.update_saved_screens(&arr);
+        assert_eq!(cfg.saved_screens.len(), 1);
+        assert_eq!(cfg.saved_screens[0].machine_id, "peer-a");
+        assert_eq!(cfg.saved_screens[0].x, 1920);
+    }
+
+    #[test]
+    fn update_saved_screens_overwrites_existing() {
+        let mut cfg = make_config("local");
+        cfg.saved_screens.push(SavedScreen {
+            machine_id: "peer-a".to_string(),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            edit_epoch: 0,
+            writer_id: String::new(),
+            timestamp: 0,
+        });
+        let arr = make_arrangement(vec![make_screen("peer-a", 3840, 0)]);
+        cfg.update_saved_screens(&arr);
+        assert_eq!(cfg.saved_screens.len(), 1);
+        assert_eq!(cfg.saved_screens[0].x, 3840);
+    }
+
+    #[test]
+    fn update_saved_screens_preserves_absent_peers() {
+        let mut cfg = make_config("local");
+        cfg.saved_screens.push(SavedScreen {
+            machine_id: "offline-peer".to_string(),
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            edit_epoch: 1,
+            writer_id: "someone".to_string(),
+            timestamp: 100,
+        });
+        let arr = make_arrangement(vec![make_screen("peer-a", 1920, 0)]);
+        cfg.update_saved_screens(&arr);
+        assert_eq!(cfg.saved_screens.len(), 2);
+        let offline = cfg.saved_screens.iter().find(|s| s.machine_id == "offline-peer").unwrap();
+        assert_eq!(offline.x, -1920);
+    }
+
+    #[test]
+    fn update_saved_screens_preserves_crdt_metadata() {
+        let mut cfg = make_config("local");
+        let mut screen = make_screen("peer-a", 1920, 0);
+        screen.edit_epoch = 5;
+        screen.writer_id = "editor".to_string();
+        screen.timestamp = 12345;
+        let arr = make_arrangement(vec![screen]);
+        cfg.update_saved_screens(&arr);
+        let saved = &cfg.saved_screens[0];
+        assert_eq!(saved.edit_epoch, 5);
+        assert_eq!(saved.writer_id, "editor");
+        assert_eq!(saved.timestamp, 12345);
+    }
+
+    #[test]
+    fn update_saved_screens_handles_empty_arrangement() {
+        let mut cfg = make_config("local");
+        cfg.saved_screens.push(SavedScreen {
+            machine_id: "old".to_string(),
+            x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 0, writer_id: String::new(), timestamp: 0,
+        });
+        let arr = make_arrangement(vec![]);
+        cfg.update_saved_screens(&arr);
+        // Absent peers are preserved even with empty arrangement
+        assert_eq!(cfg.saved_screens.len(), 1);
+        assert_eq!(cfg.saved_screens[0].machine_id, "old");
+    }
+
+    // -- apply_saved_screens tests --
+
+    #[test]
+    fn apply_saved_screens_restores_peer_position() {
+        let mut cfg = make_config("local");
+        cfg.saved_screens.push(SavedScreen {
+            machine_id: "peer-a".to_string(),
+            x: 1920, y: 0, width: 1920, height: 1080,
+            edit_epoch: 3, writer_id: "user".to_string(), timestamp: 500,
+        });
+        let mut arr = make_arrangement(vec![make_screen("peer-a", 0, 0)]);
+        cfg.apply_saved_screens(&mut arr);
+        let restored = arr.screens.get("peer-a").unwrap();
+        assert_eq!(restored.x, 1920);
+        assert_eq!(restored.edit_epoch, 3);
+        assert_eq!(restored.writer_id, "user");
+    }
+
+    #[test]
+    fn apply_saved_screens_skips_local_machine() {
+        let mut cfg = make_config("local");
+        cfg.saved_screens.push(SavedScreen {
+            machine_id: "local".to_string(),
+            x: 999, y: 999, width: 1920, height: 1080,
+            edit_epoch: 0, writer_id: String::new(), timestamp: 0,
+        });
+        let mut arr = make_arrangement(vec![make_screen("local", 0, 0)]);
+        cfg.apply_saved_screens(&mut arr);
+        let local = arr.screens.get("local").unwrap();
+        assert_eq!(local.x, 0);
+        assert_eq!(local.y, 0);
+    }
+
+    #[test]
+    fn apply_saved_screens_ignores_absent_peers() {
+        let mut cfg = make_config("local");
+        cfg.saved_screens.push(SavedScreen {
+            machine_id: "ghost".to_string(),
+            x: 1920, y: 0, width: 1920, height: 1080,
+            edit_epoch: 0, writer_id: String::new(), timestamp: 0,
+        });
+        let mut arr = make_arrangement(vec![make_screen("local", 0, 0)]);
+        cfg.apply_saved_screens(&mut arr);
+        assert!(!arr.screens.contains_key("ghost"));
+    }
+
+    #[test]
+    fn apply_saved_screens_advances_epoch_counter() {
+        let mut cfg = make_config("local");
+        cfg.saved_screens.push(SavedScreen {
+            machine_id: "peer-a".to_string(),
+            x: 1920, y: 0, width: 1920, height: 1080,
+            edit_epoch: 10, writer_id: "user".to_string(), timestamp: 0,
+        });
+        let mut arr = make_arrangement(vec![make_screen("peer-a", 0, 0)]);
+        assert_eq!(arr.edit_epoch_counter, 0);
+        cfg.apply_saved_screens(&mut arr);
+        assert_eq!(arr.edit_epoch_counter, 10);
+    }
+}

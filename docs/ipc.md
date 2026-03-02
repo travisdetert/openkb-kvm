@@ -1,0 +1,239 @@
+# IPC Protocol
+
+The daemon and UI communicate over a Unix domain socket using newline-delimited JSON messages. The daemon is the server; the Electron UI is the client.
+
+## Transport
+
+| Field | Value |
+|-------|-------|
+| Socket path | `$TMPDIR/openkb-kvm.sock` (macOS) or `$XDG_RUNTIME_DIR/openkb-kvm.sock` (Linux) |
+| Protocol | Newline-delimited JSON (`\n` separator) |
+| Direction | Bidirectional: UI sends `UiRequest`, daemon sends `DaemonEvent` |
+
+### JSON Format
+
+Messages use Serde's internally tagged enum format:
+
+```
+#[serde(tag = "type", content = "payload")]
+```
+
+**Without payload:**
+```json
+{"type": "GetStatus"}
+{"type": "Pong"}
+```
+
+**With payload:**
+```json
+{"type": "CreateGroup", "payload": {"name": "My Group"}}
+{"type": "FocusChanged", "payload": {"focus": "Remote(peer-abc)"}}
+```
+
+## UI -> Daemon: UiRequest
+
+Source: `daemon/src/ipc/protocol.rs`
+
+| Request | Payload | Description |
+|---------|---------|-------------|
+| `GetStatus` | none | Request current daemon status |
+| `GetDevices` | none | Request list of discovered/connected peers |
+| `GetDiagnostics` | none | Request health diagnostics |
+| `Ping` | none | Liveness check |
+| `CreateGroup` | `{ name }` | Create a new named group |
+| `JoinGroup` | `{ group_id }` | Join an existing group by UUID |
+| `LeaveGroup` | `{ group_id }` | Leave a group |
+| `UpdateArrangement` | `{ screens: ScreenRect[] }` | Update screen layout (triggers CRDT update + peer broadcast) |
+| `ConnectPeer` | `{ address }` | Manually connect to a peer by address (`ip:port`) |
+| `DisconnectPeer` | `{ machine_id }` | Disconnect from a peer |
+| `AcceptPeer` | `{ machine_id, fingerprint }` | Accept TOFU fingerprint |
+| `RejectPeer` | `{ machine_id }` | Reject TOFU fingerprint |
+| `SendFile` | `{ peer_id, path }` | Initiate file transfer to a peer |
+| `BroadcastRestart` | none | Send restart to all peers and re-exec self |
+| `BroadcastShowDebugPanel` | none | Tell all peers to show their debug panel |
+| `SimulatePeer` | `{ hostname, address, screen_width, screen_height }` | Test only: simulate a peer appearing |
+| `SimulatePeerDisconnect` | `{ machine_id }` | Test only: simulate a peer disconnecting |
+
+## Daemon -> UI: DaemonEvent
+
+| Event | Payload | Description |
+|-------|---------|-------------|
+| `Status` | `DaemonStatus` | Full daemon status snapshot |
+| `PeerDiscovered` | `PeerInfo` | New peer found via mDNS |
+| `PeerLost` | `{ machine_id }` | Peer disappeared from mDNS |
+| `PeerConnected` | `PeerInfo` | TLS connection established |
+| `PeerDisconnected` | `{ machine_id }` | Peer connection dropped |
+| `PeerAuthRequest` | `{ machine_id, hostname, fingerprint }` | TOFU: prompt user to verify fingerprint |
+| `GroupUpdated` | `GroupInfo` | Group membership changed |
+| `FileTransferProgress` | `{ transfer_id, filename, bytes_sent, bytes_total }` | Transfer progress update |
+| `FileTransferComplete` | `{ transfer_id, filename }` | Transfer finished |
+| `Diagnostics` | `DiagnosticInfo` | Health report response |
+| `Error` | `{ message }` | Error message |
+| `InputEvent` | `InputEventInfo` | Input event for debug display |
+| `Pong` | none | Liveness response |
+| `DeviceList` | `{ devices: PeerInfo[] }` | List of known devices |
+| `ArrangementUpdated` | `{ screens: ScreenRect[] }` | Screen layout changed |
+| `FocusChanged` | `{ focus }` | Focus state changed (e.g., `"Local"`, `"Remote(peer-abc)"`) |
+| `ShowDebugPanel` | none | Remote peer requested debug panel |
+
+## Data Types
+
+### DaemonStatus
+
+```json
+{
+    "running": true,
+    "machine_id": "abc-123",
+    "hostname": "my-macbook",
+    "groups": [],
+    "connected_peers": [],
+    "screen_width": 2560,
+    "screen_height": 1440,
+    "focus_state": "Local",
+    "uptime_secs": 3600
+}
+```
+
+### PeerInfo
+
+```json
+{
+    "machine_id": "def-456",
+    "hostname": "work-desktop",
+    "address": "192.168.1.50:29800",
+    "connected": true,
+    "group_id": null,
+    "screen_width": 1920,
+    "screen_height": 1080
+}
+```
+
+### DiagnosticInfo
+
+```json
+{
+    "warnings": [],
+    "peer_health": [
+        {
+            "machine_id": "def-456",
+            "hostname": "work-desktop",
+            "address": "192.168.1.50:29800",
+            "connected": true,
+            "rtt_ms": 2,
+            "last_seen_secs_ago": 1,
+            "failed_handshakes": 0
+        }
+    ],
+    "uptime_secs": 3600,
+    "focus_state": "Local",
+    "clipboard_active": true,
+    "discovery_active": true,
+    "listen_port": 29800,
+    "tls_fingerprint": "AA:BB:CC:..."
+}
+```
+
+### ScreenRect
+
+```json
+{
+    "machine_id": "abc-123",
+    "x": 0,
+    "y": 0,
+    "width": 2560,
+    "height": 1440
+}
+```
+
+### GroupInfo
+
+```json
+{
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "name": "Home Office",
+    "members": ["abc-123", "def-456"]
+}
+```
+
+## Request -> Action -> Event Mapping
+
+| UiRequest | Coordinator Action | DaemonEvent(s) |
+|-----------|-------------------|----------------|
+| `GetStatus` | Build status from live state | `Status(DaemonStatus)` |
+| `GetDevices` | List peers + connection state | `DeviceList { devices }` |
+| `GetDiagnostics` | Build health report | `Diagnostics(DiagnosticInfo)` |
+| `Ping` | Heartbeat check | `Pong` |
+| `UpdateArrangement` | CRDT update, persist, broadcast | peers get `ScreenLayoutUpdate` wire message |
+| `ConnectPeer` | Spawn TLS client task | `PeerConnected` on success |
+| `DisconnectPeer` | Drop connection, cleanup | `PeerDisconnected` |
+| `CreateGroup` | Create UUID, broadcast | `GroupUpdated` |
+| `AcceptPeer` | TOFU auth decision | connection proceeds |
+| `RejectPeer` | TOFU auth decision | connection dropped |
+| `SendFile` | Start file transfer | `FileTransferProgress` (ongoing) |
+| `BroadcastRestart` | Send `RestartRequest` to all peers, re-exec | daemon restarts |
+| `BroadcastShowDebugPanel` | Send `ShowDebugPanel` to all peers | peers show debug panel |
+
+## Electron IPC Bridge
+
+Source: `ui/src/main/ipc-bridge.ts`
+
+The Electron main process connects to the daemon's Unix socket and bridges messages to/from the renderer process.
+
+```mermaid
+sequenceDiagram
+    participant Renderer as React Renderer
+    participant Main as Electron Main
+    participant Bridge as IpcBridge
+    participant Socket as Unix Socket
+    participant Daemon as Daemon
+
+    Main->>Bridge: new IpcBridge(socket_path)
+    Bridge->>Socket: net.createConnection()
+    Socket-->>Bridge: connected
+
+    Bridge->>Daemon: GetStatus (JSON + newline)
+    Daemon-->>Bridge: Status event (JSON + newline)
+    Bridge->>Main: emit('event', parsed)
+    Main->>Renderer: webContents.send('daemon-event', event)
+
+    Renderer->>Main: ipcRenderer.invoke('daemon-request', req)
+    Main->>Bridge: send(req)
+    Bridge->>Daemon: JSON + newline
+```
+
+### Features
+
+- **Auto-reconnect**: on disconnect, retries every 3 seconds
+- **Initial status**: sends `GetStatus` immediately after connecting
+- **Line buffering**: handles split TCP segments by buffering partial JSON lines
+- **Preload API**: exposes `window.daemon` via `contextBridge` with `send(request)` and `onEvent(callback)`
+
+### Socket Path Resolution
+
+The bridge resolves the socket path in order:
+1. `$XDG_RUNTIME_DIR/openkb-kvm.sock`
+2. `/run/user/<uid>/openkb-kvm.sock`
+3. `$TMPDIR/openkb-kvm.sock`
+
+## Daemon IPC Server
+
+Source: `daemon/src/ipc/mod.rs`, `daemon/src/ipc/handler.rs`
+
+The daemon listens on the Unix socket and spawns a task per connected client. Each client gets its own JSON line reader/writer.
+
+### RequestHandler
+
+The `RequestHandler` processes `UiRequest` messages and produces `DaemonEvent` responses:
+
+```rust
+struct RequestHandler {
+    machine_id: String,
+    hostname: String,
+    broadcast_tx: Sender<DaemonEvent>,
+    peers: Arc<Mutex<HashMap<String, PeerInfo>>>,
+}
+```
+
+Most requests are handled directly by the coordinator's `tokio::select!` loop in `main.rs`. The `RequestHandler` provides fallback handling for simpler requests (`Ping`, `GetStatus`, `GetDevices`, `SimulatePeer`).
+
+Responses are broadcast to **all** connected IPC clients via `broadcast_tx`, not just the requesting client.

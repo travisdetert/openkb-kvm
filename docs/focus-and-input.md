@@ -1,0 +1,298 @@
+# Focus & Input
+
+The core function of OpenKB-KVM: detecting when the cursor reaches a screen edge, transferring focus to a remote peer, and forwarding keyboard/mouse input over the network.
+
+## Focus Model
+
+Two independent state variables track focus direction:
+
+| Variable | Type | Meaning |
+|----------|------|---------|
+| `focus` | `Local \| Remote(machine_id)` | Where **we** are sending input |
+| `controlled_by` | `Option<machine_id>` | Who is sending input **to us** |
+
+These are independent — a machine can be `Remote(X)` (sending to X) and `controlled_by(Y)` (receiving from Y) simultaneously, enabling chain control across 3+ machines.
+
+### Focus State Machine
+
+```mermaid
+stateDiagram-v2
+    state "Focus State (outbound)" as Focus {
+        FLocal: Local
+        FRemote: Remote(peer_id)
+
+        FLocal --> FRemote: edge hit -> grab + FocusEnter
+        FRemote --> FLocal: FocusReclaim received
+        FRemote --> FLocal: peer disconnected
+        FRemote --> FLocal: heartbeat timeout (6s)
+        FRemote --> FLocal: escape hotkey (watchdog)
+    }
+
+    state "Control State (inbound)" as Control {
+        CNone: None
+        CBy: controlled_by(peer_id)
+
+        CNone --> CBy: receive FocusEnter
+        CBy --> CNone: physical input detected -> send FocusReclaim
+        CBy --> CNone: controller disconnects
+    }
+```
+
+### Wire Messages
+
+| Message | Direction | Purpose |
+|---------|-----------|---------|
+| `FocusEnter { x, y, clipboard_text }` | Sender -> Receiver | Transfer focus with entry coordinates and optional clipboard |
+| `FocusLeave` | Sender -> Receiver | Release control (unused — FocusReclaim preferred) |
+| `FocusReclaim` | Receiver -> Sender | Physical input detected, reclaim local control |
+
+## Edge Detection
+
+The coordinator polls cursor position every 16ms and checks whether the cursor has hit a screen edge adjacent to another machine's screen.
+
+Source: `daemon/src/screen/edge.rs`
+
+### Algorithm
+
+```mermaid
+flowchart TD
+    A["Get cursor position (cx, cy)"] --> B{"Within 55px of\nlocal screen bounds?"}
+    B -->|No| C[No action]
+    B -->|Yes| D{"Within 5px deadzone\nof an edge?"}
+    D -->|No| C
+    D -->|Yes| E["Determine edge:\nLeft / Right / Top / Bottom"]
+    E --> F["Find nearest screen\nin that direction"]
+    F --> G{Adjacent screen found?}
+    G -->|No| C
+    G -->|Yes| H["Compute entry point\nin target's local coords"]
+    H --> I["Return EdgeHit"]
+```
+
+### Constants
+
+| Constant | Value | Purpose |
+|----------|-------|---------|
+| `DEADZONE_PX` | 5 px | Cursor must be within 5px of edge to trigger |
+| Edge poll interval | 16 ms | ~60 Hz cursor position polling |
+| Edge debounce | 250 ms | Minimum time between consecutive edge transitions |
+| Early exit margin | 55 px | Skip detection if cursor is far from any edge |
+
+### EdgeHit Result
+
+```rust
+struct EdgeHit {
+    edge: ScreenEdge,           // Left, Right, Top, Bottom
+    target_machine_id: String,  // Which peer's screen was hit
+    entry_x: i32,               // Cursor position in target's local coords
+    entry_y: i32,
+}
+```
+
+The entry point is clamped to the target screen bounds so the cursor always lands inside the target.
+
+### Adjacency Detection
+
+Edge detection uses fuzzy adjacency — it finds the nearest screen in the direction of the edge by comparing screen centers, rather than requiring pixel-perfect alignment. This tolerates small gaps or overlaps between screens in the arrangement.
+
+## Focus Transition Flow
+
+```mermaid
+sequenceDiagram
+    participant Cap as Input Capture (A)
+    participant CoordA as Coordinator (A)
+    participant Net as TLS Connection
+    participant CoordB as Coordinator (B)
+    participant Inj as Input Injector (B)
+
+    Cap->>CoordA: cursor at (1916, 500)
+    CoordA->>CoordA: detect_edge_hit() -> Right edge, target=B
+    CoordA->>CoordA: Check debounce (250ms since last transition)
+    CoordA->>CoordA: Release all modifier keys on remote
+    CoordA->>Net: FocusEnter { x, y, clipboard_text }
+    CoordA->>CoordA: focus = Remote(B)
+    CoordA->>Cap: grab() — intercept all local input
+    CoordA->>Inj: warp_cursor(center of local screen)
+
+    Net->>CoordB: FocusEnter received
+    CoordB->>CoordB: controlled_by = Some(A)
+    CoordB->>Inj: warp_cursor(entry_x, entry_y)
+    CoordB->>CoordB: flash_screen() + enlarge_cursor()
+
+    loop While focus = Remote(B)
+        Cap->>CoordA: InputEvent (keyboard/mouse)
+        CoordA->>Net: WireMessage::Input(event)
+        Net->>CoordB: Input event received
+        CoordB->>Inj: inject(event)
+    end
+
+    Note over Inj: User physically moves mouse on Machine B
+    CoordB->>CoordB: Physical input detected (reclaim)
+    CoordB->>Net: FocusReclaim
+    Net->>CoordA: FocusReclaim received
+    CoordA->>CoordA: focus = Local
+    CoordA->>Cap: release() — resume local input
+    CoordA->>CoordA: flash_screen() + enlarge_cursor()
+```
+
+### Modifier Key Release
+
+When transitioning to `Remote` focus, all modifier keys (Shift, Control, Alt, Meta) are explicitly released on the remote machine. This prevents stuck modifiers when, for example, a user holds Cmd while the cursor crosses the edge.
+
+macOS keycodes 54-62 are released via synthetic `KeyUp` events.
+
+### Escape Hotkey & Watchdog
+
+- **Escape hotkey**: Ctrl+Option+Escape releases the grab and returns focus to Local
+- **Watchdog**: a 1-second timer detects stuck grab states (e.g., if the remote peer crashes mid-session) and auto-recovers focus to Local
+
+## Input Events
+
+Source: `daemon/src/input/types.rs`
+
+```rust
+enum InputEvent {
+    KeyDown { keycode: u16, modifiers: Modifiers },
+    KeyUp { keycode: u16, modifiers: Modifiers },
+    ModifierChange { modifiers: Modifiers },
+    MouseMove { dx: i32, dy: i32 },           // Relative movement
+    MouseMoveAbsolute { x: i32, y: i32 },     // Absolute position
+    MouseButtonDown { button: MouseButton },
+    MouseButtonUp { button: MouseButton },
+    ScrollWheel { dx: i32, dy: i32 },
+}
+
+struct Modifiers {
+    shift: bool,
+    control: bool,
+    alt: bool,
+    meta: bool,
+}
+
+enum MouseButton {
+    Left, Right, Middle, Back, Forward,
+}
+```
+
+## Input Capture
+
+Source: `daemon/src/input/capture.rs`
+
+The `InputCapture` trait abstracts platform-specific input interception:
+
+```rust
+trait InputCapture: Send {
+    fn start(&mut self, tx: Sender<InputEvent>) -> Result<()>;
+    fn stop(&mut self) -> Result<()>;
+    fn grab(&mut self) -> Result<()>;      // Intercept all local input
+    fn release(&mut self) -> Result<()>;   // Resume local input processing
+    fn is_grabbing(&self) -> bool;
+    fn set_receiving_remote(&self, receiving: bool);
+    fn take_reclaim_rx(&mut self) -> Option<Receiver<()>>;
+}
+```
+
+### macOS Implementation
+
+Source: `daemon/src/input/macos.rs`
+
+- Uses `CGEventTapCreate` to intercept system-level input events
+- Requires the `foreign_types_shared::ForeignType` trait for `CGEvent::from_ptr`
+- Scroll events use raw FFI (`CGEventCreateScrollWheelEvent`) since the safe API doesn't expose scroll creation
+- `FlagsChanged` events (modifier-only key presses) are converted to `KeyDown`/`KeyUp` based on the modifier state delta
+- `set_receiving_remote(true)` enables physical input detection — any local mouse/keyboard event triggers a reclaim signal
+
+### Linux Implementation
+
+Source: `daemon/src/input/linux.rs`
+
+- Uses `libevdev` for capture and `uinput` for injection
+- Requires `libevdev-dev` headers at build time
+
+### Windows Implementation
+
+Source: `daemon/src/input/windows.rs`
+
+- Uses `SendInput` API for injection
+- Low-level keyboard/mouse hooks for capture
+
+## Input Injection
+
+Source: `daemon/src/input/inject.rs`
+
+The `InputInjector` trait abstracts platform-specific input synthesis:
+
+```rust
+trait InputInjector: Send {
+    fn inject(&self, event: &InputEvent) -> Result<()>;
+    fn warp_cursor(&self, x: i32, y: i32) -> Result<()>;
+    fn cursor_position(&self) -> Result<(i32, i32)>;
+    fn screen_size(&self) -> Result<(u32, u32)>;
+}
+```
+
+## Keycode Mapping
+
+Source: `daemon/src/input/keymap.rs`
+
+Input events use platform-native keycodes on the wire. When forwarding between different platforms, keycodes are translated:
+
+```rust
+fn macos_to_evdev(macos: u16) -> Option<u16>
+fn evdev_to_macos(evdev: u16) -> Option<u16>
+```
+
+### Coverage
+
+- Letters A-Z
+- Numbers 0-9
+- Punctuation and symbols
+- Modifiers: Shift, Control, Alt/Option, Meta/Command (left and right variants)
+- Function keys: F1-F12
+- Arrow keys, Home, End, Page Up, Page Down
+- Whitespace: Return, Tab, Space, Delete, Escape
+
+### Example Mappings
+
+| Key | macOS Keycode | evdev Keycode |
+|-----|---------------|---------------|
+| A | 0 | 30 |
+| Escape | 53 | 1 |
+| Return | 36 | 28 |
+| Left Command | 55 | 125 (LEFT_META) |
+| Left Option | 58 | 56 (LEFT_ALT) |
+
+Unmapped keycodes return `None` — the event is silently dropped on the receiving end.
+
+## Visual Feedback
+
+Source: `daemon/src/input/visual.rs`
+
+When focus returns to the local machine (either via FocusReclaim or escape), two visual cues fire:
+
+### Screen Flash
+
+```
+flash_screen()
+```
+
+Uses CoreGraphics display fade API:
+1. Acquire fade reservation
+2. Fade from transparent to translucent white (0.1s)
+3. Fade back to transparent (0.15s)
+4. Release reservation
+
+Runs on a background thread to avoid blocking the coordinator.
+
+### Cursor Enlargement
+
+```
+enlarge_cursor_briefly()
+```
+
+Uses the private macOS SkyLight framework (`CGSSetCursorScale` via `dlopen`/`dlsym`):
+
+1. Scale to 3.0x
+2. Decay: 3.0 -> 2.5 -> 2.0 -> 1.5 -> 1.0
+3. Each step: 100ms delay
+
+Runs on a background thread. Falls back gracefully if SkyLight is unavailable.
