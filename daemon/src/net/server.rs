@@ -173,7 +173,7 @@ async fn handle_inbound(
     Ok(())
 }
 
-fn parse_certs(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
+pub fn parse_certs(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     let mut reader = std::io::Cursor::new(pem.as_bytes());
     let certs = rustls_pemfile::certs(&mut reader)
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -183,7 +183,7 @@ fn parse_certs(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     Ok(certs)
 }
 
-fn parse_key(pem: &str) -> Result<PrivateKeyDer<'static>> {
+pub fn parse_key(pem: &str) -> Result<PrivateKeyDer<'static>> {
     let mut reader = std::io::Cursor::new(pem.as_bytes());
     // Try PKCS8 first (what rcgen generates for Ed25519).
     let keys: Vec<_> = rustls_pemfile::pkcs8_private_keys(&mut reader)
@@ -196,5 +196,98 @@ fn parse_key(pem: &str) -> Result<PrivateKeyDer<'static>> {
     match rustls_pemfile::private_key(&mut reader)? {
         Some(key) => Ok(key),
         None => anyhow::bail!("No private key found in PEM"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn generate_test_cert_and_key() -> (String, String) {
+        let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let mut params =
+            rcgen::CertificateParams::new(vec!["test.local".to_string()]).unwrap();
+        params.distinguished_name.push(
+            rcgen::DnType::CommonName,
+            rcgen::DnValue::Utf8String("Test".to_string()),
+        );
+        let cert = params.self_signed(&key_pair).unwrap();
+        (cert.pem(), key_pair.serialize_pem())
+    }
+
+    #[test]
+    fn parse_certs_valid_pem() {
+        let (cert_pem, _) = generate_test_cert_and_key();
+        let certs = parse_certs(&cert_pem).unwrap();
+        assert_eq!(certs.len(), 1);
+    }
+
+    #[test]
+    fn parse_certs_empty_pem_fails() {
+        let result = parse_certs("");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("No certificates"));
+    }
+
+    #[test]
+    fn parse_certs_garbage_pem_fails() {
+        let result = parse_certs("not a real certificate");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn parse_key_valid_pem() {
+        let (_, key_pem) = generate_test_cert_and_key();
+        let key = parse_key(&key_pem);
+        assert!(key.is_ok());
+    }
+
+    #[test]
+    fn parse_key_empty_pem_fails() {
+        let result = parse_key("");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("No private key"));
+    }
+
+    #[test]
+    fn parse_key_garbage_pem_fails() {
+        let result = parse_key("not a real key");
+        assert!(result.is_err());
+    }
+
+    fn install_crypto_provider() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+
+    #[test]
+    fn peer_server_new_with_valid_certs() {
+        install_crypto_provider();
+        let (cert_pem, key_pem) = generate_test_cert_and_key();
+        let server = PeerServer::new(
+            29800,
+            "test-machine".into(),
+            "test.local".into(),
+            1920,
+            1080,
+            cert_pem,
+            key_pem,
+        );
+        assert!(server.is_ok());
+    }
+
+    #[test]
+    fn peer_server_new_with_invalid_cert_fails() {
+        install_crypto_provider();
+        let (_, key_pem) = generate_test_cert_and_key();
+        let result = PeerServer::new(
+            29800,
+            "test-machine".into(),
+            "test.local".into(),
+            1920,
+            1080,
+            "bad cert".into(),
+            key_pem,
+        );
+        assert!(result.is_err());
     }
 }

@@ -84,6 +84,35 @@ pub enum PeerEvent {
     },
 }
 
+impl std::fmt::Debug for PeerEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PeerEvent::HandshakeComplete { machine_id, hostname, address, screen_width, screen_height, is_initiator, .. } => {
+                f.debug_struct("HandshakeComplete")
+                    .field("machine_id", machine_id)
+                    .field("hostname", hostname)
+                    .field("address", address)
+                    .field("screen_width", screen_width)
+                    .field("screen_height", screen_height)
+                    .field("is_initiator", is_initiator)
+                    .finish()
+            }
+            PeerEvent::HandshakeFailed { address } => {
+                f.debug_struct("HandshakeFailed").field("address", address).finish()
+            }
+            PeerEvent::Disconnected { machine_id } => {
+                f.debug_struct("Disconnected").field("machine_id", machine_id).finish()
+            }
+            PeerEvent::Message { machine_id, message } => {
+                f.debug_struct("Message")
+                    .field("machine_id", machine_id)
+                    .field("message", message)
+                    .finish()
+            }
+        }
+    }
+}
+
 /// Handle to a live peer connection. Dropping this will cancel the tasks.
 pub struct PeerConnectionHandle {
     pub machine_id: String,

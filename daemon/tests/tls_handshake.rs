@@ -1,0 +1,495 @@
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio_rustls::TlsConnector;
+use tokio_util::codec::Framed;
+
+use openkb_kvm_daemon::net::codec::MessageCodec;
+use openkb_kvm_daemon::net::connection::{PeerConnectionHandle, PeerEvent, PeerStream};
+use openkb_kvm_daemon::net::protocol::WireMessage;
+use openkb_kvm_daemon::net::server::PeerServer;
+
+use common::{generate_test_certs, install_crypto};
+
+/// Build a TLS client config that accepts any certificate (TOFU).
+fn make_tls_connector() -> TlsConnector {
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::DigitallySignedStruct;
+
+    #[derive(Debug)]
+    struct AcceptAll;
+    impl ServerCertVerifier for AcceptAll {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            rustls::crypto::ring::default_provider()
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    let config = rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAll))
+        .with_no_client_auth();
+    TlsConnector::from(Arc::new(config))
+}
+
+/// Start a PeerServer on port 0 (random), return the actual bound port and event receiver.
+async fn start_server(
+    machine_id: &str,
+) -> (u16, mpsc::Receiver<PeerEvent>, tokio::task::JoinHandle<()>) {
+    install_crypto();
+    let (cert, key) = generate_test_certs();
+    let (tx, rx) = mpsc::channel(64);
+
+    // Bind to port 0 to get a random available port.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let server = PeerServer::new(
+        port,
+        machine_id.to_string(),
+        "test-server.local".to_string(),
+        1920,
+        1080,
+        cert,
+        key,
+    )
+    .unwrap();
+
+    // Drop the listener we used to discover the port — the server will re-bind.
+    drop(listener);
+
+    let handle = tokio::spawn(async move {
+        let _ = server.run(tx).await;
+    });
+
+    // Give the server a moment to start listening.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    (port, rx, handle)
+}
+
+/// Perform a raw TLS connection to the server, returning a framed stream.
+async fn raw_tls_connect(port: u16) -> Framed<PeerStream, MessageCodec> {
+    let stream = TcpStream::connect(format!("127.0.0.1:{}", port))
+        .await
+        .unwrap();
+    stream.set_nodelay(true).unwrap();
+    let connector = make_tls_connector();
+    let server_name = rustls::pki_types::ServerName::try_from("test.local").unwrap();
+    let tls_stream = connector.connect(server_name, stream).await.unwrap();
+    Framed::new(PeerStream::ClientTls(tls_stream), MessageCodec)
+}
+
+#[tokio::test]
+async fn test_client_server_handshake() {
+    let (port, mut rx, _handle) = start_server("server-1").await;
+
+    let mut framed = raw_tls_connect(port).await;
+
+    // Send Hello.
+    framed
+        .send(WireMessage::Hello {
+            machine_id: "client-1".into(),
+            hostname: "client.local".into(),
+            screen_width: 2560,
+            screen_height: 1440,
+            cert_fingerprint: String::new(),
+            group_id: None,
+        })
+        .await
+        .unwrap();
+
+    // Receive HelloAck.
+    let msg = framed.next().await.unwrap().unwrap();
+    match msg {
+        WireMessage::HelloAck {
+            machine_id,
+            hostname,
+            ..
+        } => {
+            assert_eq!(machine_id, "server-1");
+            assert_eq!(hostname, "test-server.local");
+        }
+        other => panic!("Expected HelloAck, got {:?}", other),
+    }
+
+    // Server should emit HandshakeComplete.
+    let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match event {
+        PeerEvent::HandshakeComplete {
+            machine_id,
+            hostname,
+            is_initiator,
+            ..
+        } => {
+            assert_eq!(machine_id, "client-1");
+            assert_eq!(hostname, "client.local");
+            assert!(!is_initiator); // server side
+        }
+        other => panic!("Expected HandshakeComplete, got {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn test_handshake_machine_id_exchange() {
+    let (port, mut rx, _handle) = start_server("server-exchange").await;
+    let mut framed = raw_tls_connect(port).await;
+
+    framed
+        .send(WireMessage::Hello {
+            machine_id: "peer-xyz".into(),
+            hostname: "my-macbook.local".into(),
+            screen_width: 3840,
+            screen_height: 2160,
+            cert_fingerprint: "AA:BB:CC".into(),
+            group_id: None,
+        })
+        .await
+        .unwrap();
+
+    let ack = framed.next().await.unwrap().unwrap();
+    match ack {
+        WireMessage::HelloAck {
+            machine_id,
+            screen_width,
+            screen_height,
+            ..
+        } => {
+            assert_eq!(machine_id, "server-exchange");
+            assert_eq!(screen_width, 1920);
+            assert_eq!(screen_height, 1080);
+        }
+        other => panic!("Expected HelloAck, got {:?}", other),
+    }
+
+    // Verify the server captured the client's screen dimensions.
+    let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match event {
+        PeerEvent::HandshakeComplete {
+            screen_width,
+            screen_height,
+            ..
+        } => {
+            assert_eq!(screen_width, 3840);
+            assert_eq!(screen_height, 2160);
+        }
+        other => panic!("Expected HandshakeComplete, got {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn test_server_rejects_non_hello_first_message() {
+    let (port, mut rx, _handle) = start_server("server-reject").await;
+    let mut framed = raw_tls_connect(port).await;
+
+    // Send Ping instead of Hello.
+    framed.send(WireMessage::Ping(42)).await.unwrap();
+
+    // Server should emit HandshakeFailed.
+    let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match event {
+        PeerEvent::HandshakeFailed { .. } => {}
+        other => panic!("Expected HandshakeFailed, got {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn test_client_connection_refused() {
+    install_crypto();
+    // Try to connect to a port where nothing is listening.
+    let result = TcpStream::connect("127.0.0.1:1").await;
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn test_message_exchange_after_handshake() {
+    let (port, mut rx, _handle) = start_server("server-msg").await;
+
+    // Do handshake.
+    let mut framed = raw_tls_connect(port).await;
+    framed
+        .send(WireMessage::Hello {
+            machine_id: "client-msg".into(),
+            hostname: "client.local".into(),
+            screen_width: 1920,
+            screen_height: 1080,
+            cert_fingerprint: String::new(),
+            group_id: None,
+        })
+        .await
+        .unwrap();
+    let _ = framed.next().await.unwrap().unwrap(); // HelloAck
+
+    // Get the HandshakeComplete and spawn the connection handle.
+    let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (coord_tx, mut coord_rx) = mpsc::channel(64);
+    match event {
+        PeerEvent::HandshakeComplete {
+            machine_id,
+            hostname,
+            address,
+            screen_width,
+            screen_height,
+            framed: server_framed,
+            ..
+        } => {
+            let handle = PeerConnectionHandle::spawn(
+                machine_id,
+                hostname,
+                address,
+                screen_width,
+                screen_height,
+                server_framed,
+                coord_tx,
+            );
+
+            // Send Ping from client, server handle should relay it as PeerEvent::Message.
+            framed.send(WireMessage::Ping(99)).await.unwrap();
+
+            let msg_event =
+                tokio::time::timeout(Duration::from_secs(2), coord_rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            match msg_event {
+                PeerEvent::Message { message, .. } => match message {
+                    WireMessage::Ping(ts) => assert_eq!(ts, 99),
+                    other => panic!("Expected Ping, got {:?}", other),
+                },
+                other => panic!("Expected Message, got {:?}", other),
+            }
+
+            // Send Pong back through the handle, client should receive it.
+            handle.send(WireMessage::Pong(99)).await.unwrap();
+            let response = tokio::time::timeout(Duration::from_secs(2), framed.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            match response {
+                WireMessage::Pong(ts) => assert_eq!(ts, 99),
+                other => panic!("Expected Pong, got {:?}", other),
+            }
+        }
+        other => panic!("Expected HandshakeComplete, got {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn test_peer_disconnect_sends_event() {
+    let (port, mut rx, _handle) = start_server("server-disc").await;
+
+    let mut framed = raw_tls_connect(port).await;
+    framed
+        .send(WireMessage::Hello {
+            machine_id: "client-disc".into(),
+            hostname: "client.local".into(),
+            screen_width: 1920,
+            screen_height: 1080,
+            cert_fingerprint: String::new(),
+            group_id: None,
+        })
+        .await
+        .unwrap();
+    let _ = framed.next().await.unwrap().unwrap();
+
+    let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (coord_tx, mut coord_rx) = mpsc::channel(64);
+    match event {
+        PeerEvent::HandshakeComplete {
+            machine_id,
+            hostname,
+            address,
+            screen_width,
+            screen_height,
+            framed: server_framed,
+            ..
+        } => {
+            let _conn = PeerConnectionHandle::spawn(
+                machine_id,
+                hostname,
+                address,
+                screen_width,
+                screen_height,
+                server_framed,
+                coord_tx,
+            );
+
+            // Drop the client-side framed stream to simulate disconnect.
+            drop(framed);
+
+            // Should receive Disconnected event.
+            let disc_event =
+                tokio::time::timeout(Duration::from_secs(2), coord_rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            match disc_event {
+                PeerEvent::Disconnected { machine_id } => {
+                    assert_eq!(machine_id, "client-disc");
+                }
+                other => panic!("Expected Disconnected, got {:?}", other),
+            }
+        }
+        other => panic!("Expected HandshakeComplete, got {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn test_heartbeat_tracking() {
+    install_crypto();
+    let (cert, key) = generate_test_certs();
+    let (coord_tx, _coord_rx) = mpsc::channel(64);
+
+    // We need a real framed stream, so set up a minimal TLS server/client pair.
+    let server_config = {
+        let certs = openkb_kvm_daemon::net::server::parse_certs(&cert).unwrap();
+        let pkey = openkb_kvm_daemon::net::server::parse_key(&key).unwrap();
+        let sc = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, pkey)
+            .unwrap();
+        Arc::new(sc)
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let acceptor = tokio_rustls::TlsAcceptor::from(server_config);
+
+    // Spawn accept task.
+    let accept_task = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(stream).await.unwrap();
+        PeerStream::ServerTls(tls)
+    });
+
+    // Client connects.
+    let tcp = TcpStream::connect(format!("127.0.0.1:{}", port))
+        .await
+        .unwrap();
+    let connector = make_tls_connector();
+    let server_name = rustls::pki_types::ServerName::try_from("test.local").unwrap();
+    let _client_tls = connector.connect(server_name, tcp).await.unwrap();
+
+    let server_stream = accept_task.await.unwrap();
+    let framed = Framed::new(server_stream, MessageCodec);
+
+    let mut handle = PeerConnectionHandle::spawn(
+        "peer-hb".into(),
+        "peer.local".into(),
+        "127.0.0.1:0".into(),
+        1920,
+        1080,
+        framed,
+        coord_tx,
+    );
+
+    assert!(handle.is_alive());
+
+    // Simulate time passing by checking update_heartbeat resets.
+    handle.update_heartbeat();
+    assert!(handle.is_alive());
+}
+
+#[tokio::test]
+async fn test_connect_to_peer_function() {
+    let (port, mut rx, _handle) = start_server("server-ctpf").await;
+    let (coord_tx, mut coord_rx) = mpsc::channel(64);
+
+    // Use the actual connect_to_peer function.
+    openkb_kvm_daemon::net::client::connect_to_peer(
+        &format!("127.0.0.1:{}", port),
+        "client-ctpf",
+        "client-host.local",
+        2560,
+        1440,
+        coord_tx,
+    )
+    .await
+    .unwrap();
+
+    // Server side: HandshakeComplete.
+    let server_event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match server_event {
+        PeerEvent::HandshakeComplete {
+            machine_id,
+            is_initiator,
+            ..
+        } => {
+            assert_eq!(machine_id, "client-ctpf");
+            assert!(!is_initiator);
+        }
+        other => panic!("Expected server HandshakeComplete, got {:?}", other),
+    }
+
+    // Client side: HandshakeComplete.
+    let client_event = tokio::time::timeout(Duration::from_secs(2), coord_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match client_event {
+        PeerEvent::HandshakeComplete {
+            machine_id,
+            hostname,
+            is_initiator,
+            ..
+        } => {
+            assert_eq!(machine_id, "server-ctpf");
+            assert_eq!(hostname, "test-server.local");
+            assert!(is_initiator);
+        }
+        other => panic!("Expected client HandshakeComplete, got {:?}", other),
+    }
+}
