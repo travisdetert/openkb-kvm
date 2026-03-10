@@ -159,7 +159,7 @@ async fn test_focus_enter_from_peer() {
         .send(WireMessage::FocusEnter {
             x: 100,
             y: 200,
-            clipboard_text: None,
+            clipboard: None,
         })
         .await
         .unwrap();
@@ -262,7 +262,7 @@ async fn test_clipboard_sync_on_focus_enter() {
         .send(WireMessage::FocusEnter {
             x: 0,
             y: 0,
-            clipboard_text: Some("copied text from peer".into()),
+            clipboard: Some(openkb_kvm_daemon::net::protocol::ClipboardContent::Text("copied text from peer".into())),
         })
         .await
         .unwrap();
@@ -275,16 +275,17 @@ async fn test_clipboard_sync_on_focus_enter() {
         PeerEvent::Message {
             message:
                 WireMessage::FocusEnter {
-                    clipboard_text,
+                    clipboard,
                     ..
                 },
             ..
         } => {
-            assert_eq!(
-                clipboard_text.as_deref(),
-                Some("copied text from peer"),
-                "Clipboard text should be propagated with FocusEnter"
-            );
+            match clipboard {
+                Some(openkb_kvm_daemon::net::protocol::ClipboardContent::Text(ref t)) => {
+                    assert_eq!(t, "copied text from peer", "Clipboard text should be propagated with FocusEnter");
+                }
+                other => panic!("Expected Some(Text), got {:?}", other),
+            }
         }
         other => panic!("Expected FocusEnter with clipboard, got {:?}", other),
     }

@@ -576,6 +576,7 @@ async fn main() -> Result<()> {
                         }
 
                         // Broadcast to all connected peers.
+                        info!("Broadcasting layout to {} connected peers", connections.len());
                         let screen_infos: Vec<net::protocol::ScreenInfo> = arrangement.screens.values().map(|s| {
                             net::protocol::ScreenInfo {
                                 machine_id: s.machine_id.clone(),
@@ -847,13 +848,13 @@ async fn main() -> Result<()> {
                                     warn!("Failed to inject input: {}", e);
                                 }
                             }
-                            WireMessage::FocusEnter { x, y, clipboard_text } => {
+                            WireMessage::FocusEnter { x, y, clipboard } => {
                                 info!("FocusEnter from {} at ({}, {})", machine_id, x, y);
                                 // Write clipboard from peer if included.
-                                if let Some(ref text) = clipboard_text {
+                                if let Some(ref content) = clipboard {
                                     if let Some(ref cm) = clipboard_manager {
-                                        clipboard_watcher.suppress_next(text);
-                                        if let Err(e) = cm.write_text(text) {
+                                        clipboard_watcher.suppress_next(content);
+                                        if let Err(e) = cm.write_content(content) {
                                             warn!("Failed to write FocusEnter clipboard: {}", e);
                                         }
                                     }
@@ -906,11 +907,11 @@ async fn main() -> Result<()> {
                                 let _ = broadcast_tx.send(DaemonEvent::ShowDebugPanel).await;
                             }
                             WireMessage::ClipboardUpdate { content } => {
-                                debug!("ClipboardUpdate from {} ({} chars)", machine_id, content.len());
+                                debug!("ClipboardUpdate from peer {}", machine_id);
                                 // Write to local clipboard with echo suppression.
                                 if let Some(ref cm) = clipboard_manager {
                                     clipboard_watcher.suppress_next(&content);
-                                    if let Err(e) = cm.write_text(&content) {
+                                    if let Err(e) = cm.write_content(&content) {
                                         warn!("Failed to write clipboard from peer: {}", e);
                                     }
                                 }
@@ -1183,7 +1184,7 @@ async fn main() -> Result<()> {
 
             // Local clipboard changes — broadcast to all peers.
             Some(event) = clipboard_event_rx.recv() => {
-                debug!("Broadcasting clipboard change ({} chars) to {} peers", event.content.len(), connections.len());
+                debug!("Broadcasting clipboard change to {} peers", connections.len());
                 for handle in connections.values() {
                     let _ = handle.send(WireMessage::ClipboardUpdate {
                         content: event.content.clone(),
@@ -1244,11 +1245,11 @@ async fn main() -> Result<()> {
                                 if let Some(handle) = connections.get(&hit.target_machine_id) {
                                     let clip = clipboard_manager
                                         .as_ref()
-                                        .and_then(|cm| cm.read_text().ok().flatten());
+                                        .and_then(|cm| cm.read_content().ok().flatten());
                                     match handle.send(WireMessage::FocusEnter {
                                         x: hit.entry_x,
                                         y: hit.entry_y,
-                                        clipboard_text: clip,
+                                        clipboard: clip,
                                     }).await {
                                         Ok(_) => info!("FocusEnter sent successfully to {}", hit.target_machine_id),
                                         Err(e) => error!("Failed to send FocusEnter to {}: {}", hit.target_machine_id, e),

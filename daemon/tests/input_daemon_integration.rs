@@ -58,7 +58,7 @@ fn test_focus_transition_events() {
     let focus_enter = WireMessage::FocusEnter {
         x: 100,
         y: 200,
-        clipboard_text: Some("shared clipboard".to_string()),
+        clipboard: Some(openkb_kvm_daemon::net::protocol::ClipboardContent::Text("shared clipboard".to_string())),
     };
     
     let focus_leave = WireMessage::FocusLeave;

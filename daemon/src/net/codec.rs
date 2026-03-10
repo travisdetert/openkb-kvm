@@ -19,7 +19,7 @@ impl Decoder for MessageCodec {
 
         let length = u32::from_be_bytes([src[0], src[1], src[2], src[3]]) as usize;
 
-        if length > 10 * 1024 * 1024 {
+        if length > 16 * 1024 * 1024 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("Frame too large: {} bytes", length),
@@ -84,12 +84,13 @@ mod tests {
 
     #[test]
     fn roundtrip_clipboard_update() {
+        use super::super::protocol::ClipboardContent;
         let msg = roundtrip(WireMessage::ClipboardUpdate {
-            content: "hello".into(),
+            content: ClipboardContent::Text("hello".into()),
         });
         match msg {
-            WireMessage::ClipboardUpdate { content } => assert_eq!(content, "hello"),
-            _ => panic!("expected ClipboardUpdate"),
+            WireMessage::ClipboardUpdate { content: ClipboardContent::Text(t) } => assert_eq!(t, "hello"),
+            _ => panic!("expected ClipboardUpdate with Text"),
         }
     }
 
@@ -110,10 +111,68 @@ mod tests {
     #[test]
     fn oversized_frame_returns_error() {
         let mut codec = MessageCodec;
-        // 11 MB length prefix
-        let len = 11 * 1024 * 1024u32;
+        // 17 MB length prefix (over 16 MB limit)
+        let len = 17 * 1024 * 1024u32;
         let mut buf = BytesMut::new();
         buf.put_u32(len);
         assert!(codec.decode(&mut buf).is_err());
+    }
+
+    #[test]
+    fn zero_length_frame_returns_deserialization_error() {
+        let mut codec = MessageCodec;
+        let mut buf = BytesMut::new();
+        buf.put_u32(0); // zero-length payload
+        // bincode can't deserialize WireMessage from empty bytes
+        let result = codec.decode(&mut buf);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn exactly_16mb_is_accepted() {
+        let mut codec = MessageCodec;
+        let len = 16 * 1024 * 1024u32;
+        let mut buf = BytesMut::new();
+        buf.put_u32(len);
+        // Not enough data yet — should return None, not error
+        let result = codec.decode(&mut buf);
+        assert!(result.unwrap().is_none());
+    }
+
+    #[test]
+    fn corrupted_payload_returns_error() {
+        let mut codec = MessageCodec;
+        let mut buf = BytesMut::new();
+        buf.put_u32(4); // 4-byte payload
+        buf.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]); // garbage bincode
+        let result = codec.decode(&mut buf);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn encode_produces_length_prefix() {
+        let mut codec = MessageCodec;
+        let mut buf = BytesMut::new();
+        codec.encode(WireMessage::Ping(1), &mut buf).unwrap();
+        // First 4 bytes are the length prefix
+        let len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+        assert_eq!(buf.len(), 4 + len);
+    }
+
+    #[test]
+    fn multiple_messages_in_buffer() {
+        let mut codec = MessageCodec;
+        let mut buf = BytesMut::new();
+        codec.encode(WireMessage::Ping(1), &mut buf).unwrap();
+        codec.encode(WireMessage::Pong(2), &mut buf).unwrap();
+
+        let msg1 = codec.decode(&mut buf).unwrap().unwrap();
+        assert!(matches!(msg1, WireMessage::Ping(1)));
+
+        let msg2 = codec.decode(&mut buf).unwrap().unwrap();
+        assert!(matches!(msg2, WireMessage::Pong(2)));
+
+        // Buffer should now be empty
+        assert!(codec.decode(&mut buf).unwrap().is_none());
     }
 }

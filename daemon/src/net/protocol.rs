@@ -3,6 +3,13 @@ use uuid::Uuid;
 
 use crate::input::types::InputEvent;
 
+/// Clipboard content that can be text or a PNG-compressed image.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ClipboardContent {
+    Text(String),
+    Image { png_data: Vec<u8>, width: u32, height: u32 },
+}
+
 /// Wire protocol messages between peers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum WireMessage {
@@ -30,7 +37,7 @@ pub enum WireMessage {
     FocusEnter {
         x: i32,
         y: i32,
-        clipboard_text: Option<String>,
+        clipboard: Option<ClipboardContent>,
     },
     FocusLeave,
     /// Sent by the receiving machine when the local user physically
@@ -77,7 +84,7 @@ pub enum WireMessage {
 
     // -- Clipboard --
     ClipboardUpdate {
-        content: String,
+        content: ClipboardContent,
     },
 
     // -- Screen --
@@ -232,29 +239,57 @@ mod tests {
     // -- Focus --
 
     #[test]
-    fn focus_enter_with_clipboard() {
+    fn focus_enter_with_text_clipboard() {
         let msg = WireMessage::FocusEnter {
             x: 100,
             y: 200,
-            clipboard_text: Some("hello".into()),
+            clipboard: Some(ClipboardContent::Text("hello".into())),
         };
         let rt = bincode_roundtrip(&msg);
         match rt {
-            WireMessage::FocusEnter { x, y, clipboard_text } => {
+            WireMessage::FocusEnter { x, y, clipboard } => {
                 assert_eq!(x, 100);
                 assert_eq!(y, 200);
-                assert_eq!(clipboard_text.as_deref(), Some("hello"));
+                match clipboard.unwrap() {
+                    ClipboardContent::Text(t) => assert_eq!(t, "hello"),
+                    _ => panic!("expected Text"),
+                }
             }
             _ => panic!("wrong variant"),
         }
     }
 
     #[test]
-    fn focus_enter_without_clipboard() {
-        let msg = WireMessage::FocusEnter { x: 0, y: 0, clipboard_text: None };
+    fn focus_enter_with_image_clipboard() {
+        let msg = WireMessage::FocusEnter {
+            x: 50,
+            y: 75,
+            clipboard: Some(ClipboardContent::Image {
+                png_data: vec![0x89, 0x50, 0x4E, 0x47],
+                width: 100,
+                height: 200,
+            }),
+        };
         let rt = bincode_roundtrip(&msg);
         match rt {
-            WireMessage::FocusEnter { clipboard_text, .. } => assert!(clipboard_text.is_none()),
+            WireMessage::FocusEnter { clipboard, .. } => match clipboard.unwrap() {
+                ClipboardContent::Image { png_data, width, height } => {
+                    assert_eq!(png_data, vec![0x89, 0x50, 0x4E, 0x47]);
+                    assert_eq!(width, 100);
+                    assert_eq!(height, 200);
+                }
+                _ => panic!("expected Image"),
+            },
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn focus_enter_without_clipboard() {
+        let msg = WireMessage::FocusEnter { x: 0, y: 0, clipboard: None };
+        let rt = bincode_roundtrip(&msg);
+        match rt {
+            WireMessage::FocusEnter { clipboard, .. } => assert!(clipboard.is_none()),
             _ => panic!("wrong variant"),
         }
     }
@@ -401,20 +436,40 @@ mod tests {
 
     #[test]
     fn clipboard_plain_text() {
-        let msg = WireMessage::ClipboardUpdate { content: "hello world".into() };
+        let msg = WireMessage::ClipboardUpdate { content: ClipboardContent::Text("hello world".into()) };
         let rt = bincode_roundtrip(&msg);
         match rt {
-            WireMessage::ClipboardUpdate { content } => assert_eq!(content, "hello world"),
+            WireMessage::ClipboardUpdate { content: ClipboardContent::Text(t) } => assert_eq!(t, "hello world"),
             _ => panic!("wrong variant"),
         }
     }
 
     #[test]
     fn clipboard_unicode() {
-        let msg = WireMessage::ClipboardUpdate { content: "日本語テスト 🎉".into() };
+        let msg = WireMessage::ClipboardUpdate { content: ClipboardContent::Text("日本語テスト 🎉".into()) };
         let rt = bincode_roundtrip(&msg);
         match rt {
-            WireMessage::ClipboardUpdate { content } => assert_eq!(content, "日本語テスト 🎉"),
+            WireMessage::ClipboardUpdate { content: ClipboardContent::Text(t) } => assert_eq!(t, "日本語テスト 🎉"),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn clipboard_image_roundtrip() {
+        let msg = WireMessage::ClipboardUpdate {
+            content: ClipboardContent::Image {
+                png_data: vec![1, 2, 3, 4, 5],
+                width: 640,
+                height: 480,
+            },
+        };
+        let rt = bincode_roundtrip(&msg);
+        match rt {
+            WireMessage::ClipboardUpdate { content: ClipboardContent::Image { png_data, width, height } } => {
+                assert_eq!(png_data, vec![1, 2, 3, 4, 5]);
+                assert_eq!(width, 640);
+                assert_eq!(height, 480);
+            }
             _ => panic!("wrong variant"),
         }
     }
