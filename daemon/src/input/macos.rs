@@ -78,13 +78,21 @@ impl InputCapture for MacOSCapture {
 
     fn grab(&mut self) -> Result<()> {
         self.grabbing.store(true, Ordering::SeqCst);
-        info!("macOS input grab enabled");
+        unsafe {
+            ffi::CGAssociateMouseAndMouseCursorPosition(0);
+            ffi::CGDisplayHideCursor(CGDisplay::main().id);
+        }
+        info!("macOS input grab enabled (cursor frozen and hidden)");
         Ok(())
     }
 
     fn release(&mut self) -> Result<()> {
         self.grabbing.store(false, Ordering::SeqCst);
-        info!("macOS input grab released");
+        unsafe {
+            ffi::CGDisplayShowCursor(CGDisplay::main().id);
+            ffi::CGAssociateMouseAndMouseCursorPosition(1);
+        }
+        info!("macOS input grab released (cursor shown and reconnected)");
         Ok(())
     }
 
@@ -143,6 +151,10 @@ mod ffi {
             source: CFRunLoopSourceRef,
             mode: *const c_void,
         );
+
+        pub fn CGDisplayHideCursor(display: u32) -> i32;
+        pub fn CGDisplayShowCursor(display: u32) -> i32;
+        pub fn CGAssociateMouseAndMouseCursorPosition(connected: i32) -> i32;
     }
 }
 
@@ -226,6 +238,8 @@ fn run_event_tap(
             {
                 info!("Escape hotkey (Ctrl+Option+Escape) detected - force releasing grab");
                 state.grabbing.store(false, Ordering::SeqCst);
+                ffi::CGDisplayShowCursor(CGDisplay::main().id);
+                ffi::CGAssociateMouseAndMouseCursorPosition(1);
                 std::mem::forget(event);
                 // Swallow the escape key itself so it doesn't trigger other things.
                 return std::ptr::null_mut();
