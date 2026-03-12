@@ -1,7 +1,21 @@
 import { create } from 'zustand';
 import type { DaemonStatus, PeerInfo, GroupInfo, ScreenRect, FileTransferProgress } from '../types';
 
+export interface LogEntry {
+  id: number;
+  time: string;
+  level: 'info' | 'warn' | 'error' | 'success';
+  message: string;
+}
+
+let logId = 0;
+
 interface AppState {
+  // Event log.
+  eventLog: LogEntry[];
+  addLog: (level: LogEntry['level'], message: string) => void;
+  clearLog: () => void;
+
   // Connection state.
   daemonConnected: boolean;
   setDaemonConnected: (connected: boolean) => void;
@@ -49,6 +63,22 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>((set) => ({
+  eventLog: [],
+  addLog: (level, message) =>
+    set((state) => {
+      const entry: LogEntry = {
+        id: ++logId,
+        time: new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        level,
+        message,
+      };
+      // Keep last 200 entries.
+      const log = [...state.eventLog, entry];
+      if (log.length > 200) log.splice(0, log.length - 200);
+      return { eventLog: log };
+    }),
+  clearLog: () => set({ eventLog: [] }),
+
   daemonConnected: false,
   setDaemonConnected: (connected) => set({ daemonConnected: connected }),
 

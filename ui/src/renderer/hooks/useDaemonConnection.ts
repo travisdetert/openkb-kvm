@@ -15,11 +15,13 @@ declare global {
 
 export function useDaemonConnection() {
   const store = useAppStore();
+  const log = store.addLog;
 
   useEffect(() => {
     // Check initial connection status and request daemon info if already connected.
     window.daemon.getStatus().then(({ connected }) => {
       store.setDaemonConnected(connected);
+      log(connected ? 'success' : 'warn', connected ? 'Daemon connected' : 'Daemon not connected');
       if (connected) {
         window.daemon.sendRequest({ type: 'GetStatus' });
         window.daemon.sendRequest({ type: 'GetDevices' });
@@ -29,6 +31,7 @@ export function useDaemonConnection() {
     // Listen for connection changes.
     const unsubConnection = window.daemon.onConnectionChange(({ connected }) => {
       store.setDaemonConnected(connected);
+      log(connected ? 'success' : 'error', connected ? 'Daemon connection established' : 'Daemon connection lost');
       if (connected) {
         window.daemon.sendRequest({ type: 'GetStatus' });
       }
@@ -39,48 +42,68 @@ export function useDaemonConnection() {
       switch (event.type) {
         case 'Status':
           store.setStatus(event.payload);
+          log('info', `Status: ${event.payload.hostname} (${event.payload.machine_id.slice(0, 8)}) ${event.payload.screen_width}x${event.payload.screen_height}`);
           break;
-        case 'PeerDiscovered':
-          store.addPeer(event.payload);
+        case 'PeerDiscovered': {
+          const p = event.payload;
+          store.addPeer(p);
+          log('info', `Discovered: ${p.hostname} (${p.machine_id.slice(0, 8)}) at ${p.address || 'unknown'}`);
           break;
+        }
         case 'PeerLost':
           store.updatePeer(event.payload.machine_id, { connected: false });
+          log('warn', `Peer lost: ${event.payload.machine_id.slice(0, 8)}`);
           break;
-        case 'PeerConnected':
-          store.addPeer({ ...event.payload, connected: true });
+        case 'PeerConnected': {
+          const p = event.payload;
+          store.addPeer({ ...p, connected: true });
+          log('success', `Peer connected: ${p.hostname} (${p.machine_id.slice(0, 8)}) at ${p.address} ${p.screen_width}x${p.screen_height}`);
           break;
+        }
         case 'PeerDisconnected':
           store.updatePeer(event.payload.machine_id, { connected: false });
+          log('error', `Peer disconnected: ${event.payload.machine_id.slice(0, 8)}`);
           break;
         case 'PeerAuthRequest':
           store.addAuthRequest(event.payload);
+          log('warn', `Auth request from ${event.payload.hostname} (${event.payload.fingerprint.slice(0, 20)}...)`);
           break;
         case 'GroupUpdated':
           store.updateGroup(event.payload);
+          log('info', `Group updated: ${event.payload.name} (${event.payload.members?.length ?? 0} members)`);
           break;
         case 'FileTransferProgress':
           store.updateTransfer(event.payload);
           break;
         case 'FileTransferComplete':
           store.removeTransfer(event.payload.transfer_id);
+          log('success', `Transfer complete: ${event.payload.filename || event.payload.transfer_id}`);
           break;
         case 'Error':
           store.setError(event.payload.message);
+          log('error', `Error: ${event.payload.message}`);
           break;
-        case 'DeviceList':
-          store.setPeers(event.payload.devices);
+        case 'DeviceList': {
+          const devs = event.payload.devices;
+          store.setPeers(devs);
+          const connected = devs.filter((d: any) => d.connected);
+          log('info', `Device list: ${devs.length} peers (${connected.length} connected)`);
           break;
-        case 'ArrangementUpdated':
-          store.setScreens(event.payload.screens);
+        }
+        case 'ArrangementUpdated': {
+          const screens = event.payload.screens;
+          store.setScreens(screens);
+          log('info', `Arrangement: ${screens.length} screens [${screens.map((s: any) => `${s.machine_id.slice(0, 8)}@(${s.x},${s.y})`).join(', ')}]`);
           break;
+        }
         case 'FocusChanged':
           store.setFocusState(event.payload.focus);
+          log('info', `Focus: ${event.payload.focus}`);
           break;
         case 'ShowDebugPanel':
           store.setSelectedDevice(store.status?.machine_id ?? null);
           break;
         case 'Pong':
-          // Connection alive.
           break;
       }
     });

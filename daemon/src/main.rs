@@ -758,6 +758,16 @@ async fn main() -> Result<()> {
                     }
 
                     PeerEvent::HandshakeFailed { address } => {
+                        // Address may be "mid=<machine_id>|<addr>" from auto-connect failures.
+                        // Extract machine_id to clear the connecting guard so retries can happen.
+                        if let Some(rest) = address.strip_prefix("mid=") {
+                            if let Some(pipe_pos) = rest.find('|') {
+                                let machine_id = &rest[..pipe_pos];
+                                if connecting.remove(machine_id) {
+                                    info!("Cleared connecting guard for {} after connect failure", machine_id);
+                                }
+                            }
+                        }
                         let ip = address.split(':').next().unwrap_or(&address).to_string();
                         let count = failed_handshakes.entry(ip.clone()).or_insert(0);
                         *count += 1;
@@ -1102,14 +1112,20 @@ async fn main() -> Result<()> {
                         {
                             connecting.insert(peer.machine_id.clone());
                             let mid = config.machine_id.clone();
+                            let peer_mid = peer.machine_id.clone();
                             let hn = hostname.clone();
                             let ptx = peer_event_tx.clone();
                             info!("Auto-connecting to discovered peer {} at {}", peer.hostname, address);
                             tokio::spawn(async move {
                                 if let Err(e) = net::client::connect_to_peer(
-                                    &address, &mid, &hn, screen_width, screen_height, ptx,
+                                    &address, &mid, &hn, screen_width, screen_height, ptx.clone(),
                                 ).await {
                                     warn!("Auto-connect to {} failed: {}", address, e);
+                                    // Signal coordinator so it clears the connecting guard
+                                    // and can retry on next mDNS discovery.
+                                    let _ = ptx.send(net::connection::PeerEvent::HandshakeFailed {
+                                        address: format!("mid={}|{}", peer_mid, address),
+                                    }).await;
                                 }
                             });
                         }

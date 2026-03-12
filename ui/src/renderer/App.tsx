@@ -4,6 +4,7 @@ import { useAppStore } from './store';
 import { ScreenArrangement } from './components/ScreenArrangement';
 import { DeviceDetail } from './components/DeviceDetail';
 import { AuthDialog } from './components/AuthDialog';
+import { EventLog } from './components/EventLog';
 
 export default function App() {
   const { connected } = useDaemonConnection();
@@ -30,6 +31,8 @@ export default function App() {
         </div>
         <DeviceDetail />
       </div>
+
+      <EventLog />
 
       {authRequests.length > 0 && <AuthDialog request={authRequests[0]} />}
     </div>
