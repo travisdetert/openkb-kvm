@@ -3,37 +3,78 @@ import { Tray, Menu, nativeImage, app, BrowserWindow } from 'electron';
 let tray: Tray | null = null;
 
 function createTrayIcon(): Electron.NativeImage {
-  // 22x22 is the standard macOS menu bar icon size (44x44 @2x).
-  const size = 22;
-  const canvas = Buffer.alloc(size * size * 4); // RGBA
+  // 36x36 @2x for crisp macOS menu bar rendering (18pt logical).
+  const size = 36;
+  const canvas = Buffer.alloc(size * size * 4);
 
-  // Draw a simple "K" shape as a placeholder icon.
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const idx = (y * size + x) * 4;
-      const inBounds = x >= 4 && x <= 18 && y >= 3 && y <= 19;
-      // Left vertical bar of K
-      const leftBar = x >= 5 && x <= 8;
-      // Diagonal strokes of K
-      const mid = 11; // vertical midpoint
-      const dy = y - 3 - (mid - 3);
-      const upperDiag = y < mid && Math.abs(x - 8 - (mid - y) * 0.7) < 2;
-      const lowerDiag = y >= mid && Math.abs(x - 8 - (y - mid) * 0.7) < 2;
-
-      if (inBounds && (leftBar || upperDiag || lowerDiag)) {
-        // White pixel (template image will adapt to light/dark mode).
-        canvas[idx] = 255;
-        canvas[idx + 1] = 255;
-        canvas[idx + 2] = 255;
-        canvas[idx + 3] = 255;
-      } else {
-        canvas[idx + 3] = 0; // transparent
-      }
-    }
+  function setPixel(x: number, y: number, alpha = 255) {
+    if (x < 0 || x >= size || y < 0 || y >= size) return;
+    const idx = (y * size + x) * 4;
+    canvas[idx] = 255;
+    canvas[idx + 1] = 255;
+    canvas[idx + 2] = 255;
+    canvas[idx + 3] = alpha;
   }
 
-  const img = nativeImage.createFromBuffer(canvas, { width: size, height: size });
-  img.setTemplateImage(true); // Adapts to macOS dark/light menu bar.
+  function rect(x1: number, y1: number, x2: number, y2: number) {
+    for (let x = x1; x <= x2; x++) { setPixel(x, y1); setPixel(x, y2); }
+    for (let y = y1; y <= y2; y++) { setPixel(x1, y); setPixel(x2, y); }
+  }
+
+  function fillRect(x1: number, y1: number, x2: number, y2: number, alpha = 255) {
+    for (let y = y1; y <= y2; y++)
+      for (let x = x1; x <= x2; x++) setPixel(x, y, alpha);
+  }
+
+  function hLine(x1: number, x2: number, y: number) {
+    for (let x = x1; x <= x2; x++) setPixel(x, y);
+  }
+
+  function vLine(x: number, y1: number, y2: number) {
+    for (let y = y1; y <= y2; y++) setPixel(x, y);
+  }
+
+  // Two monitors side by side with a cursor arrow between them.
+  // Left monitor: body outline with filled screen
+  rect(1, 6, 14, 20);            // monitor bezel
+  fillRect(3, 8, 12, 18, 90);    // screen fill (dim)
+  vLine(7, 21, 23);              // stand neck
+  hLine(5, 10, 24);              // stand base
+
+  // Right monitor
+  rect(21, 6, 34, 20);
+  fillRect(23, 8, 32, 18, 90);
+  vLine(27, 21, 23);
+  hLine(25, 30, 24);
+
+  // Cursor arrow in the center, pointing right — represents focus moving between screens
+  // Arrow shaft
+  hLine(16, 20, 13);
+  // Arrowhead
+  setPixel(20, 11);
+  setPixel(20, 12);
+  setPixel(20, 14);
+  setPixel(20, 15);
+  setPixel(21, 12);
+  setPixel(21, 14);
+  setPixel(22, 13);
+
+  // Small left-pointing arrow below (bidirectional)
+  hLine(15, 19, 17);
+  setPixel(15, 15);
+  setPixel(15, 16);
+  setPixel(15, 18);
+  setPixel(15, 19);
+  setPixel(14, 16);
+  setPixel(14, 18);
+  setPixel(13, 17);
+
+  const img = nativeImage.createFromBuffer(canvas, {
+    width: size,
+    height: size,
+    scaleFactor: 2.0,
+  });
+  img.setTemplateImage(true);
   return img;
 }
 
