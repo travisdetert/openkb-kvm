@@ -48,6 +48,11 @@ impl MacOSCapture {
     pub fn set_receiving_remote(&self, receiving: bool) {
         self.receiving_remote.store(receiving, Ordering::SeqCst);
     }
+
+    /// Get a clone of the grabbing flag to share with the injector.
+    pub fn grab_state(&self) -> Arc<AtomicBool> {
+        self.grabbing.clone()
+    }
 }
 
 impl InputCapture for MacOSCapture {
@@ -478,11 +483,20 @@ fn macos_button_to_button(button: u32) -> MouseButton {
 }
 
 /// macOS input injection using CGEvent.
-pub struct MacOSInjector;
+pub struct MacOSInjector {
+    grabbing: Arc<AtomicBool>,
+}
 
 impl MacOSInjector {
     pub fn new() -> Self {
-        Self
+        Self {
+            grabbing: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Create an injector that shares grab state with a capture instance.
+    pub fn with_grab_state(grabbing: Arc<AtomicBool>) -> Self {
+        Self { grabbing }
     }
 }
 
@@ -577,14 +591,20 @@ impl InputInjector for MacOSInjector {
     fn warp_cursor(&self, x: i32, y: i32) -> Result<()> {
         debug!("Warping cursor to ({}, {})", x, y);
         let point = CGPoint::new(x as f64, y as f64);
-        // Use CGWarpMouseCursorPosition instead of CGDisplayMoveCursorToPoint.
-        // CGDisplayMoveCursorToPoint re-shows the cursor, which breaks the hidden
-        // state during a grab. CGWarpMouseCursorPosition moves without showing.
         let result = unsafe {
             ffi::CGWarpMouseCursorPosition(point)
         };
         if result != 0 {
             return Err(anyhow::anyhow!("CGWarpMouseCursorPosition failed"));
+        }
+        // CGWarpMouseCursorPosition temporarily reconnects mouse and cursor,
+        // which can re-show a hidden cursor. Re-hide and re-disassociate
+        // to ensure the cursor stays invisible during a grab.
+        if self.grabbing.load(Ordering::SeqCst) {
+            unsafe {
+                ffi::CGAssociateMouseAndMouseCursorPosition(0);
+                ffi::CGDisplayHideCursor(CGDisplay::main().id);
+            }
         }
         Ok(())
     }

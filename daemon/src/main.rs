@@ -271,7 +271,8 @@ async fn main() -> Result<()> {
             warn!("Failed to start input capture: {}. Input sharing will not work.", e);
         }
         let rx = cap.take_reclaim_rx();
-        (Box::new(cap), Box::new(input::macos::MacOSInjector::new()), rx)
+        let grab_state = cap.grab_state();
+        (Box::new(cap), Box::new(input::macos::MacOSInjector::with_grab_state(grab_state)), rx)
     };
 
     #[cfg(target_os = "linux")]
