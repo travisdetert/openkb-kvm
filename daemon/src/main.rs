@@ -7,6 +7,7 @@ mod group;
 mod input;
 mod ipc;
 mod net;
+mod platform;
 mod screen;
 mod security;
 mod transfer;
@@ -20,7 +21,6 @@ use clap::Parser;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
-use clipboard::{ClipboardChangeEvent, ClipboardManager, ClipboardWatcher};
 use config::Config;
 use discovery::service::{DiscoveryEvent, DiscoveryService};
 use input::types::InputEvent;
@@ -30,6 +30,7 @@ use ipc::IpcServer;
 use net::connection::{PeerConnectionHandle, PeerEvent};
 use net::protocol::WireMessage;
 use net::server::PeerServer;
+use platform::PlatformEvent;
 use screen::arrangement::ScreenArrangement;
 use screen::edge::detect_edge_hit;
 use transfer::progress::TransferProgress;
@@ -149,27 +150,9 @@ async fn main() -> Result<()> {
         .map(|h| h.to_string_lossy().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
 
-    // Detect actual screen size.
-    #[cfg(target_os = "macos")]
-    let (screen_width, screen_height) = {
-        let tmp_injector = input::macos::MacOSInjector::new();
-        use input::inject::InputInjector;
-        tmp_injector.screen_size().unwrap_or((config.screen_width, config.screen_height))
-    };
-    #[cfg(target_os = "linux")]
-    let (screen_width, screen_height) = {
-        let tmp_injector = input::linux::LinuxInjector::new();
-        use input::inject::InputInjector;
-        tmp_injector.screen_size().unwrap_or((config.screen_width, config.screen_height))
-    };
-    #[cfg(target_os = "windows")]
-    let (screen_width, screen_height) = {
-        let tmp_injector = input::windows::WindowsInjector::new();
-        use input::inject::InputInjector;
-        tmp_injector.screen_size().unwrap_or((config.screen_width, config.screen_height))
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    let (screen_width, screen_height) = (config.screen_width, config.screen_height);
+    // Create platform adapter (encapsulates all OS-specific behavior).
+    let mut platform = platform::create_adapter();
+    let (screen_width, screen_height) = platform.screen_size();
 
     // Initialize input translator for cross-platform shortcut mapping.
     let source_model = match config.source_model.as_str() {
@@ -195,8 +178,9 @@ async fn main() -> Result<()> {
     // Channel for peer events → coordinator.
     let (peer_event_tx, mut peer_event_rx) = mpsc::channel(256);
 
-    // Channel for captured input events → coordinator.
-    let (input_event_tx, mut input_event_rx) = mpsc::channel::<InputEvent>(1024);
+    // Start platform adapter (input capture, clipboard watcher).
+    let mut platform_rx = platform.start()
+        .expect("Failed to start platform adapter");
 
     // Start IPC server.
     let ipc_server = IpcServer::new(config.ipc_socket_path.clone(), ui_request_tx);
@@ -260,56 +244,8 @@ async fn main() -> Result<()> {
         info!("mDNS discovery disabled");
     }
 
-    // Start input capture and injector (platform-specific construction, trait object usage).
-    use input::capture::InputCapture;
-    use input::inject::InputInjector;
-
-    #[cfg(target_os = "macos")]
-    let (mut capture, injector, mut reclaim_rx): (Box<dyn InputCapture>, Box<dyn InputInjector>, Option<mpsc::Receiver<()>>) = {
-        let mut cap = input::macos::MacOSCapture::new();
-        if let Err(e) = cap.start(input_event_tx) {
-            warn!("Failed to start input capture: {}. Input sharing will not work.", e);
-        }
-        let rx = cap.take_reclaim_rx();
-        let grab_state = cap.grab_state();
-        (Box::new(cap), Box::new(input::macos::MacOSInjector::with_grab_state(grab_state)), rx)
-    };
-
-    #[cfg(target_os = "linux")]
-    let (mut capture, injector, mut reclaim_rx): (Box<dyn InputCapture>, Box<dyn InputInjector>, Option<mpsc::Receiver<()>>) = {
-        let mut cap = input::linux::LinuxCapture::new();
-        if let Err(e) = cap.start(input_event_tx) {
-            warn!("Failed to start input capture: {}. Input sharing will not work.", e);
-        }
-        (Box::new(cap), Box::new(input::linux::LinuxInjector::new()), None)
-    };
-
-    #[cfg(target_os = "windows")]
-    let (mut capture, injector, mut reclaim_rx): (Box<dyn InputCapture>, Box<dyn InputInjector>, Option<mpsc::Receiver<()>>) = {
-        let mut cap = input::windows::WindowsCapture::new();
-        if let Err(e) = cap.start(input_event_tx) {
-            warn!("Failed to start input capture: {}. Input sharing will not work.", e);
-        }
-        (Box::new(cap), Box::new(input::windows::WindowsInjector::new()), None)
-    };
-
-    // Initialize clipboard manager and watcher.
-    let (clipboard_event_tx, mut clipboard_event_rx) = mpsc::channel::<ClipboardChangeEvent>(64);
-    let clipboard_manager = match ClipboardManager::new() {
-        Ok(cm) => {
-            info!("Clipboard manager initialized");
-            Some(std::sync::Arc::new(cm))
-        }
-        Err(e) => {
-            warn!("Failed to initialize clipboard: {}. Clipboard sharing disabled.", e);
-            None
-        }
-    };
-    let clipboard_watcher = ClipboardWatcher::new();
-    if clipboard_manager.is_some() {
-        clipboard_watcher.start(clipboard_event_tx);
-        info!("Clipboard watcher started (250ms polling)");
-    }
+    // Note: input capture, clipboard watcher, and focus reclaim detection are all
+    // handled by the platform adapter — started above via platform.start().
 
     // Coordinator state.
     let peers = handler.peers();
@@ -416,13 +352,13 @@ async fn main() -> Result<()> {
                             if let FocusState::Remote(ref id) = focus {
                                 if id == &machine_id {
                                     set_focus!(focus, FocusState::Local, broadcast_tx);
-                                    let _ = capture.release();
+                                    let _ = platform.release();
                                     info!("Focus returned to local (peer disconnected)");
                                 }
                             }
                             if controlled_by.as_ref() == Some(&machine_id) {
                                 controlled_by = None;
-                                capture.set_receiving_remote(false);
+                                platform.set_receiving_remote(false);
                             }
                             peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id }).await;
@@ -440,7 +376,7 @@ async fn main() -> Result<()> {
                             let _ = handle.send(WireMessage::RestartRequest).await;
                         }
                         info!("Restart request sent to {} peers, re-execing self", connections.len());
-                        let _ = capture.release();
+                        let _ = platform.release();
                         let _ = std::fs::remove_file(&config.ipc_socket_path);
                         remove_pid_file();
                         restart_daemon();
@@ -519,7 +455,7 @@ async fn main() -> Result<()> {
                         }
 
                         // Clipboard disabled.
-                        if clipboard_manager.is_none() {
+                        if !platform.clipboard_available() {
                             warnings.push("Clipboard sharing disabled — initialization failed".to_string());
                         }
 
@@ -569,7 +505,7 @@ async fn main() -> Result<()> {
                             peer_health,
                             uptime_secs: uptime,
                             focus_state: focus_str,
-                            clipboard_active: clipboard_manager.is_some(),
+                            clipboard_active: platform.clipboard_available(),
                             discovery_active: discovery_rx.is_some(),
                             listen_port: config.listen_port,
                             tls_fingerprint: fingerprint.clone(),
@@ -857,13 +793,13 @@ async fn main() -> Result<()> {
                             if let FocusState::Remote(ref id) = focus {
                                 if id == &machine_id {
                                     set_focus!(focus, FocusState::Local, broadcast_tx);
-                                    let _ = capture.release();
+                                    let _ = platform.release();
                                     info!("Focus returned to local (peer disconnected)");
                                 }
                             }
                             if controlled_by.as_ref() == Some(&machine_id) {
                                 controlled_by = None;
-                                capture.set_receiving_remote(false);
+                                platform.set_receiving_remote(false);
                             }
 
                             // Clean up file transfers for this peer.
@@ -955,7 +891,7 @@ async fn main() -> Result<()> {
                                 let translated = input::compat::translate_input_event(
                                     input_event, &translator, source_model, target_platform,
                                 );
-                                if let Err(e) = injector.inject(&translated) {
+                                if let Err(e) = platform.inject(&translated) {
                                     warn!("Failed to inject input: {}", e);
                                 }
                             }
@@ -963,11 +899,9 @@ async fn main() -> Result<()> {
                                 info!("FocusEnter from {} at ({}, {})", machine_id, x, y);
                                 // Write clipboard from peer if included.
                                 if let Some(ref content) = clipboard {
-                                    if let Some(ref cm) = clipboard_manager {
-                                        clipboard_watcher.suppress_next(content);
-                                        if let Err(e) = cm.write_content(content) {
-                                            warn!("Failed to write FocusEnter clipboard: {}", e);
-                                        }
+                                    platform.suppress_clipboard_echo(content);
+                                    if let Err(e) = platform.write_clipboard(content) {
+                                        warn!("Failed to write FocusEnter clipboard: {}", e);
                                     }
                                 }
                                 // Peer is sending us focus - we become the active machine.
@@ -976,18 +910,14 @@ async fn main() -> Result<()> {
                                 // Warp cursor and release grab BEFORE enabling reclaim detection.
                                 // The warp generates a mouse event that would falsely trigger
                                 // reclaim if receiving_remote were already set.
-                                let _ = injector.warp_cursor(x, y);
-                                let _ = capture.release();
+                                let _ = platform.warp_cursor(x, y);
+                                let _ = platform.release();
                                 last_edge_transition = Instant::now();
                                 // Delay to let warp + release mouse events drain through
                                 // the event tap before arming reclaim detection.
                                 tokio::time::sleep(Duration::from_millis(100)).await;
-                                capture.set_receiving_remote(true);
-                                #[cfg(target_os = "macos")]
-                                {
-                                    input::visual::flash_screen();
-                                    input::visual::enlarge_cursor_briefly();
-                                }
+                                platform.set_receiving_remote(true);
+                                platform.on_focus_arrived();
                                 info!("Focus received from {} - now controlling locally (controlled_by set)", machine_id);
                             }
                             WireMessage::FocusReclaim => {
@@ -997,13 +927,9 @@ async fn main() -> Result<()> {
                                 if let FocusState::Remote(ref target_id) = focus {
                                     if target_id == &machine_id {
                                         set_focus!(focus, FocusState::Local, broadcast_tx);
-                                        let _ = capture.release();
+                                        let _ = platform.release();
                                         last_edge_transition = Instant::now();
-                                        #[cfg(target_os = "macos")]
-                                        {
-                                            input::visual::flash_screen();
-                                            input::visual::enlarge_cursor_briefly();
-                                        }
+                                        platform.on_focus_arrived();
                                         info!("Focus returned to local (remote user reclaimed)");
                                     }
                                 }
@@ -1013,7 +939,7 @@ async fn main() -> Result<()> {
                             }
                             WireMessage::RestartRequest => {
                                 info!("RestartRequest received from peer {} — re-execing", machine_id);
-                                let _ = capture.release();
+                                let _ = platform.release();
                                 let _ = std::fs::remove_file(&config.ipc_socket_path);
                                 remove_pid_file();
                                 restart_daemon();
@@ -1025,11 +951,9 @@ async fn main() -> Result<()> {
                             WireMessage::ClipboardUpdate { content } => {
                                 debug!("ClipboardUpdate from peer {}", machine_id);
                                 // Write to local clipboard with echo suppression.
-                                if let Some(ref cm) = clipboard_manager {
-                                    clipboard_watcher.suppress_next(&content);
-                                    if let Err(e) = cm.write_content(&content) {
-                                        warn!("Failed to write clipboard from peer: {}", e);
-                                    }
+                                platform.suppress_clipboard_echo(&content);
+                                if let Err(e) = platform.write_clipboard(&content) {
+                                    warn!("Failed to write clipboard from peer: {}", e);
                                 }
                                 // Re-broadcast to other peers (mesh propagation).
                                 for (peer_id, handle) in connections.iter() {
@@ -1409,73 +1333,62 @@ async fn main() -> Result<()> {
                 }
             }
 
-            // Input events from local capture.
-            Some(input_event) = input_event_rx.recv() => {
-                match &focus {
-                    FocusState::Local => {
-                        // Local focus: input events are processed locally (nothing to do).
-                    }
-                    FocusState::Remote(target_id) => {
-                        // Forward input to remote peer.
-                        if let Some(handle) = connections.get(target_id) {
-                            match &input_event {
-                                InputEvent::KeyDown { keycode, .. } => {
-                                    debug!("Forwarding KeyDown(keycode={}) to {}", keycode, target_id);
-                                }
-                                InputEvent::KeyUp { keycode, .. } => {
-                                    debug!("Forwarding KeyUp(keycode={}) to {}", keycode, target_id);
-                                }
-                                InputEvent::ModifierChange { modifiers } => {
-                                    debug!("Forwarding ModifierChange({:?}) to {}", modifiers, target_id);
-                                }
-                                _ => {}
+            // Platform events (input capture, focus reclaim, clipboard changes).
+            Some(event) = platform_rx.recv() => {
+                match event {
+                    PlatformEvent::InputCaptured(input_event) => {
+                        match &focus {
+                            FocusState::Local => {
+                                // Local focus: input events are processed locally (nothing to do).
                             }
-                            let _ = handle.send(WireMessage::Input(input_event)).await;
+                            FocusState::Remote(target_id) => {
+                                // Forward input to remote peer.
+                                if let Some(handle) = connections.get(target_id) {
+                                    match &input_event {
+                                        InputEvent::KeyDown { keycode, .. } => {
+                                            debug!("Forwarding KeyDown(keycode={}) to {}", keycode, target_id);
+                                        }
+                                        InputEvent::KeyUp { keycode, .. } => {
+                                            debug!("Forwarding KeyUp(keycode={}) to {}", keycode, target_id);
+                                        }
+                                        InputEvent::ModifierChange { modifiers } => {
+                                            debug!("Forwarding ModifierChange({:?}) to {}", modifiers, target_id);
+                                        }
+                                        _ => {}
+                                    }
+                                    let _ = handle.send(WireMessage::Input(input_event)).await;
+                                }
+                            }
                         }
                     }
-                }
-            }
-
-            // Physical input detected while a remote peer is controlling us.
-            // Send FocusReclaim to tell the controller to release its grab.
-            Some(()) = async {
-                match reclaim_rx.as_mut() {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if let Some(ref controller_id) = controlled_by {
-                    info!("Local physical input detected - sending FocusReclaim to {}", controller_id);
-                    if let Some(handle) = connections.get(controller_id) {
-                        let _ = handle.send(WireMessage::FocusReclaim).await;
+                    PlatformEvent::FocusReclaimed => {
+                        if let Some(ref controller_id) = controlled_by {
+                            info!("Local physical input detected - sending FocusReclaim to {}", controller_id);
+                            if let Some(handle) = connections.get(controller_id) {
+                                let _ = handle.send(WireMessage::FocusReclaim).await;
+                            }
+                            controlled_by = None;
+                            last_edge_transition = Instant::now();
+                        }
                     }
-                    controlled_by = None;
-                    last_edge_transition = Instant::now();
-                }
-            }
-
-            // Local clipboard changes — broadcast to all peers.
-            Some(event) = clipboard_event_rx.recv() => {
-                debug!("Broadcasting clipboard change to {} peers", connections.len());
-                for handle in connections.values() {
-                    let _ = handle.send(WireMessage::ClipboardUpdate {
-                        content: event.content.clone(),
-                    }).await;
+                    PlatformEvent::ClipboardChanged(content) => {
+                        debug!("Broadcasting clipboard change to {} peers", connections.len());
+                        for handle in connections.values() {
+                            let _ = handle.send(WireMessage::ClipboardUpdate {
+                                content: content.clone(),
+                            }).await;
+                        }
+                    }
                 }
             }
 
             // Edge detection polling + cursor keep-hidden.
             _ = edge_check_interval.tick() => {
                 // While focus is remote, keep the cursor hidden every tick.
-                // macOS can re-show the cursor due to warps, system events, etc.
-                // Brute-forcing it every 16ms is cheap and bulletproof.
+                // The platform adapter handles OS-specific behavior (e.g., macOS
+                // re-shows cursor after CGWarp, so it needs periodic re-hide).
                 if let FocusState::Remote(_) = &focus {
-                    if capture.is_grabbing() {
-                        #[cfg(target_os = "macos")]
-                        unsafe {
-                            input::macos::rehide_cursor();
-                        }
-                    }
+                    platform.on_grab_tick();
                 }
 
                 if let FocusState::Local = &focus {
@@ -1494,7 +1407,7 @@ async fn main() -> Result<()> {
                         continue;
                     }
 
-                    if let Ok((cx, cy)) = injector.cursor_position() {
+                    if let Ok((cx, cy)) = platform.cursor_position() {
                         // Log arrangement state periodically for debugging (every ~5s = 300 ticks at 16ms).
                         static EDGE_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                         let tick = EDGE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1533,9 +1446,7 @@ async fn main() -> Result<()> {
 
                                 // Send FocusEnter to target peer with current clipboard.
                                 if let Some(handle) = connections.get(&hit.target_machine_id) {
-                                    let clip = clipboard_manager
-                                        .as_ref()
-                                        .and_then(|cm| cm.read_content().ok().flatten());
+                                    let clip = platform.read_clipboard().ok().flatten();
                                     match handle.send(WireMessage::FocusEnter {
                                         x: hit.entry_x,
                                         y: hit.entry_y,
@@ -1551,25 +1462,24 @@ async fn main() -> Result<()> {
                                 // Transition to Remote focus.
                                 set_focus!(focus, FocusState::Remote(hit.target_machine_id.clone()), broadcast_tx);
                                 controlled_by = None;
-                                capture.set_receiving_remote(false);
+                                platform.set_receiving_remote(false);
                                 last_edge_transition = Instant::now();
 
                                 // Grab input FIRST to hide cursor and freeze mouse position,
                                 // then warp to center so the cursor doesn't flash at the edge.
-                                let _ = capture.grab();
+                                let _ = platform.grab();
 
                                 let local_screen = arrangement.screens.get(&config.machine_id);
                                 if let Some(ls) = local_screen {
                                     let warp_x = ls.x + ls.width as i32 / 2;
                                     let warp_y = ls.y + ls.height as i32 / 2;
-                                    let _ = injector.warp_cursor(warp_x, warp_y);
+                                    let _ = platform.warp_cursor(warp_x, warp_y);
                                 }
 
                                 // Release all modifier keys on the remote to prevent stuck keys.
                                 if let Some(handle) = connections.get(&hit.target_machine_id) {
                                     let mods = input::types::Modifiers::default();
-                                    for keycode in [56u16, 60, 59, 62, 55, 54, 58, 61] {
-                                        // Left/Right: Shift, Control, Command, Option (macOS keycodes)
+                                    for keycode in platform.modifier_release_keycodes() {
                                         let _ = handle.send(WireMessage::Input(
                                             InputEvent::KeyUp { keycode, modifiers: mods }
                                         )).await;
@@ -1599,7 +1509,7 @@ async fn main() -> Result<()> {
                 // Safety: detect if the escape hotkey force-released the grab while
                 // we still think focus is remote. Sync coordinator state.
                 if let FocusState::Remote(ref _target_id) = focus {
-                    if !capture.is_grabbing() {
+                    if !platform.is_grabbing() {
                         warn!("Grab was force-released (escape hotkey) - returning focus to local");
                         set_focus!(focus, FocusState::Local, broadcast_tx);
                         last_edge_transition = Instant::now();
@@ -1616,14 +1526,14 @@ async fn main() -> Result<()> {
                         );
                         set_focus!(focus, FocusState::Local, broadcast_tx);
                         last_edge_transition = Instant::now();
-                        let _ = capture.release();
+                        let _ = platform.release();
 
                         // Warp cursor to center to prevent immediate re-trigger.
                         let local_screen = arrangement.screens.get(&config.machine_id);
                         if let Some(ls) = local_screen {
                             let warp_x = ls.x + ls.width as i32 / 2;
                             let warp_y = ls.y + ls.height as i32 / 2;
-                            let _ = injector.warp_cursor(warp_x, warp_y);
+                            let _ = platform.warp_cursor(warp_x, warp_y);
                         }
                     }
                 }
@@ -1641,7 +1551,7 @@ async fn main() -> Result<()> {
                         if let FocusState::Remote(ref id) = focus {
                             if id == &machine_id {
                                 set_focus!(focus, FocusState::Local, broadcast_tx);
-                                let _ = capture.release();
+                                let _ = platform.release();
                                 info!("Focus returned to local (peer timed out)");
                             }
                         }
@@ -1680,7 +1590,7 @@ async fn main() -> Result<()> {
             _ = tokio::signal::ctrl_c() => {
                 info!("Shutting down...");
                 // Always release grab before exiting to prevent stuck input.
-                let _ = capture.release();
+                let _ = platform.release();
                 let _ = std::fs::remove_file(&config.ipc_socket_path);
                 remove_pid_file();
                 break;

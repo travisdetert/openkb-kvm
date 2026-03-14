@@ -1,10 +1,11 @@
+pub mod clipboard;
 pub mod config;
-pub mod ipc;
-pub mod input;
-pub mod net;
 pub mod discovery;
 pub mod group;
+pub mod input;
+pub mod ipc;
+pub mod net;
+pub mod platform;
 pub mod screen;
-pub mod transfer;
 pub mod security;
-pub mod clipboard;
+pub mod transfer;
