@@ -120,6 +120,12 @@ impl InputCapture for MacOSCapture {
     }
 }
 
+/// Continuously re-hide the cursor. Called every 16ms while grabbing.
+/// Counteracts any macOS behavior that silently re-shows the cursor.
+pub unsafe fn rehide_cursor() {
+    ffi::CGDisplayHideCursor(CGDisplay::main().id);
+}
+
 // Raw FFI declarations for CGEventTap functions not exposed by core-graphics 0.24.
 mod ffi {
     use core_foundation::mach_port::CFMachPortRef;

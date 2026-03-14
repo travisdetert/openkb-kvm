@@ -1464,8 +1464,20 @@ async fn main() -> Result<()> {
                 }
             }
 
-            // Edge detection polling (when focus is local and not controlled by a remote peer).
+            // Edge detection polling + cursor keep-hidden.
             _ = edge_check_interval.tick() => {
+                // While focus is remote, keep the cursor hidden every tick.
+                // macOS can re-show the cursor due to warps, system events, etc.
+                // Brute-forcing it every 16ms is cheap and bulletproof.
+                if let FocusState::Remote(_) = &focus {
+                    if capture.is_grabbing() {
+                        #[cfg(target_os = "macos")]
+                        unsafe {
+                            input::macos::rehide_cursor();
+                        }
+                    }
+                }
+
                 if let FocusState::Local = &focus {
                     // Skip edge detection when a remote peer is controlling us —
                     // cursor movement is coming from them, not from the local user.
