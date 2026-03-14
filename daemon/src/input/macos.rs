@@ -77,6 +77,9 @@ impl InputCapture for MacOSCapture {
     }
 
     fn grab(&mut self) -> Result<()> {
+        if self.grabbing.load(Ordering::SeqCst) {
+            return Ok(()); // Already grabbing — avoid double hide
+        }
         self.grabbing.store(true, Ordering::SeqCst);
         unsafe {
             ffi::CGAssociateMouseAndMouseCursorPosition(0);
@@ -87,6 +90,9 @@ impl InputCapture for MacOSCapture {
     }
 
     fn release(&mut self) -> Result<()> {
+        if !self.grabbing.load(Ordering::SeqCst) {
+            return Ok(()); // Not grabbing — avoid unbalanced show
+        }
         self.grabbing.store(false, Ordering::SeqCst);
         unsafe {
             ffi::CGDisplayShowCursor(CGDisplay::main().id);
@@ -155,6 +161,7 @@ mod ffi {
         pub fn CGDisplayHideCursor(display: u32) -> i32;
         pub fn CGDisplayShowCursor(display: u32) -> i32;
         pub fn CGAssociateMouseAndMouseCursorPosition(connected: i32) -> i32;
+        pub fn CGWarpMouseCursorPosition(point: core_graphics::geometry::CGPoint) -> i32;
     }
 }
 
@@ -570,11 +577,14 @@ impl InputInjector for MacOSInjector {
     fn warp_cursor(&self, x: i32, y: i32) -> Result<()> {
         debug!("Warping cursor to ({}, {})", x, y);
         let point = CGPoint::new(x as f64, y as f64);
+        // Use CGWarpMouseCursorPosition instead of CGDisplayMoveCursorToPoint.
+        // CGDisplayMoveCursorToPoint re-shows the cursor, which breaks the hidden
+        // state during a grab. CGWarpMouseCursorPosition moves without showing.
         let result = unsafe {
-            core_graphics::display::CGDisplayMoveCursorToPoint(CGDisplay::main().id, point)
+            ffi::CGWarpMouseCursorPosition(point)
         };
         if result != 0 {
-            return Err(anyhow::anyhow!("CGDisplayMoveCursorToPoint failed"));
+            return Err(anyhow::anyhow!("CGWarpMouseCursorPosition failed"));
         }
         Ok(())
     }

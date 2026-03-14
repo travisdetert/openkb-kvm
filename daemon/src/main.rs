@@ -972,11 +972,16 @@ async fn main() -> Result<()> {
                                 // Peer is sending us focus - we become the active machine.
                                 set_focus!(focus, FocusState::Local, broadcast_tx);
                                 controlled_by = Some(machine_id.clone());
-                                capture.set_receiving_remote(true);
-                                // Coordinates are target-local, use directly.
+                                // Warp cursor and release grab BEFORE enabling reclaim detection.
+                                // The warp generates a mouse event that would falsely trigger
+                                // reclaim if receiving_remote were already set.
                                 let _ = injector.warp_cursor(x, y);
                                 let _ = capture.release();
                                 last_edge_transition = Instant::now();
+                                // Delay to let warp + release mouse events drain through
+                                // the event tap before arming reclaim detection.
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                                capture.set_receiving_remote(true);
                                 #[cfg(target_os = "macos")]
                                 {
                                     input::visual::flash_screen();
@@ -1458,9 +1463,15 @@ async fn main() -> Result<()> {
                 }
             }
 
-            // Edge detection polling (when focus is local).
+            // Edge detection polling (when focus is local and not controlled by a remote peer).
             _ = edge_check_interval.tick() => {
                 if let FocusState::Local = &focus {
+                    // Skip edge detection when a remote peer is controlling us —
+                    // cursor movement is coming from them, not from the local user.
+                    if controlled_by.is_some() {
+                        continue;
+                    }
+
                     if connections.is_empty() {
                         continue;
                     }
@@ -1530,16 +1541,16 @@ async fn main() -> Result<()> {
                                 capture.set_receiving_remote(false);
                                 last_edge_transition = Instant::now();
 
-                                // Warp cursor back from edge to prevent getting stuck.
+                                // Grab input FIRST to hide cursor and freeze mouse position,
+                                // then warp to center so the cursor doesn't flash at the edge.
+                                let _ = capture.grab();
+
                                 let local_screen = arrangement.screens.get(&config.machine_id);
                                 if let Some(ls) = local_screen {
                                     let warp_x = ls.x + ls.width as i32 / 2;
                                     let warp_y = ls.y + ls.height as i32 / 2;
                                     let _ = injector.warp_cursor(warp_x, warp_y);
                                 }
-
-                                // Grab input to suppress local events.
-                                let _ = capture.grab();
 
                                 // Release all modifier keys on the remote to prevent stuck keys.
                                 if let Some(handle) = connections.get(&hit.target_machine_id) {
