@@ -30,6 +30,10 @@ pub struct Config {
     pub screen_height: u32,
     #[serde(default)]
     pub saved_screens: Vec<SavedScreen>,
+    #[serde(default = "default_download_dir")]
+    pub download_dir: String,
+    #[serde(default = "default_source_model")]
+    pub source_model: String,
 }
 
 impl Default for Config {
@@ -42,6 +46,8 @@ impl Default for Config {
             screen_width: 1920,
             screen_height: 1080,
             saved_screens: Vec::new(),
+            download_dir: default_download_dir(),
+            source_model: default_source_model(),
         }
     }
 }
@@ -136,6 +142,17 @@ fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
+fn default_download_dir() -> String {
+    dirs::download_dir()
+        .unwrap_or_else(|| PathBuf::from("~/Downloads"))
+        .to_string_lossy()
+        .to_string()
+}
+
+fn default_source_model() -> String {
+    "macos".to_string()
+}
+
 fn default_socket_path() -> String {
     let runtime_dir = dirs::runtime_dir()
         .or_else(|| std::env::var("TMPDIR").ok().map(PathBuf::from))
@@ -161,6 +178,8 @@ mod tests {
             screen_width: 1920,
             screen_height: 1080,
             saved_screens: Vec::new(),
+            download_dir: "/tmp/downloads".to_string(),
+            source_model: "macos".to_string(),
         }
     }
 
@@ -327,5 +346,90 @@ mod tests {
         assert_eq!(arr.edit_epoch_counter, 0);
         cfg.apply_saved_screens(&mut arr);
         assert_eq!(arr.edit_epoch_counter, 10);
+    }
+
+    // --- Config serde & defaults ---
+
+    #[test]
+    fn config_default_values() {
+        let cfg = Config::default();
+        assert_eq!(cfg.listen_port, 29800);
+        assert_eq!(cfg.screen_width, 1920);
+        assert_eq!(cfg.screen_height, 1080);
+        assert!(cfg.group_id.is_none());
+        assert!(cfg.saved_screens.is_empty());
+        assert!(!cfg.machine_id.is_empty());
+    }
+
+    #[test]
+    fn config_serde_roundtrip() {
+        let mut cfg = make_config("test-machine");
+        cfg.saved_screens.push(SavedScreen {
+            machine_id: "peer".to_string(),
+            x: 1920, y: 0, width: 2560, height: 1440,
+            edit_epoch: 5, writer_id: "editor".to_string(), timestamp: 12345,
+        });
+        let toml_str = toml::to_string_pretty(&cfg).unwrap();
+        let deserialized: Config = toml::from_str(&toml_str).unwrap();
+
+        assert_eq!(deserialized.machine_id, "test-machine");
+        assert_eq!(deserialized.listen_port, 29800);
+        assert_eq!(deserialized.saved_screens.len(), 1);
+        assert_eq!(deserialized.saved_screens[0].edit_epoch, 5);
+        assert_eq!(deserialized.saved_screens[0].writer_id, "editor");
+    }
+
+    #[test]
+    fn config_serde_missing_optional_fields() {
+        // Minimal TOML without saved_screens, group_id, or CRDT fields
+        let toml_str = r#"
+machine_id = "test"
+listen_port = 29800
+ipc_socket_path = "/tmp/test.sock"
+screen_width = 1920
+screen_height = 1080
+
+[[saved_screens]]
+machine_id = "peer"
+x = 100
+y = 200
+width = 1920
+height = 1080
+"#;
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert!(cfg.group_id.is_none());
+        assert_eq!(cfg.saved_screens.len(), 1);
+        // CRDT fields default to 0/empty when missing
+        assert_eq!(cfg.saved_screens[0].edit_epoch, 0);
+        assert_eq!(cfg.saved_screens[0].writer_id, "");
+        assert_eq!(cfg.saved_screens[0].timestamp, 0);
+    }
+
+    #[test]
+    fn update_then_apply_roundtrip() {
+        let mut cfg = make_config("local");
+        let arr = make_arrangement(vec![
+            make_screen("local", 0, 0),
+            {
+                let mut s = make_screen("peer", 1920, 0);
+                s.edit_epoch = 3;
+                s.writer_id = "user".to_string();
+                s.timestamp = 500;
+                s
+            },
+        ]);
+
+        cfg.update_saved_screens(&arr);
+
+        // Now create a fresh arrangement with just the peer at a different position
+        let mut new_arr = make_arrangement(vec![
+            make_screen("local", 0, 0),
+            make_screen("peer", 0, 0), // wrong position, will be overwritten
+        ]);
+        cfg.apply_saved_screens(&mut new_arr);
+
+        let restored = new_arr.screens.get("peer").unwrap();
+        assert_eq!(restored.x, 1920);
+        assert_eq!(restored.edit_epoch, 3);
     }
 }

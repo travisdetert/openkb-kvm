@@ -29,6 +29,7 @@ futures = "0.3"
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 foreign-types-shared = "0.3"
+openkb-core = { path = "../openkb-os-compatibility-layer/crates/openkb-core" }
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]

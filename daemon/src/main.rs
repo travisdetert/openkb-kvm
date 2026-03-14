@@ -32,6 +32,9 @@ use net::protocol::WireMessage;
 use net::server::PeerServer;
 use screen::arrangement::ScreenArrangement;
 use screen::edge::detect_edge_hit;
+use transfer::progress::TransferProgress;
+use transfer::receiver::FileReceiver;
+use transfer::sender::{prepare_file, FileChunkReader};
 
 #[derive(Parser, Debug)]
 #[command(name = "openkb-kvm", about = "Cross-platform keyboard/mouse sharing daemon")]
@@ -167,6 +170,16 @@ async fn main() -> Result<()> {
     };
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let (screen_width, screen_height) = (config.screen_width, config.screen_height);
+
+    // Initialize input translator for cross-platform shortcut mapping.
+    let source_model = match config.source_model.as_str() {
+        "windows" => openkb_core::SourceModel::Windows,
+        _ => openkb_core::SourceModel::MacOS,
+    };
+    let mappings = openkb_core::mapping::embedded_mappings();
+    let translator_config = openkb_core::Config::default_for_model(source_model);
+    let target_platform = translator_config.target_platform;
+    let translator = openkb_core::Translator::for_current_platform(translator_config, mappings);
 
     info!(
         "OpenKB-KVM daemon starting (machine_id={}, hostname={}, port={}, screen={}x{})",
@@ -321,6 +334,10 @@ async fn main() -> Result<()> {
     let daemon_start = Instant::now();
     let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
     let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
+
+    // File transfer state.
+    let mut active_sends: HashMap<String, (String, PathBuf, TransferProgress)> = HashMap::new(); // transfer_id → (peer_id, file_path, progress)
+    let mut active_receives: HashMap<String, (String, FileReceiver, TransferProgress)> = HashMap::new(); // transfer_id → (peer_id, receiver, progress)
 
     // Add local screen to arrangement. Use the max edit_epoch from ALL
     // saved screens so the local screen is part of the same user-edited
@@ -596,6 +613,62 @@ async fn main() -> Result<()> {
                             let _ = handle.send(layout_msg.clone()).await;
                         }
                     }
+                    UiRequest::SendFile { peer_id, path } => {
+                        let file_path = PathBuf::from(&path);
+                        if !file_path.exists() {
+                            let _ = broadcast_tx.send(DaemonEvent::Error {
+                                message: format!("File not found: {}", path),
+                            }).await;
+                        } else if let Some(handle) = connections.get(peer_id) {
+                            let transfer_id = uuid::Uuid::new_v4().to_string();
+                            let tid = transfer_id.clone();
+                            let fp = file_path.clone();
+                            let btx = broadcast_tx.clone();
+                            let wire_tx = handle.write_tx.clone();
+
+                            // Spawn file preparation + send offer in background.
+                            tokio::spawn(async move {
+                                match prepare_file(&fp).await {
+                                    Ok((filename, size, sha256)) => {
+                                        let offer = WireMessage::FileOffer {
+                                            transfer_id: tid.clone(),
+                                            filename: filename.clone(),
+                                            size,
+                                            sha256,
+                                        };
+                                        if let Err(e) = wire_tx.send(offer).await {
+                                            warn!("Failed to send FileOffer: {}", e);
+                                            return;
+                                        }
+                                        let _ = btx.send(DaemonEvent::FileTransferProgress {
+                                            transfer_id: tid,
+                                            filename,
+                                            bytes_sent: 0,
+                                            bytes_total: size,
+                                        }).await;
+                                    }
+                                    Err(e) => {
+                                        let _ = btx.send(DaemonEvent::Error {
+                                            message: format!("Failed to prepare file: {}", e),
+                                        }).await;
+                                    }
+                                }
+                            });
+
+                            let progress = TransferProgress::new(
+                                transfer_id.clone(),
+                                file_path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                                0, // size unknown until prepare_file completes
+                            );
+                            let tid_short = transfer_id.split('-').next().unwrap_or("").to_string();
+                            active_sends.insert(transfer_id, (peer_id.clone(), file_path, progress));
+                            info!("Initiated file transfer {} to peer {}", tid_short, peer_id);
+                        } else {
+                            let _ = broadcast_tx.send(DaemonEvent::Error {
+                                message: format!("Peer not connected: {}", peer_id),
+                            }).await;
+                        }
+                    }
                     _ => {
                         handler.handle(request).await;
                     }
@@ -792,6 +865,30 @@ async fn main() -> Result<()> {
                                 capture.set_receiving_remote(false);
                             }
 
+                            // Clean up file transfers for this peer.
+                            let send_ids: Vec<String> = active_sends.iter()
+                                .filter(|(_, (pid, _, _))| pid == &machine_id)
+                                .map(|(tid, _)| tid.clone())
+                                .collect();
+                            for tid in send_ids {
+                                if let Some((_, _, progress)) = active_sends.remove(&tid) {
+                                    let _ = broadcast_tx.send(DaemonEvent::Error {
+                                        message: format!("Transfer cancelled (peer disconnected): {}", progress.filename),
+                                    }).await;
+                                }
+                            }
+                            let recv_ids: Vec<String> = active_receives.iter()
+                                .filter(|(_, (pid, _, _))| pid == &machine_id)
+                                .map(|(tid, _)| tid.clone())
+                                .collect();
+                            for tid in recv_ids {
+                                if let Some((_, _, progress)) = active_receives.remove(&tid) {
+                                    let _ = broadcast_tx.send(DaemonEvent::Error {
+                                        message: format!("Transfer cancelled (peer disconnected): {}", progress.filename),
+                                    }).await;
+                                }
+                            }
+
                             peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id: machine_id.clone() }).await;
 
@@ -853,8 +950,11 @@ async fn main() -> Result<()> {
                                     }
                                     _ => {}
                                 }
-                                // Inject received input event locally.
-                                if let Err(e) = injector.inject(input_event) {
+                                // Translate input for cross-platform compatibility, then inject.
+                                let translated = input::compat::translate_input_event(
+                                    input_event, &translator, source_model, target_platform,
+                                );
+                                if let Err(e) = injector.inject(&translated) {
                                     warn!("Failed to inject input: {}", e);
                                 }
                             }
@@ -1051,6 +1151,156 @@ async fn main() -> Result<()> {
                                     for (peer_id, handle) in connections.iter() {
                                         if peer_id != &machine_id {
                                             let _ = handle.send(relay_msg.clone()).await;
+                                        }
+                                    }
+                                }
+                            }
+                            // -- File Transfer wire messages --
+                            WireMessage::FileOffer { transfer_id, filename, size, sha256 } => {
+                                info!("FileOffer from {}: {} ({} bytes)", machine_id, filename, size);
+                                let download_dir = PathBuf::from(&config.download_dir);
+                                if let Err(e) = tokio::fs::create_dir_all(&download_dir).await {
+                                    warn!("Failed to create download dir: {}", e);
+                                    if let Some(handle) = connections.get(&machine_id) {
+                                        let _ = handle.send(WireMessage::FileReject { transfer_id }).await;
+                                    }
+                                } else {
+                                    // Auto-accept: send FileAccept back.
+                                    if let Some(handle) = connections.get(&machine_id) {
+                                        let _ = handle.send(WireMessage::FileAccept { transfer_id: transfer_id.clone() }).await;
+                                    }
+                                    match FileReceiver::new(&download_dir, &filename, size, sha256).await {
+                                        Ok(receiver) => {
+                                            let progress = TransferProgress::new(transfer_id.clone(), filename.clone(), size);
+                                            let _ = broadcast_tx.send(DaemonEvent::FileTransferProgress {
+                                                transfer_id: transfer_id.clone(),
+                                                filename: filename.clone(),
+                                                bytes_sent: 0,
+                                                bytes_total: size,
+                                            }).await;
+                                            active_receives.insert(transfer_id, (machine_id.clone(), receiver, progress));
+                                        }
+                                        Err(e) => {
+                                            warn!("Failed to create file receiver: {}", e);
+                                            if let Some(handle) = connections.get(&machine_id) {
+                                                let _ = handle.send(WireMessage::FileReject { transfer_id }).await;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            WireMessage::FileAccept { transfer_id } => {
+                                info!("FileAccept for transfer {}", transfer_id);
+                                if let Some((peer_id, file_path, progress)) = active_sends.remove(&transfer_id) {
+                                    if let Some(handle) = connections.get(&peer_id) {
+                                        let wire_tx = handle.write_tx.clone();
+                                        let tid = transfer_id.clone();
+                                        let btx = broadcast_tx.clone();
+                                        let filename = progress.filename.clone();
+                                        let fp = file_path.clone();
+
+                                        // Spawn chunk streaming task.
+                                        tokio::spawn(async move {
+                                            match FileChunkReader::new(&fp).await {
+                                                Ok(mut reader) => {
+                                                    let file_size = tokio::fs::metadata(&fp).await
+                                                        .map(|m| m.len()).unwrap_or(0);
+                                                    let mut bytes_sent: u64 = 0;
+                                                    loop {
+                                                        match reader.next_chunk().await {
+                                                            Ok(Some((offset, data))) => {
+                                                                let chunk_len = data.len() as u64;
+                                                                if wire_tx.send(WireMessage::FileChunk {
+                                                                    transfer_id: tid.clone(),
+                                                                    offset,
+                                                                    data,
+                                                                }).await.is_err() {
+                                                                    warn!("Connection closed during transfer {}", tid);
+                                                                    return;
+                                                                }
+                                                                bytes_sent += chunk_len;
+                                                                // Throttle progress: every 256KB.
+                                                                if bytes_sent % (256 * 1024) < chunk_len {
+                                                                    let _ = btx.send(DaemonEvent::FileTransferProgress {
+                                                                        transfer_id: tid.clone(),
+                                                                        filename: filename.clone(),
+                                                                        bytes_sent,
+                                                                        bytes_total: file_size,
+                                                                    }).await;
+                                                                }
+                                                            }
+                                                            Ok(None) => break, // EOF
+                                                            Err(e) => {
+                                                                warn!("Error reading file for transfer {}: {}", tid, e);
+                                                                let _ = btx.send(DaemonEvent::Error {
+                                                                    message: format!("Transfer read error: {}", e),
+                                                                }).await;
+                                                                return;
+                                                            }
+                                                        }
+                                                    }
+                                                    // Send FileComplete.
+                                                    let _ = wire_tx.send(WireMessage::FileComplete {
+                                                        transfer_id: tid.clone(),
+                                                    }).await;
+                                                    let _ = btx.send(DaemonEvent::FileTransferComplete {
+                                                        transfer_id: tid,
+                                                        filename,
+                                                    }).await;
+                                                }
+                                                Err(e) => {
+                                                    warn!("Failed to open file for streaming: {}", e);
+                                                    let _ = btx.send(DaemonEvent::Error {
+                                                        message: format!("Failed to stream file: {}", e),
+                                                    }).await;
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                            WireMessage::FileReject { transfer_id } => {
+                                info!("FileReject for transfer {}", transfer_id);
+                                if let Some((_peer_id, _path, progress)) = active_sends.remove(&transfer_id) {
+                                    let _ = broadcast_tx.send(DaemonEvent::Error {
+                                        message: format!("File transfer rejected: {}", progress.filename),
+                                    }).await;
+                                }
+                            }
+                            WireMessage::FileChunk { transfer_id, offset: _, data } => {
+                                if let Some((_peer_id, ref mut receiver, ref mut progress)) = active_receives.get_mut(&transfer_id) {
+                                    if let Err(e) = receiver.write_chunk(&data).await {
+                                        warn!("Failed to write chunk for transfer {}: {}", transfer_id, e);
+                                        active_receives.remove(&transfer_id);
+                                    } else {
+                                        progress.update(data.len() as u64);
+                                        // Throttle UI updates: every 256KB.
+                                        if progress.bytes_transferred % (256 * 1024) < data.len() as u64 || progress.is_complete() {
+                                            let _ = broadcast_tx.send(DaemonEvent::FileTransferProgress {
+                                                transfer_id: transfer_id.clone(),
+                                                filename: progress.filename.clone(),
+                                                bytes_sent: progress.bytes_transferred,
+                                                bytes_total: progress.bytes_total,
+                                            }).await;
+                                        }
+                                    }
+                                }
+                            }
+                            WireMessage::FileComplete { transfer_id } => {
+                                if let Some((_peer_id, receiver, progress)) = active_receives.remove(&transfer_id) {
+                                    match receiver.finalize().await {
+                                        Ok(path) => {
+                                            info!("File transfer {} complete: {}", transfer_id, path.display());
+                                            let _ = broadcast_tx.send(DaemonEvent::FileTransferComplete {
+                                                transfer_id,
+                                                filename: progress.filename,
+                                            }).await;
+                                        }
+                                        Err(e) => {
+                                            warn!("File transfer {} verification failed: {}", transfer_id, e);
+                                            let _ = broadcast_tx.send(DaemonEvent::Error {
+                                                message: format!("Transfer failed (integrity check): {}", e),
+                                            }).await;
                                         }
                                     }
                                 }
