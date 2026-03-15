@@ -353,6 +353,8 @@ async fn main() -> Result<()> {
                                 if id == &machine_id {
                                     set_focus!(focus, FocusState::Local, broadcast_tx);
                                     let _ = platform.release();
+                                    last_edge_transition = Instant::now();
+                                    platform.on_focus_arrived();
                                     info!("Focus returned to local (peer disconnected)");
                                 }
                             }
@@ -794,6 +796,8 @@ async fn main() -> Result<()> {
                                 if id == &machine_id {
                                     set_focus!(focus, FocusState::Local, broadcast_tx);
                                     let _ = platform.release();
+                                    last_edge_transition = Instant::now();
+                                    platform.on_focus_arrived();
                                     info!("Focus returned to local (peer disconnected)");
                                 }
                             }
@@ -1453,7 +1457,29 @@ async fn main() -> Result<()> {
                                     hit.entry_y
                                 );
 
-                                // Send FocusEnter to target peer with current clipboard.
+                                // Grab input IMMEDIATELY to hide cursor and freeze mouse.
+                                // This must happen before clipboard read (which can take
+                                // hundreds of ms for large payloads) to prevent the cursor
+                                // from being visible and mobile at the edge.
+                                let _ = platform.grab();
+
+                                // Transition to Remote focus.
+                                set_focus!(focus, FocusState::Remote(hit.target_machine_id.clone()), broadcast_tx);
+                                controlled_by = None;
+                                platform.set_receiving_remote(false);
+                                last_edge_transition = Instant::now();
+
+                                // Warp to center so the cursor doesn't flash at the edge
+                                // if the grab is momentarily broken.
+                                let local_screen = arrangement.screens.get(&config.machine_id);
+                                if let Some(ls) = local_screen {
+                                    let warp_x = ls.x + ls.width as i32 / 2;
+                                    let warp_y = ls.y + ls.height as i32 / 2;
+                                    let _ = platform.warp_cursor(warp_x, warp_y);
+                                }
+
+                                // Now read clipboard and send FocusEnter (safe to take
+                                // time here since cursor is already hidden).
                                 if let Some(handle) = connections.get(&hit.target_machine_id) {
                                     let clip = platform.read_clipboard().ok().flatten();
                                     match handle.send(WireMessage::FocusEnter {
@@ -1466,23 +1492,6 @@ async fn main() -> Result<()> {
                                     }
                                 } else {
                                     error!("Connection lost for {} before FocusEnter could be sent", hit.target_machine_id);
-                                }
-
-                                // Transition to Remote focus.
-                                set_focus!(focus, FocusState::Remote(hit.target_machine_id.clone()), broadcast_tx);
-                                controlled_by = None;
-                                platform.set_receiving_remote(false);
-                                last_edge_transition = Instant::now();
-
-                                // Grab input FIRST to hide cursor and freeze mouse position,
-                                // then warp to center so the cursor doesn't flash at the edge.
-                                let _ = platform.grab();
-
-                                let local_screen = arrangement.screens.get(&config.machine_id);
-                                if let Some(ls) = local_screen {
-                                    let warp_x = ls.x + ls.width as i32 / 2;
-                                    let warp_y = ls.y + ls.height as i32 / 2;
-                                    let _ = platform.warp_cursor(warp_x, warp_y);
                                 }
 
                                 // Release all modifier keys on the remote to prevent stuck keys.

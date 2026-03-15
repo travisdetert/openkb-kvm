@@ -58,9 +58,10 @@ pub fn detect_edge_hit(
 
     // Find the nearest screen in the edge direction.
     // No pixel-perfect adjacency required — find any screen whose center
-    // is past our edge in the correct direction. No cursor-in-range check
-    // either, so screens of different sizes always allow crossing (entry
-    // point is clamped to the target's bounds).
+    // is past the local screen's edge in the correct direction. This prevents
+    // a taller/wider screen positioned on a perpendicular side from falsely
+    // matching (e.g., a screen to the LEFT shouldn't match a Bottom edge hit
+    // just because it's taller).
     let mut best: Option<(&str, &ScreenPosition, i32)> = None;
 
     for (id, screen) in &arrangement.screens {
@@ -71,26 +72,28 @@ pub fn detect_edge_hit(
         let (in_direction, distance) = match edge {
             ScreenEdge::Right => {
                 let local_right = local.x + local.width as i32;
+                let screen_center_x = screen.x + screen.width as i32 / 2;
                 let dist = (screen.x - local_right).abs();
-                let in_dir = screen.x + screen.width as i32 / 2 > local.x + local.width as i32 / 2;
+                let in_dir = screen_center_x > local_right;
                 (in_dir, dist)
             }
             ScreenEdge::Left => {
-                let screen_right = screen.x + screen.width as i32;
-                let dist = (screen_right - local.x).abs();
-                let in_dir = screen.x + screen.width as i32 / 2 < local.x + local.width as i32 / 2;
+                let screen_center_x = screen.x + screen.width as i32 / 2;
+                let dist = (screen.x + screen.width as i32 - local.x).abs();
+                let in_dir = screen_center_x < local.x;
                 (in_dir, dist)
             }
             ScreenEdge::Bottom => {
                 let local_bottom = local.y + local.height as i32;
+                let screen_center_y = screen.y + screen.height as i32 / 2;
                 let dist = (screen.y - local_bottom).abs();
-                let in_dir = screen.y + screen.height as i32 / 2 > local.y + local.height as i32 / 2;
+                let in_dir = screen_center_y > local_bottom;
                 (in_dir, dist)
             }
             ScreenEdge::Top => {
-                let screen_bottom = screen.y + screen.height as i32;
-                let dist = (screen_bottom - local.y).abs();
-                let in_dir = screen.y + screen.height as i32 / 2 < local.y + local.height as i32 / 2;
+                let screen_center_y = screen.y + screen.height as i32 / 2;
+                let dist = (screen.y + screen.height as i32 - local.y).abs();
+                let in_dir = screen_center_y < local.y;
                 (in_dir, dist)
             }
         };
@@ -239,5 +242,113 @@ mod tests {
         let hit = detect_edge_hit(&arr, "a", 1916, 500).unwrap();
         assert_eq!(hit.edge, ScreenEdge::Right);
         assert_eq!(hit.target_machine_id, "b");
+    }
+
+    // --- compute_entry_point tests ---
+
+    #[test]
+    fn entry_point_left_edge() {
+        let arr = two_screen_arrangement();
+        let hit = detect_edge_hit(&arr, "right", 1920 + 4, 500).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Left);
+        // Entry on left screen: should be near right edge of target
+        assert_eq!(hit.entry_x, 1920 - DEADZONE_PX - 1);
+    }
+
+    #[test]
+    fn entry_point_bottom_edge() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("top".into(), 0, 0, 1920, 1080, "top");
+        arr.set_screen("bottom".into(), 0, 1080, 1920, 1080, "top");
+
+        let hit = detect_edge_hit(&arr, "top", 960, 1076).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Bottom);
+        assert_eq!(hit.entry_y, DEADZONE_PX + 1);
+    }
+
+    #[test]
+    fn entry_point_top_edge() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("top".into(), 0, 0, 1920, 1080, "top");
+        arr.set_screen("bottom".into(), 0, 1080, 1920, 1080, "top");
+
+        let hit = detect_edge_hit(&arr, "bottom", 960, 1080 + 4).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Top);
+        assert_eq!(hit.entry_y, 1080 - DEADZONE_PX - 1);
+    }
+
+    #[test]
+    fn entry_point_clamps_y_to_target_bounds() {
+        // Right screen is smaller vertically (540px vs 1080px)
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("left".into(), 0, 0, 1920, 1080, "left");
+        arr.set_screen("right".into(), 1920, 0, 1920, 540, "left");
+
+        // Cursor at y=1000, but target only 540px tall — should clamp
+        let hit = detect_edge_hit(&arr, "left", 1916, 1000).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Right);
+        assert!(hit.entry_y <= 540 - DEADZONE_PX - 1);
+        assert!(hit.entry_y >= DEADZONE_PX + 1);
+    }
+
+    #[test]
+    fn entry_point_clamps_x_to_target_bounds() {
+        // Bottom screen is narrower (960px vs 1920px)
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("top".into(), 0, 0, 1920, 1080, "top");
+        arr.set_screen("bottom".into(), 0, 1080, 960, 1080, "top");
+
+        // Cursor at x=1800, but target only 960px wide — should clamp
+        let hit = detect_edge_hit(&arr, "top", 1800, 1076).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Bottom);
+        assert!(hit.entry_x <= 960 - DEADZONE_PX - 1);
+        assert!(hit.entry_x >= DEADZONE_PX + 1);
+    }
+
+    #[test]
+    fn single_screen_no_edge_hit() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("only".into(), 0, 0, 1920, 1080, "only");
+        // All edges should return None (no adjacent screen)
+        assert!(detect_edge_hit(&arr, "only", 0, 540).is_none());
+        assert!(detect_edge_hit(&arr, "only", 1916, 540).is_none());
+        assert!(detect_edge_hit(&arr, "only", 960, 0).is_none());
+        assert!(detect_edge_hit(&arr, "only", 960, 1076).is_none());
+    }
+
+    #[test]
+    fn three_screens_nearest_wins() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("center".into(), 0, 0, 1920, 1080, "center");
+        arr.set_screen("near".into(), 1920, 0, 1920, 1080, "center");
+        arr.set_screen("far".into(), 5000, 0, 1920, 1080, "center");
+
+        let hit = detect_edge_hit(&arr, "center", 1916, 540).unwrap();
+        assert_eq!(hit.target_machine_id, "near");
+    }
+
+    #[test]
+    fn cursor_far_outside_returns_none() {
+        let arr = two_screen_arrangement();
+        // Cursor way outside the screen bounds (margin check)
+        assert!(detect_edge_hit(&arr, "left", -500, 540).is_none());
+        assert!(detect_edge_hit(&arr, "left", 960, -500).is_none());
+    }
+
+    #[test]
+    fn taller_screen_to_left_does_not_match_bottom_edge() {
+        // Regression: a taller screen positioned to the LEFT was falsely
+        // matching a Bottom edge hit because its center Y was below the
+        // local screen's center Y.
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("local".into(), 0, 0, 1920, 1080, "local");
+        arr.set_screen("left".into(), -1920, 0, 1920, 1200, "local");
+
+        // Bottom edge of local — should NOT match the left screen
+        assert!(detect_edge_hit(&arr, "local", 960, 1076).is_none());
+        // Left edge of local — SHOULD match the left screen
+        let hit = detect_edge_hit(&arr, "local", 4, 500).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Left);
+        assert_eq!(hit.target_machine_id, "left");
     }
 }
