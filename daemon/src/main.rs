@@ -875,6 +875,14 @@ async fn main() -> Result<()> {
                                 }
                             }
                             WireMessage::Input(ref input_event) => {
+                                // Only inject input from the peer that is currently
+                                // controlling us. Drop stale events from any other
+                                // peer (or from a peer after FocusReclaim cleared
+                                // controlled_by) to prevent phantom cursor movement.
+                                if controlled_by.as_ref() != Some(&machine_id) {
+                                    debug!("Dropping input from {} (not our controller)", machine_id);
+                                    continue;
+                                }
                                 match input_event {
                                     InputEvent::KeyDown { keycode, .. } => {
                                         debug!("Injecting KeyDown(keycode={}) from {}", keycode, machine_id);
@@ -1368,6 +1376,7 @@ async fn main() -> Result<()> {
                                 let _ = handle.send(WireMessage::FocusReclaim).await;
                             }
                             controlled_by = None;
+                            platform.set_receiving_remote(false);
                             last_edge_transition = Instant::now();
                         }
                     }
