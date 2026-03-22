@@ -395,4 +395,229 @@ mod tests {
         local.merge(&remote);
         assert_eq!(local.edit_epoch_counter, 5);
     }
+
+    // --- set_screens_from_ui tests ---
+
+    #[test]
+    fn set_screens_from_ui_atomic_epoch() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screens_from_ui(
+            &[
+                ("m1".into(), 0, 0, 1920, 1080),
+                ("m2".into(), 1920, 0, 2560, 1440),
+            ],
+            "local",
+        );
+        assert_eq!(arr.edit_epoch_counter, 1);
+        // Both screens share the same epoch and timestamp
+        let s1 = &arr.screens["m1"];
+        let s2 = &arr.screens["m2"];
+        assert_eq!(s1.edit_epoch, 1);
+        assert_eq!(s2.edit_epoch, 1);
+        assert_eq!(s1.timestamp, s2.timestamp);
+        assert_eq!(s1.writer_id, "local");
+    }
+
+    #[test]
+    fn set_screens_from_ui_empty_list() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("m1".into(), 0, 0, 1920, 1080, "local");
+        arr.set_screens_from_ui(&[], "local");
+        // Epoch still bumps even with empty list
+        assert_eq!(arr.edit_epoch_counter, 1);
+        // Existing screen unchanged
+        assert!(arr.screens.contains_key("m1"));
+    }
+
+    #[test]
+    fn set_screens_from_ui_overwrites_existing() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("m1".into(), 0, 0, 1920, 1080, "local");
+        arr.set_screens_from_ui(&[("m1".into(), 500, 300, 2560, 1440)], "local");
+        assert_eq!(arr.screens["m1"].x, 500);
+        assert_eq!(arr.screens["m1"].y, 300);
+        assert_eq!(arr.screens["m1"].edit_epoch, 1);
+    }
+
+    // --- set_screen_from_saved tests ---
+
+    #[test]
+    fn set_screen_from_saved_preserves_metadata() {
+        let mut arr = ScreenArrangement::new();
+        let pos = ScreenPosition {
+            machine_id: "peer".into(),
+            x: 1920,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            edit_epoch: 7,
+            writer_id: "editor".into(),
+            timestamp: 99999,
+        };
+        arr.set_screen_from_saved(pos);
+        let s = &arr.screens["peer"];
+        assert_eq!(s.edit_epoch, 7);
+        assert_eq!(s.writer_id, "editor");
+        assert_eq!(s.timestamp, 99999);
+    }
+
+    #[test]
+    fn set_screen_from_saved_advances_counter() {
+        let mut arr = ScreenArrangement::new();
+        assert_eq!(arr.edit_epoch_counter, 0);
+        arr.set_screen_from_saved(ScreenPosition {
+            machine_id: "peer".into(),
+            x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 42, writer_id: "w".into(), timestamp: 0,
+        });
+        assert_eq!(arr.edit_epoch_counter, 42);
+    }
+
+    #[test]
+    fn set_screen_from_saved_does_not_lower_counter() {
+        let mut arr = ScreenArrangement::new();
+        arr.edit_epoch_counter = 10;
+        arr.set_screen_from_saved(ScreenPosition {
+            machine_id: "peer".into(),
+            x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 3, writer_id: "w".into(), timestamp: 0,
+        });
+        assert_eq!(arr.edit_epoch_counter, 10);
+    }
+
+    // --- remote_wins dedicated tests ---
+
+    #[test]
+    fn remote_wins_higher_epoch() {
+        let local = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "A".into(), timestamp: 999,
+        };
+        let remote = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 2, writer_id: "A".into(), timestamp: 1,
+        };
+        assert!(remote_wins(&local, &remote));
+    }
+
+    #[test]
+    fn remote_wins_lower_epoch_loses() {
+        let local = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 5, writer_id: "A".into(), timestamp: 1,
+        };
+        let remote = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 3, writer_id: "Z".into(), timestamp: 999,
+        };
+        assert!(!remote_wins(&local, &remote));
+    }
+
+    #[test]
+    fn remote_wins_same_epoch_higher_timestamp() {
+        let local = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "Z".into(), timestamp: 100,
+        };
+        let remote = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "A".into(), timestamp: 200,
+        };
+        assert!(remote_wins(&local, &remote));
+    }
+
+    #[test]
+    fn remote_wins_same_epoch_lower_timestamp_loses() {
+        let local = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "A".into(), timestamp: 200,
+        };
+        let remote = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "Z".into(), timestamp: 100,
+        };
+        assert!(!remote_wins(&local, &remote));
+    }
+
+    #[test]
+    fn remote_wins_tie_higher_writer_id() {
+        let local = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "aaa".into(), timestamp: 100,
+        };
+        let remote = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "zzz".into(), timestamp: 100,
+        };
+        assert!(remote_wins(&local, &remote));
+    }
+
+    #[test]
+    fn remote_wins_tie_lower_writer_id_loses() {
+        let local = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "zzz".into(), timestamp: 100,
+        };
+        let remote = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "aaa".into(), timestamp: 100,
+        };
+        assert!(!remote_wins(&local, &remote));
+    }
+
+    #[test]
+    fn remote_wins_identical_is_false() {
+        let pos = ScreenPosition {
+            machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "same".into(), timestamp: 100,
+        };
+        // Same writer_id: "same" > "same" is false
+        assert!(!remote_wins(&pos, &pos));
+    }
+
+    // --- merge edge cases ---
+
+    #[test]
+    fn merge_empty_remote_no_change() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("m1".into(), 0, 0, 1920, 1080, "local");
+        let changed = arr.merge(&[]);
+        assert!(!changed);
+        assert_eq!(arr.screens.len(), 1);
+    }
+
+    #[test]
+    fn merge_is_idempotent() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("m1".into(), 0, 0, 1920, 1080, "local");
+
+        let remote = vec![ScreenPosition {
+            machine_id: "m1".into(), x: 500, y: 0, width: 1920, height: 1080,
+            edit_epoch: 1, writer_id: "B".into(), timestamp: 100,
+        }];
+
+        let changed1 = arr.merge(&remote);
+        assert!(changed1);
+        let changed2 = arr.merge(&remote);
+        assert!(!changed2); // second merge changes nothing
+    }
+
+    #[test]
+    fn merge_multiple_remote_screens() {
+        let mut arr = ScreenArrangement::new();
+        let remote = vec![
+            ScreenPosition {
+                machine_id: "m1".into(), x: 0, y: 0, width: 1920, height: 1080,
+                edit_epoch: 1, writer_id: "B".into(), timestamp: 100,
+            },
+            ScreenPosition {
+                machine_id: "m2".into(), x: 1920, y: 0, width: 2560, height: 1440,
+                edit_epoch: 2, writer_id: "B".into(), timestamp: 100,
+            },
+        ];
+        let changed = arr.merge(&remote);
+        assert!(changed);
+        assert_eq!(arr.screens.len(), 2);
+        assert_eq!(arr.edit_epoch_counter, 2);
+    }
 }

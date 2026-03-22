@@ -109,4 +109,37 @@ mod tests {
         let mgr = GroupManager::new();
         assert!(mgr.get_group(&Uuid::new_v4()).is_none());
     }
+
+    #[test]
+    fn create_group_initializes_lamport_clock_at_zero() {
+        let mut mgr = GroupManager::new();
+        let g = mgr.create_group("test".into());
+        assert_eq!(g.lamport_clock, 0);
+    }
+
+    #[test]
+    fn join_group_idempotent() {
+        let mut mgr = GroupManager::new();
+        let id = Uuid::new_v4();
+        mgr.join_group(id, "first".into());
+        mgr.join_group(id, "second".into());
+        // Only one group exists, with the original name
+        assert_eq!(mgr.all_groups().len(), 1);
+        assert_eq!(mgr.get_group(&id).unwrap().name, "first");
+    }
+
+    #[test]
+    fn leave_nonexistent_group_is_noop() {
+        let mut mgr = GroupManager::new();
+        mgr.leave_group(&Uuid::new_v4()); // should not panic
+        assert_eq!(mgr.all_groups().len(), 0);
+    }
+
+    #[test]
+    fn create_multiple_groups_unique_ids() {
+        let mut mgr = GroupManager::new();
+        let g1 = mgr.create_group("a".into());
+        let g2 = mgr.create_group("b".into());
+        assert_ne!(g1.id, g2.id);
+    }
 }

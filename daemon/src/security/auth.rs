@@ -69,3 +69,94 @@ fn known_peers_path() -> PathBuf {
         .join("openkb-kvm")
         .join("known_peers.toml")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_peer(id: &str, trusted: bool) -> KnownPeer {
+        KnownPeer {
+            machine_id: id.to_string(),
+            hostname: format!("{}.local", id),
+            fingerprint: format!("AA:BB:CC:{}", id),
+            trusted,
+        }
+    }
+
+    fn make_known_peers(peers: Vec<KnownPeer>) -> KnownPeers {
+        let mut map = HashMap::new();
+        for p in peers {
+            map.insert(p.machine_id.clone(), p);
+        }
+        KnownPeers { peers: map }
+    }
+
+    #[test]
+    fn test_is_known_returns_true_for_existing_peer() {
+        let kp = make_known_peers(vec![make_peer("abc", true)]);
+        assert!(kp.is_known("abc"));
+    }
+
+    #[test]
+    fn test_is_known_returns_false_for_unknown_peer() {
+        let kp = make_known_peers(vec![make_peer("abc", true)]);
+        assert!(!kp.is_known("xyz"));
+    }
+
+    #[test]
+    fn test_is_known_empty() {
+        let kp = KnownPeers { peers: HashMap::new() };
+        assert!(!kp.is_known("abc"));
+    }
+
+    #[test]
+    fn test_is_trusted_true_when_trusted_and_fingerprint_matches() {
+        let kp = make_known_peers(vec![make_peer("abc", true)]);
+        assert!(kp.is_trusted("abc", "AA:BB:CC:abc"));
+    }
+
+    #[test]
+    fn test_is_trusted_false_when_not_trusted() {
+        let kp = make_known_peers(vec![make_peer("abc", false)]);
+        assert!(!kp.is_trusted("abc", "AA:BB:CC:abc"));
+    }
+
+    #[test]
+    fn test_is_trusted_false_when_fingerprint_mismatch() {
+        let kp = make_known_peers(vec![make_peer("abc", true)]);
+        assert!(!kp.is_trusted("abc", "WRONG:FINGERPRINT"));
+    }
+
+    #[test]
+    fn test_is_trusted_false_for_unknown_peer() {
+        let kp = make_known_peers(vec![make_peer("abc", true)]);
+        assert!(!kp.is_trusted("xyz", "AA:BB:CC:abc"));
+    }
+
+    #[test]
+    fn test_insert_peer_in_memory() {
+        let mut kp = KnownPeers { peers: HashMap::new() };
+        let peer = make_peer("new-peer", true);
+        kp.peers.insert(peer.machine_id.clone(), peer);
+        assert!(kp.is_known("new-peer"));
+        assert!(kp.is_trusted("new-peer", "AA:BB:CC:new-peer"));
+    }
+
+    #[test]
+    fn test_remove_peer_in_memory() {
+        let mut kp = make_known_peers(vec![make_peer("abc", true), make_peer("def", true)]);
+        kp.peers.remove("abc");
+        assert!(!kp.is_known("abc"));
+        assert!(kp.is_known("def"));
+    }
+
+    #[test]
+    fn test_known_peers_serde_roundtrip() {
+        let kp = make_known_peers(vec![make_peer("abc", true), make_peer("def", false)]);
+        let toml_str = toml::to_string_pretty(&kp).unwrap();
+        let deserialized: KnownPeers = toml::from_str(&toml_str).unwrap();
+        assert_eq!(deserialized.peers.len(), 2);
+        assert!(deserialized.is_trusted("abc", "AA:BB:CC:abc"));
+        assert!(!deserialized.is_trusted("def", "AA:BB:CC:def")); // not trusted
+    }
+}
