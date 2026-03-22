@@ -266,6 +266,10 @@ async fn main() -> Result<()> {
     }
     // Which peer is currently forwarding input to us (if any).
     let mut controlled_by: Option<String> = None;
+    // Virtual cursor position on the remote screen (tracked by the controller).
+    // Used to detect when the cursor exits the remote screen so we can reclaim focus.
+    let mut remote_cursor_x: i32 = 0;
+    let mut remote_cursor_y: i32 = 0;
     let mut connecting: HashSet<String> = HashSet::new(); // machine_ids we're currently connecting to
     let mut discovered_addresses: HashMap<String, String> = HashMap::new(); // machine_id → address
     let daemon_start = Instant::now();
@@ -1354,6 +1358,54 @@ async fn main() -> Result<()> {
                                 // Local focus: input events are processed locally (nothing to do).
                             }
                             FocusState::Remote(target_id) => {
+                                // Track virtual cursor on remote screen.
+                                if let InputEvent::MouseMove { dx, dy } = &input_event {
+                                    remote_cursor_x += dx;
+                                    remote_cursor_y += dy;
+
+                                    // Check if cursor has exited the remote screen bounds.
+                                    // Use the remote screen's dimensions from the arrangement.
+                                    let target_screen = arrangement.screens.get(target_id);
+                                    if let Some(ts) = target_screen {
+                                        let exited = remote_cursor_x < 0
+                                            || remote_cursor_x >= ts.width as i32
+                                            || remote_cursor_y < 0
+                                            || remote_cursor_y >= ts.height as i32;
+
+                                        if exited && last_edge_transition.elapsed() >= Duration::from_millis(250) {
+                                            info!("Remote cursor exited peer screen at ({}, {}) — reclaiming focus from {}",
+                                                remote_cursor_x, remote_cursor_y, target_id);
+
+                                            // Compute where cursor should appear on local screen.
+                                            // Reverse edge: if cursor went past right edge of remote, enter from left of local; etc.
+                                            let local_screen = arrangement.screens.get(&config.machine_id);
+                                            if let Some(ls) = local_screen {
+                                                let (warp_x, warp_y) = if remote_cursor_x < 0 {
+                                                    // Exited left of remote → enter right of local
+                                                    (ls.width as i32 - 10, remote_cursor_y.max(0).min(ls.height as i32 - 1))
+                                                } else if remote_cursor_x >= ts.width as i32 {
+                                                    // Exited right of remote → enter left of local
+                                                    (10, remote_cursor_y.max(0).min(ls.height as i32 - 1))
+                                                } else if remote_cursor_y < 0 {
+                                                    // Exited top of remote → enter bottom of local
+                                                    (remote_cursor_x.max(0).min(ls.width as i32 - 1), ls.height as i32 - 10)
+                                                } else {
+                                                    // Exited bottom of remote → enter top of local
+                                                    (remote_cursor_x.max(0).min(ls.width as i32 - 1), 10)
+                                                };
+
+                                                set_focus!(focus, FocusState::Local, broadcast_tx);
+                                                let _ = platform.release();
+                                                let _ = platform.warp_cursor(warp_x, warp_y);
+                                                last_edge_transition = Instant::now();
+                                                platform.on_focus_arrived();
+                                                info!("Focus returned to local (cursor exited remote screen)");
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                }
+
                                 // Forward input to remote peer.
                                 if let Some(handle) = connections.get(target_id) {
                                     match &input_event {
@@ -1405,12 +1457,6 @@ async fn main() -> Result<()> {
                 }
 
                 if let FocusState::Local = &focus {
-                    // Skip edge detection when a remote peer is controlling us —
-                    // cursor movement is coming from them, not from the local user.
-                    if controlled_by.is_some() {
-                        continue;
-                    }
-
                     if connections.is_empty() {
                         continue;
                     }
@@ -1468,6 +1514,9 @@ async fn main() -> Result<()> {
                                 controlled_by = None;
                                 platform.set_receiving_remote(false);
                                 last_edge_transition = Instant::now();
+                                // Track the virtual cursor position on the remote screen.
+                                remote_cursor_x = hit.entry_x;
+                                remote_cursor_y = hit.entry_y;
 
                                 // Warp to center so the cursor doesn't flash at the edge
                                 // if the grab is momentarily broken.
