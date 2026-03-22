@@ -181,6 +181,19 @@ body {
   stroke-dasharray: 40 20;
 }
 
+.svg-screen-rect.drop-target {
+  stroke: var(--accent);
+  stroke-dasharray: 40 20;
+  stroke-width: 20;
+  fill: rgba(0, 212, 255, 0.15);
+  animation: drop-pulse 1s ease-in-out infinite;
+}
+
+@keyframes drop-pulse {
+  0%, 100% { stroke-opacity: 0.6; }
+  50% { stroke-opacity: 1; }
+}
+
 .svg-screen-label {
   font-size: 90px;
   font-weight: 500;

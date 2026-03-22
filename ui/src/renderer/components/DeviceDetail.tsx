@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useAppStore } from '../store';
 
 export function DeviceDetail() {
@@ -10,6 +10,7 @@ export function DeviceDetail() {
   const transfers = useAppStore((s) => s.transfers);
   const [groupsExpanded, setGroupsExpanded] = useState(false);
   const [groupName, setGroupName] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!selectedDevice) return null;
 
@@ -112,6 +113,33 @@ export function DeviceDetail() {
             </div>
           )}
         </section>
+
+        {!isLocal && peer?.connected && (
+          <section className="detail-section">
+            <h3>File Transfer</h3>
+            <input
+              ref={fileInputRef}
+              type="file"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0] as (File & { path?: string }) | undefined;
+                if (file?.path) {
+                  window.daemon.sendRequest({
+                    type: 'SendFile',
+                    payload: { peer_id: selectedDevice, path: file.path },
+                  });
+                }
+                if (fileInputRef.current) fileInputRef.current.value = '';
+              }}
+            />
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Send File
+            </button>
+          </section>
+        )}
 
         <section className="detail-section">
           <h3>Debug</h3>

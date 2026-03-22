@@ -156,6 +156,7 @@ export function ScreenArrangement() {
   const [containerSize, setContainerSize] = useState({ w: 800, h: 600 });
   const mouseDownPos = useRef<{ x: number; y: number } | null>(null);
   const [flashDevice, setFlashDevice] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const prevFocusState = useRef(focusState);
 
   // Measure container so we can build a fixed-scale viewBox.
@@ -238,17 +239,17 @@ export function ScreenArrangement() {
   const dragGroup = useRef<Map<string, { x: number; y: number }> | null>(null);
 
   // Rebuild screens when peers/status/arrangement change (only when not interacting).
-  const prevKey = useRef('');
   const currentKey = [
     status?.machine_id,
     ...Array.from(peers.values()).map((p) => `${p.machine_id}:${p.connected}`),
     ...storeScreens.map((s) => `${s.machine_id}:${s.x}:${s.y}:${s.width}:${s.height}`),
   ].join(',');
 
-  if (currentKey !== prevKey.current && !dragging) {
-    prevKey.current = currentKey;
-    setLocalScreens(buildScreens());
-  }
+  useEffect(() => {
+    if (!dragging) {
+      setLocalScreens(buildScreens());
+    }
+  }, [currentKey, dragging, buildScreens]);
 
   // Fixed-scale viewBox: container pixels × FIXED_SCALE, centered on content.
   const { cx, cy } = computeContentCenter(screens);
@@ -373,6 +374,62 @@ export function ScreenArrangement() {
     }
   }, [dragging, sendArrangement, setSelectedDevice]);
 
+  const handleDragOver = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      const svg = svgRef.current;
+      if (!svg) return;
+      const pt = clientToSVG(svg, e.clientX, e.clientY);
+      const hit = screens.find(
+        (s) =>
+          !s.isLocal &&
+          s.connected &&
+          pt.x >= s.x &&
+          pt.x <= s.x + s.width &&
+          pt.y >= s.y &&
+          pt.y <= s.y + s.height
+      );
+      setDropTarget(hit ? hit.machine_id : null);
+    },
+    [screens]
+  );
+
+  const handleDragLeave = useCallback(() => {
+    setDropTarget(null);
+  }, []);
+
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      setDropTarget(null);
+      if (!e.dataTransfer.files.length) return;
+      const file = e.dataTransfer.files[0] as File & { path?: string };
+      const filePath = file.path;
+      if (!filePath) return;
+
+      const svg = svgRef.current;
+      if (!svg) return;
+      const pt = clientToSVG(svg, e.clientX, e.clientY);
+      const hit = screens.find(
+        (s) =>
+          !s.isLocal &&
+          s.connected &&
+          pt.x >= s.x &&
+          pt.x <= s.x + s.width &&
+          pt.y >= s.y &&
+          pt.y <= s.y + s.height
+      );
+      if (hit) {
+        window.daemon.sendRequest({
+          type: 'SendFile',
+          payload: { peer_id: hit.machine_id, path: filePath },
+        });
+      }
+    },
+    [screens]
+  );
+
   if (screens.length === 0) {
     return (
       <div className="screen-arrangement">
@@ -398,6 +455,9 @@ export function ScreenArrangement() {
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
       onClick={(e) => { if (e.target === svgRef.current) setSelectedDevice(null); }}
     >
       {/* Edge indicators */}
@@ -421,6 +481,8 @@ export function ScreenArrangement() {
         const isSelected = selectedDevice === screen.machine_id;
         const isFlashing = flashDevice === screen.machine_id;
 
+        const isDropTarget = dropTarget === screen.machine_id;
+
         const rectClass = [
           'svg-screen-rect',
           screen.isLocal ? 'local' : '',
@@ -429,6 +491,7 @@ export function ScreenArrangement() {
           isUnlocked ? 'unlocked' : '',
           isSelected ? 'selected' : '',
           isFlashing ? 'focus-flash' : '',
+          isDropTarget ? 'drop-target' : '',
         ].filter(Boolean).join(' ');
 
         return (

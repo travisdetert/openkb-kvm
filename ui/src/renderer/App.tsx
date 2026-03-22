@@ -5,6 +5,7 @@ import { ScreenArrangement } from './components/ScreenArrangement';
 import { DeviceDetail } from './components/DeviceDetail';
 import { AuthDialog } from './components/AuthDialog';
 import { EventLog } from './components/EventLog';
+import { FileTransfer } from './components/FileTransfer';
 
 export default function App() {
   const { connected } = useDaemonConnection();
@@ -32,6 +33,7 @@ export default function App() {
         <DeviceDetail />
       </div>
 
+      <FileTransfer />
       <EventLog />
 
       {authRequests.length > 0 && <AuthDialog request={authRequests[0]} />}

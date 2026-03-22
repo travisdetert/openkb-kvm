@@ -72,9 +72,14 @@ export function useDaemonConnection() {
           store.updateGroup(event.payload);
           log('info', `Group updated: ${event.payload.name} (${event.payload.members?.length ?? 0} members)`);
           break;
-        case 'FileTransferProgress':
+        case 'FileTransferProgress': {
+          const existing = store.transfers.get(event.payload.transfer_id);
+          if (!existing) {
+            log('info', `Transfer started: ${event.payload.filename} (${formatBytes(event.payload.bytes_total)})`);
+          }
           store.updateTransfer(event.payload);
           break;
+        }
         case 'FileTransferComplete':
           store.removeTransfer(event.payload.transfer_id);
           log('success', `Transfer complete: ${event.payload.filename || event.payload.transfer_id}`);
@@ -118,4 +123,11 @@ export function useDaemonConnection() {
     connected: store.daemonConnected,
     sendRequest: window.daemon.sendRequest,
   };
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
