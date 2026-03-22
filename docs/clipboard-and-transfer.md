@@ -41,7 +41,7 @@ Without suppression, writing peer clipboard content locally would trigger the wa
 3. If they match, the change is suppressed (not broadcast) and the suppressed hash is cleared
 4. If they don't match (user changed clipboard independently), the change is broadcast normally
 
-Hash computation uses `std::collections::hash_map::DefaultHasher` stored in an `AtomicU64` for lock-free access between the watcher thread and the coordinator.
+Hash computation uses `std::collections::hash_map::DefaultHasher` stored in an `AtomicU64` for lock-free access between the watcher thread and the coordinator. The suppression is single-shot — after one match, the suppressed hash is cleared. There is no time window; suppression is purely hash-based and consumed on the next matching poll.
 
 ### Platform-Specific Polling
 
@@ -91,6 +91,8 @@ Each machine broadcasts clipboard changes to all connected peers. Echo suppressi
 ---
 
 ## File Transfer
+
+> **Status: Not yet wired into the coordinator.** The wire messages (`FileOffer`, `FileAccept`, `FileReject`, `FileChunk`, `FileComplete`), sender (`FileChunkReader`), receiver (`FileReceiver`), and progress tracker (`TransferProgress`) are all implemented, but the coordinator's `tokio::select!` loop does not yet handle these messages. The UI components for transfer progress are built and ready. Unhandled wire messages are logged as `debug!("Unhandled message...")`.
 
 Files can be sent between peers using an offer/accept/reject flow over the existing TLS connection. Transfers are chunked and integrity-verified.
 

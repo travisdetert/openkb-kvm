@@ -67,6 +67,8 @@ The first time two peers connect, the user is prompted to verify the remote peer
 
 ### TOFU Flow
 
+> **Status: Partially implemented.** The `KnownPeers` store, `AcceptPeer`/`RejectPeer` IPC messages, and `PeerAuthRequest` UI event are all defined, but the coordinator does not yet gate connections on TOFU verification. Currently all peers are accepted on connect. The UI `AuthDialog` component exists and renders, but `AcceptPeer`/`RejectPeer` requests are not handled by the coordinator. The intended flow is shown below.
+
 ```mermaid
 sequenceDiagram
     participant A as Daemon A

@@ -189,6 +189,41 @@ The connection layer communicates with the coordinator via `PeerEvent`:
 | `Disconnected { machine_id }` | Reader task hit EOF or error |
 | `Message { machine_id, message }` | Decoded `WireMessage` from peer |
 
+## Daemon Lifecycle
+
+### PID File
+
+The daemon writes its PID to `~/.config/openkb-kvm/daemon.pid` on startup. On each start, `kill_previous_instance()` reads this file, sends `SIGTERM` to the old process, waits 500ms, and sends `SIGKILL` if still alive. The PID file is removed on clean shutdown.
+
+### Restart
+
+`BroadcastRestart` sends `WireMessage::RestartRequest` to all connected peers, then calls `restart_daemon()` which:
+
+1. Releases the input grab
+2. Removes the IPC socket file
+3. Removes the PID file
+4. Spawns a new process from the same executable with the same CLI args
+5. Exits the current process
+
+The new process calls `kill_previous_instance()` on startup for a clean handoff. Peers receiving `RestartRequest` follow the same re-exec procedure.
+
+### Reconnect Strategy
+
+Reconnection uses a **fixed 3-second delay** (no exponential backoff). When a peer disconnects or times out:
+
+1. The coordinator checks if the peer is still in `discovered_addresses` (i.e., mDNS still sees it)
+2. If yes and the peer is not already in the `connecting` set, it schedules a reconnect
+3. After 3 seconds, spawns a new `connect_to_peer` task
+4. If the reconnect fails, no automatic retry — the next mDNS event or heartbeat timeout will trigger another attempt
+
+### Shutdown
+
+On Ctrl+C (`tokio::signal::ctrl_c`):
+1. Releases the input grab
+2. Removes the IPC socket file
+3. Removes the PID file
+4. Exits the coordinator loop
+
 ## Key Constants
 
 | Constant | Value | Location |

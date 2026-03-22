@@ -160,6 +160,27 @@ The React `ScreenArrangement` component renders screens as an SVG canvas with dr
 6. Daemon broadcasts `ScreenLayoutUpdate` to all peers
 7. Peers merge, persist, and notify their own UIs with `ArrangementUpdated`
 
+### Overlap Detection on Restore
+
+When a peer connects and has a saved position, the coordinator checks if restoring that position would overlap the local screen. If the saved rectangle intersects the local screen's bounds, the saved position is discarded and the peer is auto-positioned to the right instead.
+
+### Stale Screen Pruning
+
+After a CRDT merge from a peer, the coordinator prunes screens whose `machine_id` is unknown — i.e., not the local machine and not in the current `connections` map. This removes ghost entries from peers that regenerated their UUID/config.
+
+### Edge Debounce Suppression
+
+Several operations reset `last_edge_transition` to `Instant::now()` to suppress false edge detections for 250ms:
+
+- `UpdateArrangement` from the UI (screens moved)
+- `ScreenLayoutUpdate` merge from a peer (arrangement changed)
+- Peer connect (new screen added)
+- `FocusEnter` received (we just became the active machine)
+- `FocusReclaim` sent (local user reclaimed)
+- Focus returned to local (any cause)
+
+This prevents the cursor's current position from immediately triggering an edge hit after the arrangement shifts underneath it.
+
 ### Screen Grouping
 
 Screens can be locked or unlocked in the UI:

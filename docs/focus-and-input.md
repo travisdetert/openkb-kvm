@@ -136,14 +136,61 @@ sequenceDiagram
 
 ### Modifier Key Release
 
-When transitioning to `Remote` focus, all modifier keys (Shift, Control, Alt, Meta) are explicitly released on the remote machine. This prevents stuck modifiers when, for example, a user holds Cmd while the cursor crosses the edge.
+### Modifier Key Release
 
-macOS keycodes 54-62 are released via synthetic `KeyUp` events.
+When transitioning to `Remote` focus, all modifier keys are explicitly released on the remote machine via synthetic `KeyUp` events. This prevents stuck modifiers when a user holds a key while the cursor crosses an edge.
+
+The released keycodes (macOS) are:
+
+| Keycode | Key |
+|---------|-----|
+| 56 | Left Shift |
+| 60 | Right Shift |
+| 59 | Left Control |
+| 62 | Right Control |
+| 55 | Left Command |
+| 54 | Right Command |
+| 58 | Left Option |
+| 61 | Right Option |
+
+All are sent as `WireMessage::Input(KeyUp { keycode, modifiers: default })` immediately after `FocusEnter`.
 
 ### Escape Hotkey & Watchdog
 
-- **Escape hotkey**: Ctrl+Option+Escape releases the grab and returns focus to Local
-- **Watchdog**: a 1-second timer detects stuck grab states (e.g., if the remote peer crashes mid-session) and auto-recovers focus to Local
+The escape hotkey (Ctrl+Option+Escape) is detected at the input capture layer. On macOS, the `CGEventTap` callback recognizes this combination and calls `release()` on the capture, which stops intercepting local input. The grab is released at the OS level before the coordinator even knows.
+
+The **watchdog** (1-second `tokio::time::interval`) detects this:
+
+```mermaid
+flowchart TD
+    A["Watchdog tick (1s)"] --> B{"focus == Remote?"}
+    B -->|No| Z[Done]
+    B -->|Yes| C{"capture.is_grabbing()?"}
+    C -->|Yes| D{"Target peer alive?\n(heartbeat < 6s)"}
+    C -->|No| E["Grab was force-released\n(escape hotkey)"]
+    E --> F["set_focus(Local)\nSuppress edge debounce"]
+    D -->|Yes| Z
+    D -->|No| G["Safety timeout:\npeer unreachable"]
+    G --> H["set_focus(Local)\nrelease grab\nwarp cursor to center"]
+```
+
+The watchdog catches two failure modes:
+1. **Escape hotkey**: the grab was released externally (capture reports `is_grabbing() == false` but coordinator still thinks `focus == Remote`)
+2. **Dead peer**: the target peer stopped responding (heartbeat timeout > 6s) — releases grab, warps cursor to screen center to prevent immediate re-trigger
+
+After either recovery, `last_edge_transition` is reset to suppress the 250ms edge debounce.
+
+### Heartbeat Timeout Focus Recovery
+
+When a peer times out (no heartbeat for > 6 seconds), the watchdog:
+
+1. Sets `focus = Local`
+2. Releases the input grab
+3. Warps cursor to the center of the local screen
+4. Removes the peer from `connections`
+5. Removes the peer's screen from the arrangement
+6. Broadcasts `PeerDisconnected` to the UI
+7. If the peer is still in `discovered_addresses`, schedules a reconnect in 3 seconds
 
 ## Input Events
 

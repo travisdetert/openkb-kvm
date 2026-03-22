@@ -34,25 +34,27 @@ Messages use Serde's internally tagged enum format:
 
 Source: `daemon/src/ipc/protocol.rs`
 
-| Request | Payload | Description |
-|---------|---------|-------------|
-| `GetStatus` | none | Request current daemon status |
-| `GetDevices` | none | Request list of discovered/connected peers |
-| `GetDiagnostics` | none | Request health diagnostics |
-| `Ping` | none | Liveness check |
-| `CreateGroup` | `{ name }` | Create a new named group |
-| `JoinGroup` | `{ group_id }` | Join an existing group by UUID |
-| `LeaveGroup` | `{ group_id }` | Leave a group |
-| `UpdateArrangement` | `{ screens: ScreenRect[] }` | Update screen layout (triggers CRDT update + peer broadcast) |
-| `ConnectPeer` | `{ address }` | Manually connect to a peer by address (`ip:port`) |
-| `DisconnectPeer` | `{ machine_id }` | Disconnect from a peer |
-| `AcceptPeer` | `{ machine_id, fingerprint }` | Accept TOFU fingerprint |
-| `RejectPeer` | `{ machine_id }` | Reject TOFU fingerprint |
-| `SendFile` | `{ peer_id, path }` | Initiate file transfer to a peer |
-| `BroadcastRestart` | none | Send restart to all peers and re-exec self |
-| `BroadcastShowDebugPanel` | none | Tell all peers to show their debug panel |
-| `SimulatePeer` | `{ hostname, address, screen_width, screen_height }` | Test only: simulate a peer appearing |
-| `SimulatePeerDisconnect` | `{ machine_id }` | Test only: simulate a peer disconnecting |
+| Request | Payload | Handler | Description |
+|---------|---------|---------|-------------|
+| `GetStatus` | none | Coordinator | Returns full status + current arrangement |
+| `GetDevices` | none | Coordinator | Returns peer list with live connection state |
+| `GetDiagnostics` | none | Coordinator | Returns warnings, peer health, uptime |
+| `Ping` | none | RequestHandler | Returns `Pong` |
+| `CreateGroup` | `{ name }` | RequestHandler | Creates group with UUID, broadcasts `GroupUpdated` |
+| `JoinGroup` | `{ group_id }` | RequestHandler | *Not yet implemented* |
+| `LeaveGroup` | `{ group_id }` | RequestHandler | *Not yet implemented* |
+| `UpdateArrangement` | `{ screens: ScreenRect[] }` | Coordinator | CRDT batch update, persist, broadcast to peers |
+| `ConnectPeer` | `{ address }` | Coordinator | Spawns TLS client task |
+| `DisconnectPeer` | `{ machine_id }` | Coordinator | Drops connection, cleans up focus/arrangement |
+| `AcceptPeer` | `{ machine_id, fingerprint }` | *Not wired* | TOFU accept (defined but not handled) |
+| `RejectPeer` | `{ machine_id }` | *Not wired* | TOFU reject (defined but not handled) |
+| `SendFile` | `{ peer_id, path }` | *Not wired* | File transfer (defined but not handled) |
+| `BroadcastRestart` | none | Coordinator | Sends `RestartRequest` to all peers, re-execs self |
+| `BroadcastShowDebugPanel` | none | Coordinator | Sends `ShowDebugPanel` to all peers |
+| `SimulatePeer` | `{ hostname, address, screen_width, screen_height }` | RequestHandler | Test only: adds fake peer to peer map |
+| `SimulatePeerDisconnect` | `{ machine_id }` | RequestHandler | Test only: removes fake peer |
+
+Requests not explicitly matched in the coordinator's `tokio::select!` loop fall through to `RequestHandler::handle()`. The coordinator handles: `GetStatus`, `GetDevices`, `GetDiagnostics`, `UpdateArrangement`, `ConnectPeer`, `DisconnectPeer`, `BroadcastRestart`, `BroadcastShowDebugPanel`.
 
 ## Daemon -> UI: DaemonEvent
 

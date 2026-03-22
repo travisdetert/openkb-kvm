@@ -139,6 +139,8 @@ impl Config {
 
 ## Groups
 
+> **Status: Partially implemented.** The `GroupManager` state, IPC messages (`CreateGroup`, `JoinGroup`, `LeaveGroup`), and wire messages (`GroupJoin`, `GroupLeave`, `GroupMemberList`) are all defined. The `RequestHandler` has a stub `CreateGroup` handler that generates a UUID and broadcasts `GroupUpdated`. However, the coordinator does not handle `GroupJoin`/`GroupLeave`/`GroupMemberList` wire messages from peers — they are logged as unhandled. Group membership is not persisted or synced across the mesh.
+
 Source: `daemon/src/group/state.rs`
 
 Group membership is managed in-memory by `GroupManager`:

@@ -14,14 +14,17 @@ All traffic is encrypted over TLS with Trust-On-First-Use authentication. Peers 
 |----------|-------------|
 | [Architecture](docs/architecture.md) | System overview, coordinator loop, state variables, data flow diagrams |
 | [Flow Diagrams](docs/flows.md) | Mermaid sequence diagrams for all major interactions |
-| [Networking](docs/networking.md) | TLS connections, wire protocol, codec, connection lifecycle, heartbeat |
+| [Networking](docs/networking.md) | TLS connections, wire protocol, codec, connection lifecycle, heartbeat, daemon lifecycle |
 | [Discovery](docs/discovery.md) | mDNS service registration, browsing, stale cleanup |
-| [Focus & Input](docs/focus-and-input.md) | Edge detection, focus state machine, input capture/injection, visual feedback, keymap |
-| [Screen Arrangement](docs/screen-arrangement.md) | CRDT design, write paths, merge algorithm, coordinate transforms, persistence |
-| [Clipboard & File Transfer](docs/clipboard-and-transfer.md) | Clipboard sync, echo suppression, chunked file transfer with SHA-256 verification |
-| [Security](docs/security.md) | Ed25519 TLS certificates, TOFU authentication, known peers |
-| [IPC Protocol](docs/ipc.md) | Unix socket JSON protocol, UiRequest/DaemonEvent reference, Electron bridge |
-| [Configuration](docs/configuration.md) | Config file format, saved screens, paths, defaults, groups |
+| [Focus & Input](docs/focus-and-input.md) | Edge detection, focus state machine, input capture/injection, visual feedback, keymap, escape hotkey, watchdog |
+| [Screen Arrangement](docs/screen-arrangement.md) | CRDT design, write paths, merge algorithm, coordinate transforms, persistence, overlap detection, pruning |
+| [Clipboard & File Transfer](docs/clipboard-and-transfer.md) | Clipboard sync, echo suppression, file transfer protocol (not yet wired) |
+| [Security](docs/security.md) | Ed25519 TLS certificates, TOFU authentication (partially implemented), known peers |
+| [IPC Protocol](docs/ipc.md) | Unix socket JSON protocol, UiRequest/DaemonEvent reference, handler routing |
+| [Configuration](docs/configuration.md) | Config file format, saved screens, paths, defaults, groups (partially implemented) |
+| [UI](docs/ui.md) | Electron main process, daemon lifecycle, IPC bridge, system tray, Zustand store, React components |
+| [Testing](docs/testing.md) | Unit tests (113), integration tests (37), simulation tool, test strategy |
+| [Scripts](docs/scripts.md) | dev.sh, setup.sh, restart.sh, build, packaging |
 
 ## Architecture
 
