@@ -7,6 +7,7 @@ mod group;
 mod input;
 mod ipc;
 mod net;
+mod onboarding;
 mod platform;
 mod screen;
 mod security;
@@ -25,9 +26,10 @@ use config::Config;
 use discovery::service::{DiscoveryEvent, DiscoveryService};
 use input::types::InputEvent;
 use ipc::handler::RequestHandler;
-use ipc::protocol::{DaemonEvent, DaemonStatus, DiagnosticInfo, PeerHealthInfo, PeerInfo, ScreenRect};
+use ipc::protocol::{DaemonEvent, DaemonStatus, DiagnosticInfo, OnboardingMilestoneInfo, PeerHealthInfo, PeerInfo, ScreenRect};
 use ipc::IpcServer;
 use net::connection::{PeerConnectionHandle, PeerEvent};
+use onboarding::{failures, kinds, Recorder};
 use net::protocol::WireMessage;
 use net::server::PeerServer;
 use platform::PlatformEvent;
@@ -150,6 +152,12 @@ async fn main() -> Result<()> {
         .map(|h| h.to_string_lossy().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
 
+    // Onboarding telemetry — records the install → discover → pair → cross-cursor
+    // path for the fresh-machine test. See docs/fresh-machine-test.md.
+    let daemon_start = Instant::now();
+    let recorder = Recorder::new(daemon_start, Some(onboarding::default_log_path()));
+    recorder.record_once(kinds::DAEMON_START, Some(format!("v{}", env!("CARGO_PKG_VERSION"))));
+
     // Create platform adapter (encapsulates all OS-specific behavior).
     let mut platform = platform::create_adapter();
     let (screen_width, screen_height) = platform.screen_size();
@@ -185,6 +193,7 @@ async fn main() -> Result<()> {
     // Start IPC server.
     let ipc_server = IpcServer::new(config.ipc_socket_path.clone(), ui_request_tx);
     info!("IPC socket: {}", ipc_server.socket_path());
+    recorder.record_once(kinds::IPC_READY, Some(ipc_server.socket_path().to_string()));
 
     tokio::spawn(async move {
         if let Err(e) = ipc_server.run(broadcast_rx).await {
@@ -203,6 +212,7 @@ async fn main() -> Result<()> {
     let cert_manager = security::cert::CertManager::new()?;
     let (cert_pem, key_pem, fingerprint) = cert_manager.ensure_cert()?;
     info!("TLS certificate fingerprint: {}", fingerprint);
+    recorder.record_once(kinds::TLS_CERT_READY, Some(fingerprint.clone()));
 
     // Start TLS peer server.
     let server = PeerServer::new(
@@ -214,10 +224,21 @@ async fn main() -> Result<()> {
         cert_pem,
         key_pem,
     )?;
+    recorder.record_once(kinds::LISTENER_READY, Some(format!("port={}", config.listen_port)));
+
+    let listen_port = config.listen_port;
     let server_peer_tx = peer_event_tx.clone();
+    let server_recorder = recorder.clone();
     tokio::spawn(async move {
         if let Err(e) = server.run(server_peer_tx).await {
             error!("Peer server error: {}", e);
+            let msg = e.to_string();
+            let category = if msg.contains("Address already in use") || msg.contains("address in use") {
+                failures::PORT_IN_USE
+            } else {
+                failures::TCP_LISTEN_FAILED
+            };
+            server_recorder.record_failure(category, format!("port {}: {}", listen_port, msg));
         }
     });
 
@@ -234,10 +255,12 @@ async fn main() -> Result<()> {
         match discovery.run(disc_tx).await {
             Ok(()) => {
                 info!("mDNS discovery started");
+                recorder.record_once(kinds::MDNS_STARTED, None);
                 discovery_rx = Some(disc_rx);
             }
             Err(e) => {
                 warn!("Failed to start mDNS discovery: {}. Continuing without it.", e);
+                recorder.record_failure(failures::MDNS_BIND_FAILED, e.to_string());
             }
         }
     } else {
@@ -272,7 +295,6 @@ async fn main() -> Result<()> {
     let mut remote_cursor_y: i32 = 0;
     let mut connecting: HashSet<String> = HashSet::new(); // machine_ids we're currently connecting to
     let mut discovered_addresses: HashMap<String, String> = HashMap::new(); // machine_id → address
-    let daemon_start = Instant::now();
     let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
     let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
 
@@ -506,6 +528,16 @@ async fn main() -> Result<()> {
                             }).collect()
                         };
 
+                        let onboarding_milestones = recorder
+                            .snapshot()
+                            .into_iter()
+                            .map(|m| OnboardingMilestoneInfo {
+                                kind: m.kind,
+                                elapsed_ms: m.elapsed_ms,
+                                timestamp_ms: m.timestamp_ms,
+                                details: m.details,
+                            })
+                            .collect();
                         let diagnostics = DiagnosticInfo {
                             warnings,
                             peer_health,
@@ -515,6 +547,7 @@ async fn main() -> Result<()> {
                             discovery_active: discovery_rx.is_some(),
                             listen_port: config.listen_port,
                             tls_fingerprint: fingerprint.clone(),
+                            onboarding_milestones,
                         };
                         let _ = broadcast_tx.send(DaemonEvent::Diagnostics(diagnostics)).await;
                     }
@@ -613,6 +646,12 @@ async fn main() -> Result<()> {
                         }
                     }
                     _ => {
+                        if let ipc::protocol::UiRequest::RejectPeer { machine_id } = &request {
+                            recorder.record_failure(
+                                failures::FINGERPRINT_REJECTED,
+                                machine_id.clone(),
+                            );
+                        }
                         handler.handle(request).await;
                     }
                 }
@@ -661,6 +700,10 @@ async fn main() -> Result<()> {
                         }
 
                         info!("Peer connected: {} ({}) at {} - {}x{}", peer_hostname, machine_id, address, peer_sw, peer_sh);
+                        recorder.record_once(
+                            kinds::FIRST_PEER_CONNECTED,
+                            Some(format!("{} ({})", peer_hostname, machine_id)),
+                        );
 
                         let handle = PeerConnectionHandle::spawn(
                             machine_id.clone(),
@@ -788,6 +831,16 @@ async fn main() -> Result<()> {
                         let count = failed_handshakes.entry(ip.clone()).or_insert(0);
                         *count += 1;
                         warn!("Handshake failed from {} (total: {})", address, count);
+                        recorder.record_failure(
+                            failures::TLS_HANDSHAKE_FAILED,
+                            format!("{} (count={})", address, count),
+                        );
+                        if *count == 3 {
+                            recorder.record_failure(
+                                failures::PEER_VERSION_SKEW,
+                                format!("{} failed 3 handshakes — likely incompatible build", ip),
+                            );
+                        }
                     }
 
                     PeerEvent::Disconnected { machine_id } => {
@@ -1269,6 +1322,10 @@ async fn main() -> Result<()> {
                 match event {
                     DiscoveryEvent::Found(peer) => {
                         info!("Peer discovered via mDNS: {} at {}:{}", peer.hostname, peer.address, peer.port);
+                        recorder.record_once(
+                            kinds::FIRST_PEER_DISCOVERED,
+                            Some(format!("{} @ {}:{}", peer.hostname, peer.address, peer.port)),
+                        );
                         let address = format!("{}:{}", peer.address, peer.port);
                         let peer_info = PeerInfo {
                             machine_id: peer.machine_id.clone(),
@@ -1312,6 +1369,10 @@ async fn main() -> Result<()> {
                             let hn = hostname.clone();
                             let ptx = peer_event_tx.clone();
                             info!("Auto-connecting to discovered peer {} at {}", peer.hostname, address);
+                            recorder.record_once(
+                                kinds::FIRST_PEER_CONNECT_ATTEMPT,
+                                Some(format!("{} @ {}", peer.hostname, address)),
+                            );
                             tokio::spawn(async move {
                                 if let Err(e) = net::client::connect_to_peer(
                                     &address, &mid, &hn, screen_width, screen_height, ptx.clone(),
@@ -1420,6 +1481,7 @@ async fn main() -> Result<()> {
                                         }
                                         _ => {}
                                     }
+                                    recorder.record_once(kinds::FIRST_INPUT_FORWARDED, Some(target_id.clone()));
                                     let _ = handle.send(WireMessage::Input(input_event)).await;
                                 }
                             }
@@ -1428,6 +1490,7 @@ async fn main() -> Result<()> {
                     PlatformEvent::FocusReclaimed => {
                         if let Some(ref controller_id) = controlled_by {
                             info!("Local physical input detected - sending FocusReclaim to {}", controller_id);
+                            recorder.record_once(kinds::FIRST_FOCUS_RECLAIMED, Some(controller_id.clone()));
                             if let Some(handle) = connections.get(controller_id) {
                                 let _ = handle.send(WireMessage::FocusReclaim).await;
                             }
@@ -1494,6 +1557,15 @@ async fn main() -> Result<()> {
                             cx,
                             cy,
                         ) {
+                            if !connections.contains_key(&hit.target_machine_id) {
+                                recorder.record_failure(
+                                    failures::EDGE_HIT_NO_TARGET,
+                                    format!(
+                                        "edge {:?} → {} (peer in arrangement but not connected)",
+                                        hit.edge, hit.target_machine_id
+                                    ),
+                                );
+                            }
                             if connections.contains_key(&hit.target_machine_id) {
                                 info!(
                                     "Edge hit! {} edge → peer {} at ({}, {})",
@@ -1502,12 +1574,18 @@ async fn main() -> Result<()> {
                                     hit.entry_x,
                                     hit.entry_y
                                 );
+                                recorder.record_once(
+                                    kinds::FIRST_EDGE_HIT,
+                                    Some(format!("{:?} edge → {}", hit.edge, hit.target_machine_id)),
+                                );
 
                                 // Grab input IMMEDIATELY to hide cursor and freeze mouse.
                                 // This must happen before clipboard read (which can take
                                 // hundreds of ms for large payloads) to prevent the cursor
                                 // from being visible and mobile at the edge.
-                                let _ = platform.grab();
+                                if let Err(e) = platform.grab() {
+                                    recorder.record_failure(failures::FOCUS_GRAB_FAILED, e.to_string());
+                                }
 
                                 // Transition to Remote focus.
                                 set_focus!(focus, FocusState::Remote(hit.target_machine_id.clone()), broadcast_tx);

@@ -5,6 +5,7 @@ pub mod group;
 pub mod input;
 pub mod ipc;
 pub mod net;
+pub mod onboarding;
 pub mod platform;
 pub mod screen;
 pub mod security;

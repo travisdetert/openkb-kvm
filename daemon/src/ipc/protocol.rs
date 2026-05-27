@@ -121,6 +121,16 @@ pub struct DiagnosticInfo {
     pub discovery_active: bool,
     pub listen_port: u16,
     pub tls_fingerprint: String,
+    #[serde(default)]
+    pub onboarding_milestones: Vec<OnboardingMilestoneInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnboardingMilestoneInfo {
+    pub kind: String,
+    pub elapsed_ms: u64,
+    pub timestamp_ms: u64,
+    pub details: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
