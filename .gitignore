@@ -7,6 +7,12 @@ node_modules/
 ui/node_modules/
 ui/dist/
 ui/dist-electron/
+# Staged daemon binary + TS build info (generated during packaging).
+ui/build/bin/
+*.tsbuildinfo
+
+# Agent/session scratch.
+.openkb/
 
 # OS
 .DS_Store

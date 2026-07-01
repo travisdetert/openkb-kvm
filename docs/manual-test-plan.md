@@ -1,0 +1,216 @@
+# OpenKB-KVM — Manual Test Plan
+
+A hands-on acceptance plan for validating OpenKB-KVM across macOS, Linux, and
+Windows with real hardware. Tests are grouped so you can stop after the core
+matrix if time is short, or run everything for a release sign-off.
+
+**Why control *direction* matters:** input **capture** runs on the controlling
+machine and input **injection** runs on the controlled machine — they're
+separate per-OS code paths. So "macOS → Windows" exercises *macOS capture +
+Windows injection*, while "Windows → macOS" exercises *Windows capture (the
+rewritten hooks) + macOS injection*. Both directions of every pair must be tested
+to cover all six code paths.
+
+Legend: `- [ ]` = check when it passes. **Expid** = what the step proves.
+
+---
+
+## 0. Setup
+
+### 0.1 Machines
+
+Fill in before starting:
+
+| Label | OS / version | Hostname | How it runs OpenKB-KVM |
+|-------|--------------|----------|------------------------|
+| M-mac | macOS ___ | ___ | dev (`scripts/dev.sh`) or installed `.dmg` |
+| L-lin | Linux ___ (X11) | ___ | dev or `.AppImage` / `.deb` |
+| W-win | Windows ___ | ___ | installed (NSIS `.exe`) |
+
+All machines must be on the **same LAN/subnet** with mDNS (UDP 5353) and TCP
+**29800** allowed through local firewalls.
+
+### 0.2 First-run permissions (do once per machine)
+
+- [ ] **macOS** — System Settings → Privacy & Security → grant **Accessibility**
+      *and* **Input Monitoring** to the app (or to your terminal/Electron in dev).
+      **Expid:** without these, capture silently produces nothing.
+- [ ] **Linux** — `sudo usermod -aG input "$USER"`, install
+      `packaging/99-openkb-kvm.rules` to `/etc/udev/rules.d/`,
+      `sudo udevadm control --reload-rules && sudo udevadm trigger`, then **log out
+      and back in**. Confirm `ls -l /dev/uinput` is group `input`. Running an X11
+      session (not Wayland).
+- [ ] **Windows** — no special permission. (If SmartScreen warns on an unsigned
+      build, "More info → Run anyway".)
+
+### 0.3 Watching logs (huge time-saver)
+
+Every machine writes one unified log. Tail it in a side terminal:
+
+- macOS/Linux: `tail -f "$TMPDIR/openkb-kvm.log"` (macOS) or
+  `tail -f /tmp/openkb-kvm.log` (Linux).
+- Windows: `Get-Content -Wait $env:TEMP\openkb-kvm.log`
+
+Look for `Connected to daemon`, `Peer connected`, `FocusEnter`, `Forwarding …`,
+`Injecting …`, `not trusted`, `FocusReclaim`.
+
+---
+
+## 1. Single-machine smoke (run on EACH machine first)
+
+- [ ] App launches; window opens; status shows **Connected to daemon**.
+- [ ] The machine's own screen tile appears in the arrangement with the correct
+      resolution.
+- [ ] Log shows: IPC server listening, `Peer server listening on port 29800`,
+      mDNS registered, TLS cert fingerprint printed.
+- [ ] Quit and relaunch — no stale-socket/zombie errors; reconnects cleanly.
+
+**Expid:** named-pipe IPC on Windows (WS1), Unix-socket IPC on mac/Linux, daemon
+lifecycle, unified logging (WS6).
+
+---
+
+## 2. Discovery + TOFU pairing (security — do this before anything else)
+
+Use **M-mac** and **L-lin** for the first pass; repeat for each new pair.
+
+- [ ] Bring both machines online. Within a few seconds each shows the other as a
+      **discovered** device. **Expid:** mDNS discovery cross-platform.
+- [ ] On first connection, **both** machines pop a **fingerprint authorization
+      dialog** showing the peer hostname + fingerprint.
+- [ ] **Negative test (critical):** with the dialog still open / peer *not* yet
+      accepted, drag your cursor toward the peer's screen edge. **Expected: the
+      cursor does NOT cross and nothing is injected on the peer.** Log shows
+      `not trusted` / `Ignoring … from untrusted peer`. **Expid:** TOFU is
+      actually enforced (WS4) — the whole point.
+- [ ] Compare the fingerprint strings on both machines — they should reference
+      each peer's cert. Click **Accept & Trust** on both.
+- [ ] After accepting, the peer shows **connected** and edge-crossing now works.
+- [ ] **Reject test:** on a third pairing (or after "forgetting" a peer), click
+      **Reject** → connection drops, peer not controllable, log records the
+      rejection.
+- [ ] **Persistence:** quit and relaunch both machines. They reconnect **without**
+      re-prompting (trust was saved to `known_peers.toml`). **Expid:** trust
+      persistence.
+
+---
+
+## 3. Core KVM features
+
+Run this whole section **once per control-direction** you care about (see the
+matrix in §4). Here "**A**" = controller (your keyboard/mouse), "**B**" =
+controlled. Arrange A and B side-by-side in the UI first and **Save**.
+
+### 3.1 Edge crossing
+- [ ] Move the cursor off the shared edge of A → it appears on B at the matching
+      position; A's cursor hides. **Expid:** edge detection + grab + warp.
+- [ ] Move back across the return edge → focus returns to A; cursor reappears.
+
+### 3.2 Keyboard
+- [ ] With focus on B, open a text field on B and type a sentence including
+      **capitals, numbers, symbols** (`Hello, KVM 123 !@#`). Characters match.
+- [ ] Modifier combos land: **Copy/Paste** (Cmd/Ctrl+C / +V), **Select-All**,
+      arrow keys, Enter, Backspace, Tab.
+- [ ] **Stuck-key check:** hold Shift, cross the edge mid-hold, release — no
+      stuck modifier on either side.
+
+### 3.3 Mouse
+- [ ] Cursor on B moves smoothly in all directions (no drift/teleport).
+      **Expid (Windows controller):** the rewritten `WM_MOUSEMOVE` delta math.
+- [ ] Left / right / middle click work on B (open menus, select).
+- [ ] Vertical scroll works on B; horizontal scroll if your device supports it.
+
+### 3.4 Clipboard
+- [ ] Copy text on A → paste on B. Then copy on B → paste on A (both directions).
+- [ ] Copy an **image** on A → paste into an image-capable app on B.
+- [ ] No echo loop (clipboard doesn't bounce/duplicate).
+
+### 3.5 Focus reclaim (do NOT skip — new on Linux/Windows)
+- [ ] While A controls B, **physically touch B's own keyboard or mouse**.
+      **Expected:** focus immediately returns to A's local control; B's user
+      regains their machine. Log on B shows `FocusReclaim`. **Expid:** WS3 (Linux)
+      / WS2 (Windows) reclaim; already worked on macOS.
+
+### 3.6 Escape hotkey
+- [ ] While controlling B, press **Ctrl+Alt+Esc** (macOS controller:
+      **Ctrl+Option+Esc**). Focus releases back to local within ~1s.
+      **Expid:** escape hotkey + watchdog.
+
+### 3.7 File transfer
+- [ ] Drag a small file onto B's tile in A's arrangement → transfer completes;
+      file lands in B's Downloads; progress UI updates.
+- [ ] Repeat with a **large** file (e.g. 100 MB+) → completes, hash verifies (no
+      corruption error in log).
+
+---
+
+## 4. Per-pair control matrix (the important grid)
+
+Run §3 for each direction below. Tick the ones relevant to your machines. The
+**bold** cells exercise the brand-new code and are highest priority.
+
+| Controller → Controlled | Capture path | Inject path | Done |
+|-------------------------|--------------|-------------|:----:|
+| macOS → Linux | macOS ✓ (known good) | Linux | [ ] |
+| Linux → macOS | Linux | macOS ✓ | [ ] |
+| **macOS → Windows** | macOS ✓ | **Windows injection** | [ ] |
+| **Windows → macOS** | **Windows capture (rewritten)** | macOS ✓ | [ ] |
+| **Linux → Windows** | Linux | **Windows injection** | [ ] |
+| **Windows → Linux** | **Windows capture (rewritten)** | Linux | [ ] |
+
+If you have 3 machines, also do a quick **3-way line** (mac–lin–win arranged
+left-to-right): cross mac→lin→win and back, confirming the middle machine relays
+focus correctly.
+
+---
+
+## 5. Robustness / edge cases
+
+- [ ] **Peer drops mid-control:** while A controls B, kill B's app (or pull its
+      network). Within a few seconds A's focus safely returns to local (watchdog
+      safety timeout); no frozen cursor. On B's return, it reconnects.
+- [ ] **UI ↔ daemon resilience:** kill the daemon while the UI is open → UI shows
+      disconnected and **reconnects with backoff** when the daemon returns
+      (WS5). Kill the UI → daemon keeps running; reopening UI reconnects.
+- [ ] **Arrangement persistence:** rearrange tiles, Save, restart both → layout
+      restored; edges still line up.
+- [ ] **Sleep/wake:** sleep B, wake it → rediscovers/reconnects; control still
+      works (re-accept only if certs changed).
+- [ ] **Two controllers:** from A cross to B; separately have C try to cross to B
+      — only the active controller's input reaches B (no phantom input).
+- [ ] **Multi-monitor host:** if any machine has 2+ displays, confirm edge
+      crossing uses the correct physical edge.
+
+---
+
+## 6. Packaging / install acceptance (release gate)
+
+For each OS, install the **packaged artifact** (not the dev build) on a clean-ish
+machine:
+
+- [ ] **macOS** `.dmg`: drag to Applications, launch. If notarized, no Gatekeeper
+      block; if unsigned, right-click → Open works. App spawns its bundled daemon
+      (no "binary not found").
+- [ ] **Windows** NSIS `.exe`: installs, launches, daemon starts, UI connects over
+      the named pipe.
+- [ ] **Linux** `.AppImage` and `.deb`: run on a machine with the udev rule +
+      `input` group; capture/inject work.
+- [ ] Run one full §3 pass using only installed builds (no dev servers) to confirm
+      the bundled daemon path + permissions all work in the shipped form.
+
+---
+
+## Appendix — troubleshooting cheatsheet
+
+| Symptom | Likely cause / check |
+|---------|----------------------|
+| UI stuck "connecting to daemon" | Daemon crashed or socket/pipe mismatch — check the unified log for `IPC server listening on …` vs the UI's `Connecting to daemon at …`. |
+| Peer discovered but won't connect | TCP 29800 blocked by firewall; or one side never accepted the TOFU prompt. |
+| Cursor crosses but nothing types/clicks on target | Injection permission/path issue on the **controlled** machine (macOS Accessibility, Linux `/dev/uinput` perms). |
+| Typing/moving from a machine does nothing on others | Capture permission on the **controlling** machine (macOS Input Monitoring; Linux `input` group; Windows: check log for `Windows hooks installed`). |
+| Can't take my own machine back | Focus reclaim — confirm you're touching the *controlled* machine's own input; check log for `FocusReclaim`. |
+| Input reaches a peer you didn't accept | **Report immediately** — this is a TOFU enforcement failure. |
+
+**Log locations:** macOS `"$TMPDIR/openkb-kvm.log"`, Linux `/tmp/openkb-kvm.log`,
+Windows `%TEMP%\openkb-kvm.log`. Daemon-only logs also print to its stdout (dev:
+visible in the `scripts/dev.sh` terminal, tagged `[daemon]`).

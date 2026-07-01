@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: Package — ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: daemon
+
+      - name: Install Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Build daemon (release)
+        run: cargo build --manifest-path daemon/Cargo.toml --release
+
+      - name: Stage daemon binary
+        shell: bash
+        run: |
+          mkdir -p ui/build/bin
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp target/release/openkb-kvm-daemon.exe ui/build/bin/
+          else
+            cp target/release/openkb-kvm-daemon ui/build/bin/
+            chmod +x ui/build/bin/openkb-kvm-daemon
+          fi
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Build & package
+        working-directory: ui
+        run: npm run build
+        env:
+          # Code-signing certs (optional — builds are unsigned when these are unset).
+          # macOS: a Developer ID Application .p12 (base64) + password.
+          # Windows: an Authenticode .pfx (base64) + password.
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || (runner.os == 'Windows' && secrets.WIN_CSC_LINK || '') }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || (runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '') }}
+          # macOS notarization (optional). Set NOTARIZE=true plus these to enable.
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openkb-kvm-${{ matrix.os }}
+          path: |
+            ui/dist/*.dmg
+            ui/dist/*.zip
+            ui/dist/*.AppImage
+            ui/dist/*.deb
+            ui/dist/*.exe
+          if-no-files-found: warn
+
+  release:
+    name: Attach to GitHub Release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          fail_on_unmatched_files: false

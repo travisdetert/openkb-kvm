@@ -1,0 +1,11 @@
+# OpenKB-KVM — grant input capture/injection access to members of the 'input' group.
+# Install to /etc/udev/rules.d/99-openkb-kvm.rules, then:
+#   sudo usermod -aG input "$USER"   # add yourself to the input group
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+#   (log out and back in for the group change to take effect)
+
+# Virtual input injection device.
+KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
+
+# Physical input devices (keyboards, mice) for capture.
+SUBSYSTEM=="input", GROUP="input", MODE="0660"

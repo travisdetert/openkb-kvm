@@ -6,7 +6,32 @@ Software KVM switch that lets you share a keyboard and mouse across multiple com
 
 Move your cursor to the edge of one screen and it appears on the next machine. Keyboard and mouse input follow seamlessly. Clipboard text syncs automatically. Files can be sent between machines with drag-and-drop.
 
-All traffic is encrypted over TLS with Trust-On-First-Use authentication. Peers discover each other automatically via mDNS — no configuration needed for basic LAN use.
+All traffic is encrypted over TLS with Trust-On-First-Use (TOFU) authentication: the first time a peer connects you're prompted to verify and accept its fingerprint, and **input is never forwarded to or injected from an unaccepted peer**. Peers discover each other automatically via mDNS — no configuration needed for basic LAN use.
+
+## Platform Support
+
+| Capability | macOS | Linux (X11) | Windows |
+|------------|:-----:|:-----------:|:-------:|
+| Keyboard/mouse capture & injection | ✅ | ✅ | ✅ |
+| Edge crossing & screen arrangement | ✅ | ✅ | ✅ |
+| Clipboard sync | ✅ | ✅ | ✅ |
+| Focus reclaim (touch local input to take back control) | ✅ | ✅ | ✅ |
+| File transfer | ✅ | ✅ | ✅ |
+| Daemon ↔ UI IPC | Unix socket | Unix socket | named pipe |
+| Screen-flash / cursor-enlarge feedback | ✅ | — | — |
+
+Cosmetic focus feedback (screen flash, cursor enlarge) is macOS-only by design.
+Linux targets X11; Wayland is not yet supported.
+
+## First-Run Permissions
+
+- **macOS** — grant the app **Accessibility** and **Input Monitoring** in
+  *System Settings → Privacy & Security* (required to capture and inject input).
+- **Linux** — add your user to the `input` group and install the udev rule (see
+  `packaging/99-openkb-kvm.rules`); `scripts/setup.sh` does this for you. Log out
+  and back in for group membership to apply.
+- **Windows** — no special permissions; the low-level input hooks run without
+  administrator rights.
 
 ## Documentation
 
@@ -18,24 +43,25 @@ All traffic is encrypted over TLS with Trust-On-First-Use authentication. Peers 
 | [Discovery](docs/discovery.md) | mDNS service registration, browsing, stale cleanup |
 | [Focus & Input](docs/focus-and-input.md) | Edge detection, focus state machine, input capture/injection, visual feedback, keymap, escape hotkey, watchdog |
 | [Screen Arrangement](docs/screen-arrangement.md) | CRDT design, write paths, merge algorithm, coordinate transforms, persistence, overlap detection, pruning |
-| [Clipboard & File Transfer](docs/clipboard-and-transfer.md) | Clipboard sync, echo suppression, file transfer protocol (not yet wired) |
-| [Security](docs/security.md) | Ed25519 TLS certificates, TOFU authentication (partially implemented), known peers |
-| [IPC Protocol](docs/ipc.md) | Unix socket JSON protocol, UiRequest/DaemonEvent reference, handler routing |
+| [Clipboard & File Transfer](docs/clipboard-and-transfer.md) | Clipboard sync, echo suppression, file transfer protocol |
+| [Security](docs/security.md) | Ed25519 TLS certificates, enforced TOFU authentication, known peers |
+| [IPC Protocol](docs/ipc.md) | Unix-socket / named-pipe JSON protocol, UiRequest/DaemonEvent reference, handler routing |
 | [Configuration](docs/configuration.md) | Config file format, saved screens, paths, defaults, groups (partially implemented) |
 | [UI](docs/ui.md) | Electron main process, daemon lifecycle, IPC bridge, system tray, Zustand store, React components |
-| [Testing](docs/testing.md) | Unit tests (113), integration tests (37), simulation tool, test strategy |
+| [Testing](docs/testing.md) | 500+ daemon unit + integration tests, UI store tests (Vitest), simulation tool, test strategy |
 | [Scripts](docs/scripts.md) | dev.sh, setup.sh, restart.sh, build, packaging |
 
 ## Architecture
 
 - **Daemon** (`daemon/`) — Rust async service (single `tokio::select!` loop) handling input capture/injection, mDNS discovery, P2P TLS connections, screen edge detection, CRDT arrangement sync, clipboard sync, and file transfer.
-- **UI** (`ui/`) — Electron + Vite + React + Zustand frontend for configuration and status display, communicating with the daemon over a Unix domain socket.
+- **UI** (`ui/`) — Electron + Vite + React + Zustand frontend for configuration and status display, communicating with the daemon over a Unix domain socket (a named pipe on Windows).
 
 ## Prerequisites
 
 - Rust toolchain (stable)
 - Node.js 18+
-- On Linux: `libevdev` headers (`sudo apt install libevdev-dev`)
+- On Linux: xcb headers for clipboard support
+  (`sudo apt install libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`)
 
 ## Setup
 
@@ -64,8 +90,23 @@ cargo test --manifest-path daemon/Cargo.toml --lib
 cargo test --manifest-path daemon/Cargo.toml --test '*'
 
 # UI
-cd ui && npm test
+npm test --workspace ui
 ```
+
+## Building Installers
+
+```bash
+# Local: produces a per-OS installer in ui/dist/
+npm run package
+```
+
+CI builds and tests the daemon and UI on macOS, Linux, and Windows for every push
+(`.github/workflows/ci.yml`). Tagging a release (`vX.Y.Z`) runs
+`.github/workflows/release.yml`, which packages all three OSes (macOS `.dmg`/`.zip`,
+Windows NSIS installer, Linux `.AppImage`/`.deb`) and attaches them to a GitHub
+Release. Artifacts are **code-signed and notarized when signing secrets are
+configured**, and built unsigned otherwise — see the workflow for the secret names
+(`MAC_CSC_LINK`, `WIN_CSC_LINK`, `APPLE_ID`, …).
 
 ## Project Structure
 

@@ -8,11 +8,14 @@ echo "==> Building daemon (release)..."
 bash "$SCRIPT_DIR/build-daemon.sh"
 
 echo "==> Staging daemon binary for Electron packaging..."
-DAEMON_BIN="$PROJECT_ROOT/target/release/openkb-kvm-daemon"
 EXTRA_DIR="$PROJECT_ROOT/ui/build/bin"
 mkdir -p "$EXTRA_DIR"
-cp "$DAEMON_BIN" "$EXTRA_DIR/"
-chmod +x "$EXTRA_DIR/openkb-kvm-daemon"
+if [ -f "$PROJECT_ROOT/target/release/openkb-kvm-daemon.exe" ]; then
+  cp "$PROJECT_ROOT/target/release/openkb-kvm-daemon.exe" "$EXTRA_DIR/"
+else
+  cp "$PROJECT_ROOT/target/release/openkb-kvm-daemon" "$EXTRA_DIR/"
+  chmod +x "$EXTRA_DIR/openkb-kvm-daemon"
+fi
 
 echo "==> Building and packaging UI..."
 cd "$PROJECT_ROOT/ui"
