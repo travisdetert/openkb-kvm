@@ -1,12 +1,12 @@
 use anyhow::Result;
 use std::mem;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, OnceLock};
 use tokio::sync::mpsc;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -14,17 +14,48 @@ use super::capture::InputCapture;
 use super::inject::InputInjector;
 use super::types::{InputEvent, Modifiers, MouseButton};
 
-/// Windows input capture using SetWindowsHookEx.
+/// Global state shared with the low-level hook callbacks.
+///
+/// The `extern "system"` hook procedures are plain C callbacks and cannot carry
+/// Rust state, so the installer publishes everything they need here. The hooks
+/// run on the dedicated capture thread that installed them, so the only
+/// cross-thread access is `grabbing` / `receiving_remote` (flipped by the
+/// coordinator) — both atomics.
+struct HookGlobals {
+    /// Captured physical input is sent here; the coordinator gates forwarding.
+    tx: mpsc::Sender<InputEvent>,
+    /// True while we are controlling a remote machine (swallow local input).
+    grabbing: Arc<AtomicBool>,
+    /// True while a remote peer is controlling us (physical input → reclaim).
+    receiving_remote: Arc<AtomicBool>,
+    /// Fires once when physical input arrives while `receiving_remote`.
+    reclaim_tx: mpsc::Sender<()>,
+    /// Last absolute cursor position, for computing relative mouse deltas.
+    last_x: AtomicI32,
+    last_y: AtomicI32,
+    has_last: AtomicBool,
+}
+
+static HOOK_GLOBALS: OnceLock<HookGlobals> = OnceLock::new();
+
+/// Windows input capture using low-level keyboard/mouse hooks (SetWindowsHookEx).
 pub struct WindowsCapture {
     running: Arc<AtomicBool>,
     grabbing: Arc<AtomicBool>,
+    receiving_remote: Arc<AtomicBool>,
+    reclaim_tx: mpsc::Sender<()>,
+    reclaim_rx: Option<mpsc::Receiver<()>>,
 }
 
 impl WindowsCapture {
     pub fn new() -> Self {
+        let (reclaim_tx, reclaim_rx) = mpsc::channel(4);
         Self {
             running: Arc::new(AtomicBool::new(false)),
             grabbing: Arc::new(AtomicBool::new(false)),
+            receiving_remote: Arc::new(AtomicBool::new(false)),
+            reclaim_tx,
+            reclaim_rx: Some(reclaim_rx),
         }
     }
 }
@@ -37,11 +68,21 @@ impl InputCapture for WindowsCapture {
         self.running.store(true, Ordering::SeqCst);
         info!("Windows input capture starting (SetWindowsHookEx)");
 
-        let running = self.running.clone();
-        let grabbing = self.grabbing.clone();
+        // Publish hook state. Capture is started once per daemon lifetime; if it
+        // were ever restarted, the original channel would remain in use.
+        let _ = HOOK_GLOBALS.set(HookGlobals {
+            tx,
+            grabbing: self.grabbing.clone(),
+            receiving_remote: self.receiving_remote.clone(),
+            reclaim_tx: self.reclaim_tx.clone(),
+            last_x: AtomicI32::new(0),
+            last_y: AtomicI32::new(0),
+            has_last: AtomicBool::new(false),
+        });
 
+        let running = self.running.clone();
         std::thread::spawn(move || {
-            if let Err(e) = run_windows_hooks(tx, running, grabbing) {
+            if let Err(e) = run_windows_hooks(running) {
                 error!("Windows hooks failed: {}", e);
             }
         });
@@ -71,163 +112,184 @@ impl InputCapture for WindowsCapture {
         self.grabbing.load(Ordering::SeqCst)
     }
 
-    fn set_receiving_remote(&self, _receiving: bool) {
-        // TODO: implement physical input detection for Windows
+    fn set_receiving_remote(&self, receiving: bool) {
+        self.receiving_remote.store(receiving, Ordering::SeqCst);
     }
 
     fn take_reclaim_rx(&mut self) -> Option<mpsc::Receiver<()>> {
-        None
+        self.reclaim_rx.take()
     }
 }
 
-struct HookState {
-    tx: mpsc::Sender<InputEvent>,
-    grabbing: Arc<AtomicBool>,
-}
-
-fn run_windows_hooks(
-    tx: mpsc::Sender<InputEvent>,
-    running: Arc<AtomicBool>,
-    grabbing: Arc<AtomicBool>,
-) -> Result<()> {
+fn run_windows_hooks(running: Arc<AtomicBool>) -> Result<()> {
     unsafe {
-        let state = Box::new(HookState { tx, grabbing });
-        let state_ptr = Box::into_raw(state);
+        let hmodule = GetModuleHandleW(None)?;
+        let hinstance = HINSTANCE(hmodule.0);
 
-        // Install keyboard hook
-        let keyboard_hook = SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            Some(keyboard_hook_proc),
-            GetModuleHandleW(None)?,
-            0,
-        )?;
-
-        // Install mouse hook  
-        let mouse_hook = SetWindowsHookExW(
-            WH_MOUSE_LL,
-            Some(mouse_hook_proc),
-            GetModuleHandleW(None)?,
-            0,
-        )?;
+        // Install low-level keyboard and mouse hooks.
+        let keyboard_hook =
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), hinstance, 0)?;
+        let mouse_hook =
+            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), hinstance, 0)?;
 
         info!("Windows hooks installed successfully");
 
-        // Message loop
+        // Pump messages so the hooks fire. GetMessageW returns 0 on WM_QUIT and
+        // -1 on error; otherwise dispatch normally.
         let mut msg = MSG::default();
         while running.load(Ordering::SeqCst) {
             let ret = GetMessageW(&mut msg, None, 0, 0);
-            if ret == 0 || ret == -1 {
+            if ret.0 == 0 || ret.0 == -1 {
                 break;
             }
-            TranslateMessage(&msg);
+            let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
-        // Cleanup
-        UnhookWindowsHookEx(keyboard_hook)?;
-        UnhookWindowsHookEx(mouse_hook)?;
-        let _ = Box::from_raw(state_ptr);
-
+        let _ = UnhookWindowsHookEx(keyboard_hook);
+        let _ = UnhookWindowsHookEx(mouse_hook);
         info!("Windows hooks stopped");
         Ok(())
     }
 }
 
-unsafe extern "system" fn keyboard_hook_proc(
-    code: i32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+/// Convert a `MSLLHOOKSTRUCT.mouseData` value into a wheel-notch delta. The
+/// high word is a signed count of WHEEL_DELTA (120) units.
+pub fn wheel_delta(mouse_data: u32) -> i32 {
+    (((mouse_data >> 16) & 0xffff) as i16 as i32) / 120
+}
+
+/// Compute a relative mouse delta from the previous absolute position. Returns
+/// `None` when there is no prior sample or the cursor did not move.
+pub fn relative_delta(last: Option<(i32, i32)>, cur: (i32, i32)) -> Option<(i32, i32)> {
+    match last {
+        Some((lx, ly)) if (cur.0 - lx, cur.1 - ly) != (0, 0) => Some((cur.0 - lx, cur.1 - ly)),
+        _ => None,
+    }
+}
+
+/// Signal a focus reclaim if a remote peer is currently controlling us. Called
+/// for any physical (non-injected) input. Fires once, then clears the flag so
+/// the coordinator isn't spammed.
+unsafe fn maybe_reclaim(g: &HookGlobals) {
+    if g.receiving_remote.load(Ordering::SeqCst) {
+        g.receiving_remote.store(false, Ordering::SeqCst);
+        let _ = g.reclaim_tx.try_send(());
+    }
+}
+
+unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
-        let kbd_struct = *(lparam.0 as *const KBDLLHOOKSTRUCT);
-        let vk_code = kbd_struct.vkCode as u16;
-        
-        // Convert Windows Virtual Key to macOS keycode
-        if let Some(macos_keycode) = windows_vk_to_macos(vk_code) {
-            let modifiers = get_current_modifiers();
-            
-            let input_event = match wparam.0 as u32 {
-                WM_KEYDOWN | WM_SYSKEYDOWN => {
-                    debug!("Captured Windows KeyDown: vk={} macos={} modifiers={:?}", vk_code, macos_keycode, modifiers);
-                    Some(InputEvent::KeyDown {
-                        keycode: macos_keycode,
-                        modifiers,
-                    })
-                }
-                WM_KEYUP | WM_SYSKEYUP => {
-                    debug!("Captured Windows KeyUp: vk={} macos={} modifiers={:?}", vk_code, macos_keycode, modifiers);
-                    Some(InputEvent::KeyUp {
-                        keycode: macos_keycode,
-                        modifiers,
-                    })
-                }
-                _ => None,
-            };
+        if let Some(g) = HOOK_GLOBALS.get() {
+            let kbd = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            let injected = (kbd.flags.0 & LLKHF_INJECTED.0) != 0;
 
-            if let Some(event) = input_event {
-                // For now, we can't access the state here easily
-                // This would need a more complex implementation with global state
-                // But the conversion logic is correct
+            // Injected events (our own SendInput on the controlled machine) pass
+            // straight through — never capture or swallow them.
+            if !injected {
+                let vk = kbd.vkCode as u16;
+                let msg = wparam.0 as u32;
+                let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+
+                maybe_reclaim(g);
+
+                // Escape hotkey: Ctrl+Alt+Esc force-releases the grab. The 1s
+                // watchdog in the coordinator reconciles focus state. Swallow the
+                // key and do not forward it to the peer.
+                if is_down && vk == VK_ESCAPE.0 && modifier_down(VK_CONTROL) && modifier_down(VK_MENU)
+                {
+                    info!("Escape hotkey (Ctrl+Alt+Escape) — force releasing grab");
+                    g.grabbing.store(false, Ordering::SeqCst);
+                    return LRESULT(1);
+                }
+
+                if let Some(keycode) = windows_vk_to_macos(vk) {
+                    let modifiers = current_modifiers();
+                    let event = if is_down {
+                        Some(InputEvent::KeyDown { keycode, modifiers })
+                    } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
+                        Some(InputEvent::KeyUp { keycode, modifiers })
+                    } else {
+                        None
+                    };
+                    if let Some(event) = event {
+                        let _ = g.tx.try_send(event);
+                    }
+                }
+
+                // While grabbing, swallow the event so it doesn't reach local apps.
+                if g.grabbing.load(Ordering::SeqCst) {
+                    return LRESULT(1);
+                }
             }
-        }
-
-        // Check for escape hotkey: Ctrl+Alt+Escape
-        if vk_code as i32 == VK_ESCAPE.0 && 
-           (GetKeyState(VK_CONTROL.0) & 0x8000) != 0 && 
-           (GetKeyState(VK_MENU.0) & 0x8000) != 0 {
-            info!("Escape hotkey (Ctrl+Alt+Escape) detected");
-            // Would force-release grab here
         }
     }
 
     CallNextHookEx(None, code, wparam, lparam)
 }
 
-unsafe extern "system" fn mouse_hook_proc(
-    code: i32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
-        let mouse_struct = *(lparam.0 as *const MSLLHOOKSTRUCT);
-        
-        let input_event = match wparam.0 as u32 {
-            WM_MOUSEMOVE => {
-                // Would need to track previous position to calculate delta
-                None
-            }
-            WM_LBUTTONDOWN => Some(InputEvent::MouseButtonDown { button: MouseButton::Left }),
-            WM_LBUTTONUP => Some(InputEvent::MouseButtonUp { button: MouseButton::Left }),
-            WM_RBUTTONDOWN => Some(InputEvent::MouseButtonDown { button: MouseButton::Right }),
-            WM_RBUTTONUP => Some(InputEvent::MouseButtonUp { button: MouseButton::Right }),
-            WM_MBUTTONDOWN => Some(InputEvent::MouseButtonDown { button: MouseButton::Middle }),
-            WM_MBUTTONUP => Some(InputEvent::MouseButtonUp { button: MouseButton::Middle }),
-            WM_MOUSEWHEEL => {
-                let delta = ((mouse_struct.mouseData >> 16) & 0xffff) as i16 as i32 / 120;
-                Some(InputEvent::ScrollWheel { dx: 0, dy: delta })
-            }
-            WM_MOUSEHWHEEL => {
-                let delta = ((mouse_struct.mouseData >> 16) & 0xffff) as i16 as i32 / 120;
-                Some(InputEvent::ScrollWheel { dx: delta, dy: 0 })
-            }
-            _ => None,
-        };
+        if let Some(g) = HOOK_GLOBALS.get() {
+            let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+            let injected = (ms.flags & LLMHF_INJECTED) != 0;
 
-        if let Some(_event) = input_event {
-            // Would send event here with proper state access
+            if !injected {
+                maybe_reclaim(g);
+
+                let event = match wparam.0 as u32 {
+                    WM_MOUSEMOVE => {
+                        // Compute a relative delta from the previous absolute position.
+                        let (x, y) = (ms.pt.x, ms.pt.y);
+                        let had_last = g.has_last.swap(true, Ordering::SeqCst);
+                        let last_x = g.last_x.swap(x, Ordering::SeqCst);
+                        let last_y = g.last_y.swap(y, Ordering::SeqCst);
+                        let last = if had_last { Some((last_x, last_y)) } else { None };
+                        relative_delta(last, (x, y)).map(|(dx, dy)| InputEvent::MouseMove { dx, dy })
+                    }
+                    WM_LBUTTONDOWN => Some(InputEvent::MouseButtonDown { button: MouseButton::Left }),
+                    WM_LBUTTONUP => Some(InputEvent::MouseButtonUp { button: MouseButton::Left }),
+                    WM_RBUTTONDOWN => Some(InputEvent::MouseButtonDown { button: MouseButton::Right }),
+                    WM_RBUTTONUP => Some(InputEvent::MouseButtonUp { button: MouseButton::Right }),
+                    WM_MBUTTONDOWN => Some(InputEvent::MouseButtonDown { button: MouseButton::Middle }),
+                    WM_MBUTTONUP => Some(InputEvent::MouseButtonUp { button: MouseButton::Middle }),
+                    WM_MOUSEWHEEL => Some(InputEvent::ScrollWheel {
+                        dx: 0,
+                        dy: wheel_delta(ms.mouseData),
+                    }),
+                    WM_MOUSEHWHEEL => Some(InputEvent::ScrollWheel {
+                        dx: wheel_delta(ms.mouseData),
+                        dy: 0,
+                    }),
+                    _ => None,
+                };
+
+                if let Some(event) = event {
+                    let _ = g.tx.try_send(event);
+                }
+
+                if g.grabbing.load(Ordering::SeqCst) {
+                    return LRESULT(1);
+                }
+            }
         }
     }
 
     CallNextHookEx(None, code, wparam, lparam)
 }
 
-fn get_current_modifiers() -> Modifiers {
+/// Whether a modifier virtual key is currently held down.
+unsafe fn modifier_down(vk: VIRTUAL_KEY) -> bool {
+    (GetKeyState(vk.0 as i32) as i32 & 0x8000) != 0
+}
+
+fn current_modifiers() -> Modifiers {
     unsafe {
         Modifiers {
-            shift: (GetKeyState(VK_SHIFT.0) & 0x8000) != 0,
-            control: (GetKeyState(VK_CONTROL.0) & 0x8000) != 0,
-            alt: (GetKeyState(VK_MENU.0) & 0x8000) != 0,
-            meta: (GetKeyState(VK_LWIN.0) & 0x8000) != 0 || (GetKeyState(VK_RWIN.0) & 0x8000) != 0,
+            shift: modifier_down(VK_SHIFT),
+            control: modifier_down(VK_CONTROL),
+            alt: modifier_down(VK_MENU),
+            meta: modifier_down(VK_LWIN) || modifier_down(VK_RWIN),
         }
     }
 }
@@ -253,7 +315,7 @@ impl InputInjector for WindowsInjector {
                         set_modifier_states(*modifiers)?;
                         
                         // Send key down
-                        let mut input = INPUT {
+                        let input = INPUT {
                             r#type: INPUT_KEYBOARD,
                             Anonymous: INPUT_0 {
                                 ki: KEYBDINPUT {
@@ -273,7 +335,7 @@ impl InputInjector for WindowsInjector {
                     debug!("Injecting Windows KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
                     
                     if let Some(vk) = macos_to_windows_vk(*keycode) {
-                        let mut input = INPUT {
+                        let input = INPUT {
                             r#type: INPUT_KEYBOARD,
                             Anonymous: INPUT_0 {
                                 ki: KEYBDINPUT {
@@ -294,7 +356,7 @@ impl InputInjector for WindowsInjector {
                     set_modifier_states(*modifiers)?;
                 }
                 InputEvent::MouseMove { dx, dy } => {
-                    let mut input = INPUT {
+                    let input = INPUT {
                         r#type: INPUT_MOUSE,
                         Anonymous: INPUT_0 {
                             mi: MOUSEINPUT {
@@ -311,7 +373,7 @@ impl InputInjector for WindowsInjector {
                     SendInput(&[input], mem::size_of::<INPUT>() as i32);
                 }
                 InputEvent::MouseMoveAbsolute { x, y } => {
-                    let mut input = INPUT {
+                    let input = INPUT {
                         r#type: INPUT_MOUSE,
                         Anonymous: INPUT_0 {
                             mi: MOUSEINPUT {
@@ -335,7 +397,7 @@ impl InputInjector for WindowsInjector {
                         _ => return Ok(()), // Back/Forward not supported via SendInput
                     };
                     
-                    let mut input = INPUT {
+                    let input = INPUT {
                         r#type: INPUT_MOUSE,
                         Anonymous: INPUT_0 {
                             mi: MOUSEINPUT {
@@ -359,7 +421,7 @@ impl InputInjector for WindowsInjector {
                         _ => return Ok(()), // Back/Forward not supported via SendInput
                     };
                     
-                    let mut input = INPUT {
+                    let input = INPUT {
                         r#type: INPUT_MOUSE,
                         Anonymous: INPUT_0 {
                             mi: MOUSEINPUT {
@@ -377,7 +439,7 @@ impl InputInjector for WindowsInjector {
                 }
                 InputEvent::ScrollWheel { dx, dy } => {
                     if *dy != 0 {
-                        let mut input = INPUT {
+                        let input = INPUT {
                             r#type: INPUT_MOUSE,
                             Anonymous: INPUT_0 {
                                 mi: MOUSEINPUT {
@@ -395,7 +457,7 @@ impl InputInjector for WindowsInjector {
                     }
                     
                     if *dx != 0 {
-                        let mut input = INPUT {
+                        let input = INPUT {
                             r#type: INPUT_MOUSE,
                             Anonymous: INPUT_0 {
                                 mi: MOUSEINPUT {
@@ -445,10 +507,10 @@ impl InputInjector for WindowsInjector {
 
 fn set_modifier_states(modifiers: Modifiers) -> Result<()> {
     unsafe {
-        let current_shift = (GetKeyState(VK_SHIFT.0) & 0x8000) != 0;
-        let current_ctrl = (GetKeyState(VK_CONTROL.0) & 0x8000) != 0;
-        let current_alt = (GetKeyState(VK_MENU.0) & 0x8000) != 0;
-        let current_win = (GetKeyState(VK_LWIN.0) & 0x8000) != 0 || (GetKeyState(VK_RWIN.0) & 0x8000) != 0;
+        let current_shift = modifier_down(VK_SHIFT);
+        let current_ctrl = modifier_down(VK_CONTROL);
+        let current_alt = modifier_down(VK_MENU);
+        let current_win = modifier_down(VK_LWIN) || modifier_down(VK_RWIN);
 
         // Only change modifier states that are different
         if current_shift != modifiers.shift {
@@ -471,7 +533,7 @@ fn send_modifier_key(vk: VIRTUAL_KEY, pressed: bool) -> Result<()> {
     unsafe {
         let flags = if pressed { KEYEVENTF_EXTENDEDKEY } else { KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY };
         
-        let mut input = INPUT {
+        let input = INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
@@ -491,7 +553,7 @@ fn send_modifier_key(vk: VIRTUAL_KEY, pressed: bool) -> Result<()> {
 
 /// Convert Windows Virtual Key codes to macOS keycodes
 pub fn windows_vk_to_macos(vk: u16) -> Option<u16> {
-    match vk as i32 {
+    match vk {
         // Letters (VK_A = 0x41, etc.)
         0x41 => Some(0),   // A
         0x42 => Some(11),  // B
@@ -533,55 +595,55 @@ pub fn windows_vk_to_macos(vk: u16) -> Option<u16> {
         0x39 => Some(25),  // 9
         
         // Special keys
-        _ if vk as i32 == VK_RETURN.0 => Some(36),    // Enter/Return
-        _ if vk as i32 == VK_ESCAPE.0 => Some(53),    // Escape
-        _ if vk as i32 == VK_SPACE.0 => Some(49),     // Space
-        _ if vk as i32 == VK_BACK.0 => Some(51),      // Backspace
-        _ if vk as i32 == VK_TAB.0 => Some(48),       // Tab
-        _ if vk as i32 == VK_DELETE.0 => Some(117),   // Delete
+        _ if vk == VK_RETURN.0 => Some(36),    // Enter/Return
+        _ if vk == VK_ESCAPE.0 => Some(53),    // Escape
+        _ if vk == VK_SPACE.0 => Some(49),     // Space
+        _ if vk == VK_BACK.0 => Some(51),      // Backspace
+        _ if vk == VK_TAB.0 => Some(48),       // Tab
+        _ if vk == VK_DELETE.0 => Some(117),   // Delete
         
         // Arrow keys
-        _ if vk as i32 == VK_LEFT.0 => Some(123),     // Left
-        _ if vk as i32 == VK_RIGHT.0 => Some(124),    // Right
-        _ if vk as i32 == VK_DOWN.0 => Some(125),     // Down
-        _ if vk as i32 == VK_UP.0 => Some(126),       // Up
+        _ if vk == VK_LEFT.0 => Some(123),     // Left
+        _ if vk == VK_RIGHT.0 => Some(124),    // Right
+        _ if vk == VK_DOWN.0 => Some(125),     // Down
+        _ if vk == VK_UP.0 => Some(126),       // Up
         
         // Function keys
-        _ if vk as i32 == VK_F1.0 => Some(122),       // F1
-        _ if vk as i32 == VK_F2.0 => Some(120),       // F2
-        _ if vk as i32 == VK_F3.0 => Some(99),        // F3
-        _ if vk as i32 == VK_F4.0 => Some(118),       // F4
-        _ if vk as i32 == VK_F5.0 => Some(96),        // F5
-        _ if vk as i32 == VK_F6.0 => Some(97),        // F6
-        _ if vk as i32 == VK_F7.0 => Some(98),        // F7
-        _ if vk as i32 == VK_F8.0 => Some(100),       // F8
-        _ if vk as i32 == VK_F9.0 => Some(101),       // F9
-        _ if vk as i32 == VK_F10.0 => Some(109),      // F10
-        _ if vk as i32 == VK_F11.0 => Some(103),      // F11
-        _ if vk as i32 == VK_F12.0 => Some(111),      // F12
+        _ if vk == VK_F1.0 => Some(122),       // F1
+        _ if vk == VK_F2.0 => Some(120),       // F2
+        _ if vk == VK_F3.0 => Some(99),        // F3
+        _ if vk == VK_F4.0 => Some(118),       // F4
+        _ if vk == VK_F5.0 => Some(96),        // F5
+        _ if vk == VK_F6.0 => Some(97),        // F6
+        _ if vk == VK_F7.0 => Some(98),        // F7
+        _ if vk == VK_F8.0 => Some(100),       // F8
+        _ if vk == VK_F9.0 => Some(101),       // F9
+        _ if vk == VK_F10.0 => Some(109),      // F10
+        _ if vk == VK_F11.0 => Some(103),      // F11
+        _ if vk == VK_F12.0 => Some(111),      // F12
         
         // Modifiers
-        _ if vk as i32 == VK_SHIFT.0 => Some(56),     // Left Shift
-        _ if vk as i32 == VK_LSHIFT.0 => Some(56),    // Left Shift
-        _ if vk as i32 == VK_RSHIFT.0 => Some(60),    // Right Shift
-        _ if vk as i32 == VK_CONTROL.0 => Some(59),   // Left Control
-        _ if vk as i32 == VK_LCONTROL.0 => Some(59),  // Left Control
-        _ if vk as i32 == VK_RCONTROL.0 => Some(62),  // Right Control
-        _ if vk as i32 == VK_MENU.0 => Some(58),      // Left Alt
-        _ if vk as i32 == VK_LMENU.0 => Some(58),     // Left Alt
-        _ if vk as i32 == VK_RMENU.0 => Some(61),     // Right Alt
-        _ if vk as i32 == VK_LWIN.0 => Some(55),      // Left Windows/Cmd
-        _ if vk as i32 == VK_RWIN.0 => Some(55),      // Right Windows/Cmd (map to left)
+        _ if vk == VK_SHIFT.0 => Some(56),     // Left Shift
+        _ if vk == VK_LSHIFT.0 => Some(56),    // Left Shift
+        _ if vk == VK_RSHIFT.0 => Some(60),    // Right Shift
+        _ if vk == VK_CONTROL.0 => Some(59),   // Left Control
+        _ if vk == VK_LCONTROL.0 => Some(59),  // Left Control
+        _ if vk == VK_RCONTROL.0 => Some(62),  // Right Control
+        _ if vk == VK_MENU.0 => Some(58),      // Left Alt
+        _ if vk == VK_LMENU.0 => Some(58),     // Left Alt
+        _ if vk == VK_RMENU.0 => Some(61),     // Right Alt
+        _ if vk == VK_LWIN.0 => Some(55),      // Left Windows/Cmd
+        _ if vk == VK_RWIN.0 => Some(55),      // Right Windows/Cmd (map to left)
         
         // Navigation
-        _ if vk as i32 == VK_HOME.0 => Some(115),     // Home
-        _ if vk as i32 == VK_END.0 => Some(119),      // End
-        _ if vk as i32 == VK_PRIOR.0 => Some(116),    // PageUp
-        _ if vk as i32 == VK_NEXT.0 => Some(121),     // PageDown
+        _ if vk == VK_HOME.0 => Some(115),     // Home
+        _ if vk == VK_END.0 => Some(119),      // End
+        _ if vk == VK_PRIOR.0 => Some(116),    // PageUp
+        _ if vk == VK_NEXT.0 => Some(121),     // PageDown
         
         // Punctuation - would need more mappings for full coverage
-        _ if vk as i32 == VK_OEM_MINUS.0 => Some(27), // Minus
-        _ if vk as i32 == VK_OEM_PLUS.0 => Some(24),  // Equals/Plus
+        _ if vk == VK_OEM_MINUS.0 => Some(27), // Minus
+        _ if vk == VK_OEM_PLUS.0 => Some(24),  // Equals/Plus
         
         _ => {
             debug!("Unmapped Windows VK code: {}", vk);

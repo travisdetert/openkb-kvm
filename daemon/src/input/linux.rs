@@ -15,6 +15,11 @@ use super::inject::InputInjector;
 use super::keymap;
 use super::types::{InputEvent, Modifiers, MouseButton};
 
+/// Name of our uinput virtual device. Capture excludes it so injected events are
+/// not re-read as physical input (which would cause feedback loops and spurious
+/// focus reclaims).
+pub const VIRTUAL_DEVICE_NAME: &str = "OpenKB-KVM Virtual Input";
+
 /// Command sent to reader threads to grab/ungrab on their own fd.
 enum GrabCommand {
     Grab,
@@ -26,14 +31,22 @@ pub struct LinuxCapture {
     running: Arc<AtomicBool>,
     grabbing: Arc<AtomicBool>,
     grab_txs: Vec<std::sync::mpsc::Sender<GrabCommand>>,
+    /// True while a remote peer is controlling us; physical input then fires a reclaim.
+    receiving_remote: Arc<AtomicBool>,
+    reclaim_tx: mpsc::Sender<()>,
+    reclaim_rx: Option<mpsc::Receiver<()>>,
 }
 
 impl LinuxCapture {
     pub fn new() -> Self {
+        let (reclaim_tx, reclaim_rx) = mpsc::channel(4);
         Self {
             running: Arc::new(AtomicBool::new(false)),
             grabbing: Arc::new(AtomicBool::new(false)),
             grab_txs: Vec::new(),
+            receiving_remote: Arc::new(AtomicBool::new(false)),
+            reclaim_tx,
+            reclaim_rx: Some(reclaim_rx),
         }
     }
 }
@@ -49,7 +62,11 @@ impl InputCapture for LinuxCapture {
         let devices = evdev::enumerate()
             .filter(|(_, dev)| {
                 let caps = dev.supported_events();
-                caps.contains(evdev::EventType::KEY) || caps.contains(evdev::EventType::RELATIVE)
+                let has_input =
+                    caps.contains(evdev::EventType::KEY) || caps.contains(evdev::EventType::RELATIVE);
+                // Skip our own virtual device so injected events aren't re-captured.
+                let is_virtual = dev.name() == Some(VIRTUAL_DEVICE_NAME);
+                has_input && !is_virtual
             })
             .collect::<Vec<_>>();
 
@@ -82,6 +99,8 @@ impl InputCapture for LinuxCapture {
             let tx = tx.clone();
             let running = running.clone();
             let grabbing = self.grabbing.clone();
+            let receiving_remote = self.receiving_remote.clone();
+            let reclaim_tx = self.reclaim_tx.clone();
             let (grab_tx, grab_rx) = std::sync::mpsc::channel::<GrabCommand>();
             self.grab_txs.push(grab_tx);
 
@@ -94,7 +113,7 @@ impl InputCapture for LinuxCapture {
                     }
                 };
                 info!("Capture thread started for {}", path.display());
-                read_device_events(dev, tx, running, grabbing, grab_rx);
+                read_device_events(dev, tx, running, grabbing, receiving_remote, reclaim_tx, grab_rx);
             });
         }
 
@@ -129,20 +148,23 @@ impl InputCapture for LinuxCapture {
         self.grabbing.load(Ordering::SeqCst)
     }
 
-    fn set_receiving_remote(&self, _receiving: bool) {
-        // TODO: implement physical input detection for Linux
+    fn set_receiving_remote(&self, receiving: bool) {
+        self.receiving_remote.store(receiving, Ordering::SeqCst);
     }
 
     fn take_reclaim_rx(&mut self) -> Option<mpsc::Receiver<()>> {
-        None
+        self.reclaim_rx.take()
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_device_events(
     mut dev: Device,
     tx: mpsc::Sender<InputEvent>,
     running: Arc<AtomicBool>,
     grabbing: Arc<AtomicBool>,
+    receiving_remote: Arc<AtomicBool>,
+    reclaim_tx: mpsc::Sender<()>,
     grab_rx: std::sync::mpsc::Receiver<GrabCommand>,
 ) {
     let mut modifiers = Modifiers::default();
@@ -180,6 +202,15 @@ fn read_device_events(
         };
 
         for ev in events {
+            // Physical input (anything but a sync marker) reclaims focus when a
+            // remote peer is controlling us. Injected events never reach here —
+            // our uinput device is excluded from capture. Fires once via swap.
+            if !matches!(ev.kind(), InputEventKind::Synchronization(_))
+                && receiving_remote.swap(false, Ordering::SeqCst)
+            {
+                let _ = reclaim_tx.try_send(());
+            }
+
             match ev.kind() {
                 InputEventKind::Key(key) => {
                     let evdev_code = key.0;
@@ -353,10 +384,10 @@ impl LinuxInjector {
             setup.id.bustype = uinput_sys::BUS_USB as u16;
             setup.id.vendor = 0x1234;
             setup.id.product = 0x5678;
-            let name = b"OpenKB-KVM Virtual Input";
-            setup.name[..name.len()].copy_from_slice(
-                &name.map(|b| b as i8),
-            );
+            let name = VIRTUAL_DEVICE_NAME.as_bytes();
+            for (slot, &b) in setup.name.iter_mut().zip(name.iter()) {
+                *slot = b as i8;
+            }
 
             uinput_sys::ui_dev_setup(fd, &setup)
                 .map_err(|e| anyhow::anyhow!("ui_dev_setup failed: {}", e))?;

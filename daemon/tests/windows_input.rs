@@ -201,6 +201,30 @@ mod windows_tests {
     }
 
     #[test]
+    fn test_wheel_delta_parsing() {
+        use openkb_kvm_daemon::input::windows::wheel_delta;
+        // One notch up: high word = +120.
+        assert_eq!(wheel_delta(120u32 << 16), 1);
+        // One notch down: high word = -120 (0xFF88 as i16).
+        assert_eq!(wheel_delta(((-120i16 as u16) as u32) << 16), -1);
+        // Three notches up.
+        assert_eq!(wheel_delta(360u32 << 16), 3);
+        // No movement.
+        assert_eq!(wheel_delta(0), 0);
+    }
+
+    #[test]
+    fn test_relative_delta_computation() {
+        use openkb_kvm_daemon::input::windows::relative_delta;
+        // No prior sample → no event.
+        assert_eq!(relative_delta(None, (100, 100)), None);
+        // Movement → delta.
+        assert_eq!(relative_delta(Some((100, 100)), (110, 90)), Some((10, -10)));
+        // No movement → no event (avoids spamming zero-deltas).
+        assert_eq!(relative_delta(Some((100, 100)), (100, 100)), None);
+    }
+
+    #[test]
     fn test_windows_modifier_combinations() {
         let injector = WindowsInjector::new();
         

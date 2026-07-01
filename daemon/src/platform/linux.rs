@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Result;
 use tokio::sync::mpsc;
@@ -69,6 +68,9 @@ impl PlatformAdapter for LinuxAdapter {
             warn!("Failed to start input capture: {}. Input sharing will not work.", e);
         }
 
+        // Take reclaim_rx so physical input during remote control returns focus.
+        let mut reclaim_rx = self.capture.take_reclaim_rx();
+
         let (clip_tx, mut clip_rx) = mpsc::channel(64);
         if let Some(ref watcher) = self.clipboard_watcher {
             watcher.start(clip_tx);
@@ -81,6 +83,16 @@ impl PlatformAdapter for LinuxAdapter {
                 tokio::select! {
                     Some(input_event) = input_rx.recv() => {
                         if tx.send(PlatformEvent::InputCaptured(input_event)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Some(()) = async {
+                        match reclaim_rx.as_mut() {
+                            Some(rx) => rx.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if tx.send(PlatformEvent::FocusReclaimed).await.is_err() {
                             return;
                         }
                     }
