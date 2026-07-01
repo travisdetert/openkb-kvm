@@ -241,6 +241,12 @@ async fn main() -> Result<()> {
     info!("TLS certificate fingerprint: {}", fingerprint);
     recorder.record_once(kinds::TLS_CERT_READY, Some(fingerprint.clone()));
 
+    // Shared client TLS config, built once. Presents our certificate so peers we
+    // dial can bind our identity to the TLS session, and TOFU-accepts theirs
+    // (identity is verified after the handshake via the presented cert fingerprint).
+    let client_tls_config =
+        std::sync::Arc::new(net::client::build_client_config(&cert_pem, &key_pem)?);
+
     // Start TLS peer server.
     let server = PeerServer::new(
         config.listen_port,
@@ -395,11 +401,12 @@ async fn main() -> Result<()> {
                         let mid = config.machine_id.clone();
                         let hn = hostname.clone();
                         let fp = fingerprint.clone();
+                        let cfg = client_tls_config.clone();
                         let ptx = peer_event_tx.clone();
                         info!("Manual connect to {}", address);
                         tokio::spawn(async move {
                             if let Err(e) = net::client::connect_to_peer(
-                                &address, &mid, &hn, screen_width, screen_height, &fp, ptx,
+                                cfg, &address, &mid, &hn, screen_width, screen_height, &fp, ptx,
                             ).await {
                                 error!("Failed to connect to {}: {}", address, e);
                             }
@@ -998,6 +1005,7 @@ async fn main() -> Result<()> {
                                 let mid = config.machine_id.clone();
                                 let hn = hostname.clone();
                                 let fp = fingerprint.clone();
+                                let cfg = client_tls_config.clone();
                                 let ptx = peer_event_tx.clone();
                                 let reconnect_mid = machine_id.clone();
                                 if !connecting.contains(&reconnect_mid) {
@@ -1006,7 +1014,7 @@ async fn main() -> Result<()> {
                                     tokio::spawn(async move {
                                         tokio::time::sleep(Duration::from_secs(3)).await;
                                         if let Err(e) = net::client::connect_to_peer(
-                                            &addr, &mid, &hn, screen_width, screen_height, &fp, ptx,
+                                            cfg, &addr, &mid, &hn, screen_width, screen_height, &fp, ptx,
                                         ).await {
                                             warn!("Reconnect to {} failed: {}", addr, e);
                                         }
@@ -1481,6 +1489,7 @@ async fn main() -> Result<()> {
                             let peer_mid = peer.machine_id.clone();
                             let hn = hostname.clone();
                             let fp = fingerprint.clone();
+                            let cfg = client_tls_config.clone();
                             let ptx = peer_event_tx.clone();
                             info!("Auto-connecting to discovered peer {} at {}", peer.hostname, address);
                             recorder.record_once(
@@ -1489,7 +1498,7 @@ async fn main() -> Result<()> {
                             );
                             tokio::spawn(async move {
                                 if let Err(e) = net::client::connect_to_peer(
-                                    &address, &mid, &hn, screen_width, screen_height, &fp, ptx.clone(),
+                                    cfg, &address, &mid, &hn, screen_width, screen_height, &fp, ptx.clone(),
                                 ).await {
                                     warn!("Auto-connect to {} failed: {}", address, e);
                                     // Signal coordinator so it clears the connecting guard
@@ -1828,6 +1837,7 @@ async fn main() -> Result<()> {
                             let mid = config.machine_id.clone();
                             let hn = hostname.clone();
                             let fp = fingerprint.clone();
+                            let cfg = client_tls_config.clone();
                             let ptx = peer_event_tx.clone();
                             if !connecting.contains(&machine_id) {
                                 connecting.insert(machine_id.clone());
@@ -1835,7 +1845,7 @@ async fn main() -> Result<()> {
                                 tokio::spawn(async move {
                                     tokio::time::sleep(Duration::from_secs(3)).await;
                                     if let Err(e) = net::client::connect_to_peer(
-                                        &addr, &mid, &hn, screen_width, screen_height, &fp, ptx,
+                                        cfg, &addr, &mid, &hn, screen_width, screen_height, &fp, ptx,
                                     ).await {
                                         warn!("Reconnect to {} failed: {}", addr, e);
                                     }

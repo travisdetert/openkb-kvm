@@ -7,7 +7,7 @@
 # OpenKB-KVM — Charter
 
 **Status:** Building
-**Updated:** 2026-06-26
+**Updated:** 2026-06-30
 
 ## Goal
 A software KVM switch that shares one keyboard and mouse across multiple
@@ -31,15 +31,18 @@ v1 is done when all of these are true.
 - [ ] Fresh-machine onboarding (permissions, first connect) validated end-to-end
 - [ ] Groups feature completed (currently partial) or explicitly cut from v1
 - [ ] Runs/builds from a fresh checkout (README documents how)
-- [ ] Security pass run; findings fixed or accepted (SECURITY.md)
-- [ ] Notable decisions recorded (docs/adr/)
+- [x] Security pass run; findings fixed or accepted (SECURITY.md) — TOFU auth
+      bypass found and fixed (ADR 0002); dependency advisories noted below
+- [ ] Notable decisions recorded (docs/adr/) — 0001 (ADR practice), 0002 (TLS/TOFU
+      identity) done; Rust/Electron split, CRDT, IPC boundary still to backfill
 
 ## Now / Next
-- **Now:** Fresh-machine onboarding validation (onboarding telemetry just added);
-  hardening the permission-grant + first-connect path per OS.
-- **Next:** Verify signed/notarized installers on clean machines; finish or cut
-  the partial groups feature; backfill ADRs for the major decisions (Rust daemon
-  + Electron UI split, TLS/TOFU auth, CRDT screen arrangement, IPC boundary).
+- **Now:** Cross-machine testing per `docs/manual-test-plan.md` — start with the
+  §2 TOFU negative test (re-approval expected: fingerprints changed to DER-based
+  in ADR 0002) and the §4 six-path capture/inject matrix.
+- **Next:** Bump runtime crate advisories (`rustls-webpki`, `aws-lc-sys`) surfaced
+  by osv-scanner; verify signed/notarized installers on clean machines; finish or
+  cut the partial groups feature; backfill remaining ADRs.
 - **Later:** Wayland support (Linux currently X11-only); broader release channel.
 
 ## Links

@@ -15,9 +15,12 @@ use super::codec::MessageCodec;
 use super::connection::PeerEvent;
 use super::connection::PeerStream;
 use super::protocol::WireMessage;
+use crate::security::cert::fingerprint_presented;
 
-/// Accepts any server certificate (TOFU model — verification happens at the
-/// application layer via fingerprints in the Hello/HelloAck handshake).
+/// Accepts any server certificate at the TLS layer (we have no CA — this is a
+/// TOFU model). Identity is *not* trusted here: after the handshake we
+/// fingerprint the certificate the server actually presented and check that
+/// fingerprint against the user-accepted trust store.
 #[derive(Debug)]
 struct AcceptAnyCertVerifier;
 
@@ -58,9 +61,25 @@ impl ServerCertVerifier for AcceptAnyCertVerifier {
     }
 }
 
+/// Build the shared TLS client configuration. It TOFU-accepts any server
+/// certificate (identity is bound *after* the handshake by fingerprinting the
+/// presented certificate) and presents our own client certificate, so peers we
+/// connect to can likewise bind our identity to the TLS session.
+pub fn build_client_config(cert_pem: &str, key_pem: &str) -> Result<rustls::ClientConfig> {
+    let certs = super::server::parse_certs(cert_pem)?;
+    let key = super::server::parse_key(key_pem)?;
+    let config = rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAnyCertVerifier))
+        .with_client_auth_cert(certs, key)?;
+    Ok(config)
+}
+
 /// Connect to a peer, perform TLS + Hello/HelloAck handshake, and send
 /// a HandshakeComplete event to the coordinator.
+#[allow(clippy::too_many_arguments)]
 pub async fn connect_to_peer(
+    tls_config: Arc<rustls::ClientConfig>,
     address: &str,
     local_machine_id: &str,
     local_hostname: &str,
@@ -75,15 +94,19 @@ pub async fn connect_to_peer(
     info!("TCP connected to peer at {}", address);
 
     // TLS handshake.
-    let client_config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAnyCertVerifier))
-        .with_no_client_auth();
-
-    let connector = TlsConnector::from(Arc::new(client_config));
+    let connector = TlsConnector::from(tls_config);
     let server_name = ServerName::try_from("openkb-kvm.local")?;
     let tls_stream = connector.connect(server_name, stream).await?;
-    info!("TLS handshake complete with {}", address);
+
+    // Bind identity to the TLS session: the peer's TOFU identity is the
+    // fingerprint of the certificate it actually presented, NOT the self-reported
+    // `cert_fingerprint` field in the HelloAck (which a peer can set to anything).
+    let peer_fingerprint = fingerprint_presented(tls_stream.get_ref().1.peer_certificates())
+        .ok_or_else(|| anyhow::anyhow!("peer at {} presented no TLS certificate", address))?;
+    info!(
+        "TLS handshake complete with {} (peer cert fingerprint {})",
+        address, peer_fingerprint
+    );
 
     let peer_stream = PeerStream::ClientTls(tls_stream);
     let mut framed = Framed::new(peer_stream, MessageCodec);
@@ -108,19 +131,21 @@ pub async fn connect_to_peer(
         .await
         .ok_or_else(|| anyhow::anyhow!("Connection closed before HelloAck"))??;
 
-    let (peer_machine_id, peer_hostname, peer_sw, peer_sh, peer_fingerprint) = match response {
+    let (peer_machine_id, peer_hostname, peer_sw, peer_sh) = match response {
         WireMessage::HelloAck {
             machine_id,
             hostname,
             screen_width,
             screen_height,
-            cert_fingerprint,
+            // Self-reported fingerprint is ignored for trust — we use the
+            // TLS-presented cert fingerprint (`peer_fingerprint`) instead.
+            cert_fingerprint: _,
         } => {
             info!(
                 "Received HelloAck from {} ({}) - {}x{}",
                 hostname, machine_id, screen_width, screen_height
             );
-            (machine_id, hostname, screen_width, screen_height, cert_fingerprint)
+            (machine_id, hostname, screen_width, screen_height)
         }
         other => {
             warn!("Expected HelloAck, got {:?}", other);

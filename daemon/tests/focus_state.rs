@@ -20,39 +20,11 @@ use openkb_kvm_daemon::net::server::PeerServer;
 use common::{generate_test_certs, install_crypto};
 
 fn make_tls_connector() -> TlsConnector {
-    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-    use rustls::DigitallySignedStruct;
-
-    #[derive(Debug)]
-    struct AcceptAll;
-    impl ServerCertVerifier for AcceptAll {
-        fn verify_server_cert(
-            &self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>],
-            _: &ServerName<'_>, _: &[u8], _: UnixTime,
-        ) -> Result<ServerCertVerified, rustls::Error> {
-            Ok(ServerCertVerified::assertion())
-        }
-        fn verify_tls12_signature(
-            &self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            Ok(HandshakeSignatureValid::assertion())
-        }
-        fn verify_tls13_signature(
-            &self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            Ok(HandshakeSignatureValid::assertion())
-        }
-        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-            rustls::crypto::ring::default_provider()
-                .signature_verification_algorithms
-                .supported_schemes()
-        }
-    }
-    let config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAll))
-        .with_no_client_auth();
+    // The server now requires a client certificate (TOFU identity is bound to
+    // the presented cert), so present one — reuse the daemon's own config.
+    install_crypto();
+    let (cert, key) = generate_test_certs();
+    let config = openkb_kvm_daemon::net::client::build_client_config(&cert, &key).unwrap();
     TlsConnector::from(Arc::new(config))
 }
 

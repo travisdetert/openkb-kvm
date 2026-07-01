@@ -1,5 +1,6 @@
 use anyhow::Result;
 use rcgen::{CertificateParams, KeyPair};
+use rustls::pki_types::CertificateDer;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use tracing::info;
@@ -55,8 +56,43 @@ impl CertManager {
     }
 }
 
+/// Fingerprint a certificate from its PEM text by hashing the DER bytes of the
+/// leaf certificate. Using the DER (not the PEM text) makes this value identical
+/// to one derived independently from the certificate a peer presents during the
+/// TLS handshake — the binding that makes TOFU meaningful. Falls back to hashing
+/// the raw input when it is not parseable as PEM (keeps test vectors well-defined).
 fn compute_fingerprint(cert_pem: &str) -> String {
-    let hash = Sha256::digest(cert_pem.as_bytes());
+    match first_cert_der(cert_pem) {
+        Some(der) => fingerprint_bytes(&der),
+        None => fingerprint_bytes(cert_pem.as_bytes()),
+    }
+}
+
+/// SHA-256 fingerprint (uppercase, colon-separated hex) of a DER-encoded
+/// certificate — the standard cert fingerprint, matching
+/// `openssl x509 -fingerprint -sha256`.
+pub fn fingerprint_cert(cert: &CertificateDer<'_>) -> String {
+    fingerprint_bytes(cert.as_ref())
+}
+
+/// Fingerprint of the leaf certificate a peer presented over TLS, or `None` if
+/// the peer presented no certificate. This is the authoritative TOFU identity:
+/// it is bound to the TLS session, unlike any self-reported wire field.
+pub fn fingerprint_presented(certs: Option<&[CertificateDer<'_>]>) -> Option<String> {
+    certs.and_then(|chain| chain.first()).map(fingerprint_cert)
+}
+
+fn first_cert_der(cert_pem: &str) -> Option<Vec<u8>> {
+    let mut reader = std::io::Cursor::new(cert_pem.as_bytes());
+    let der = rustls_pemfile::certs(&mut reader)
+        .filter_map(|r| r.ok())
+        .next()
+        .map(|der| der.as_ref().to_vec());
+    der
+}
+
+fn fingerprint_bytes(bytes: &[u8]) -> String {
+    let hash = Sha256::digest(bytes);
     hash.iter()
         .map(|b| format!("{:02X}", b))
         .collect::<Vec<_>>()

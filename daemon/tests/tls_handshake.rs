@@ -19,52 +19,13 @@ use openkb_kvm_daemon::net::server::PeerServer;
 
 use common::{generate_test_certs, install_crypto};
 
-/// Build a TLS client config that accepts any certificate (TOFU).
+/// Build a TLS client connector that presents a client certificate (the server
+/// now requires one — TOFU identity is bound to the presented cert) and
+/// TOFU-accepts the server's. Reuses the daemon's own client config.
 fn make_tls_connector() -> TlsConnector {
-    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-    use rustls::DigitallySignedStruct;
-
-    #[derive(Debug)]
-    struct AcceptAll;
-    impl ServerCertVerifier for AcceptAll {
-        fn verify_server_cert(
-            &self,
-            _: &CertificateDer<'_>,
-            _: &[CertificateDer<'_>],
-            _: &ServerName<'_>,
-            _: &[u8],
-            _: UnixTime,
-        ) -> Result<ServerCertVerified, rustls::Error> {
-            Ok(ServerCertVerified::assertion())
-        }
-        fn verify_tls12_signature(
-            &self,
-            _: &[u8],
-            _: &CertificateDer<'_>,
-            _: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            Ok(HandshakeSignatureValid::assertion())
-        }
-        fn verify_tls13_signature(
-            &self,
-            _: &[u8],
-            _: &CertificateDer<'_>,
-            _: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            Ok(HandshakeSignatureValid::assertion())
-        }
-        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-            rustls::crypto::ring::default_provider()
-                .signature_verification_algorithms
-                .supported_schemes()
-        }
-    }
-
-    let config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAll))
-        .with_no_client_auth();
+    install_crypto();
+    let (cert, key) = generate_test_certs();
+    let config = openkb_kvm_daemon::net::client::build_client_config(&cert, &key).unwrap();
     TlsConnector::from(Arc::new(config))
 }
 
@@ -450,7 +411,11 @@ async fn test_connect_to_peer_function() {
     let (coord_tx, mut coord_rx) = mpsc::channel(64);
 
     // Use the actual connect_to_peer function.
+    let (cert, key) = generate_test_certs();
+    let client_config =
+        Arc::new(openkb_kvm_daemon::net::client::build_client_config(&cert, &key).unwrap());
     openkb_kvm_daemon::net::client::connect_to_peer(
+        client_config,
         &format!("127.0.0.1:{}", port),
         "client-ctpf",
         "client-host.local",
@@ -496,5 +461,58 @@ async fn test_connect_to_peer_function() {
             assert!(is_initiator);
         }
         other => panic!("Expected client HandshakeComplete, got {:?}", other),
+    }
+}
+
+/// Security regression: the peer identity fingerprint reported to the coordinator
+/// must be derived from the certificate presented during the TLS handshake — NOT
+/// from the self-reported `cert_fingerprint` field in the Hello message (which a
+/// malicious peer can set to a trusted peer's value to impersonate it). See the
+/// TOFU-bypass finding fixed in ADR 0002.
+#[tokio::test]
+async fn test_handshake_identity_is_tls_bound_not_self_reported() {
+    let (port, mut rx, _handle) = start_server("server-bind").await;
+    let (coord_tx, _coord_rx) = mpsc::channel(64);
+
+    // The client presents this certificate over TLS...
+    let (cert, key) = generate_test_certs();
+    let der = openkb_kvm_daemon::net::server::parse_certs(&cert).unwrap();
+    let expected_fp = openkb_kvm_daemon::security::cert::fingerprint_cert(&der[0]);
+    let client_config =
+        Arc::new(openkb_kvm_daemon::net::client::build_client_config(&cert, &key).unwrap());
+
+    // ...but claims a completely different fingerprint in its Hello.
+    let bogus_claim = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
+    openkb_kvm_daemon::net::client::connect_to_peer(
+        client_config,
+        &format!("127.0.0.1:{}", port),
+        "impersonator",
+        "impersonator.local",
+        2560,
+        1440,
+        bogus_claim,
+        coord_tx,
+    )
+    .await
+    .unwrap();
+
+    let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match event {
+        PeerEvent::HandshakeComplete { cert_fingerprint, .. } => {
+            // The coordinator sees the TLS-presented cert's fingerprint, and the
+            // self-reported claim is ignored — so it cannot be spoofed.
+            assert_eq!(
+                cert_fingerprint, expected_fp,
+                "identity must be the TLS-presented cert fingerprint"
+            );
+            assert_ne!(
+                cert_fingerprint, bogus_claim,
+                "self-reported Hello fingerprint must not be trusted"
+            );
+        }
+        other => panic!("Expected HandshakeComplete, got {:?}", other),
     }
 }

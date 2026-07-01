@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use futures::{SinkExt, StreamExt};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::client::danger::HandshakeSignatureValid;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
@@ -12,6 +15,53 @@ use tracing::{error, info, warn};
 use super::codec::MessageCodec;
 use super::connection::{PeerEvent, PeerStream};
 use super::protocol::WireMessage;
+use crate::security::cert::fingerprint_presented;
+
+/// Requires *a* client certificate but accepts any (TOFU — no CA). Mandating a
+/// client cert is what lets the server bind the initiator's identity to the TLS
+/// session: after the handshake we fingerprint the presented cert and check it
+/// against the user-accepted trust store.
+#[derive(Debug)]
+struct AcceptAnyClientCert;
+
+impl ClientCertVerifier for AcceptAnyClientCert {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> std::result::Result<ClientCertVerified, rustls::Error> {
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
 
 /// P2P server that listens for incoming peer connections.
 pub struct PeerServer {
@@ -40,7 +90,7 @@ impl PeerServer {
         let key = parse_key(&key_pem)?;
 
         let server_config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
+            .with_client_cert_verifier(Arc::new(AcceptAnyClientCert))
             .with_single_cert(certs, key)?;
 
         let tls_acceptor = TlsAcceptor::from(Arc::new(server_config));
@@ -87,7 +137,24 @@ impl PeerServer {
                         return;
                     }
                 };
-                info!("TLS handshake complete with {}", addr);
+                // Bind identity to the TLS session: the initiator's TOFU identity
+                // is the fingerprint of the client certificate it presented, not
+                // the self-reported field in its Hello.
+                let peer_fingerprint =
+                    match fingerprint_presented(tls_stream.get_ref().1.peer_certificates()) {
+                        Some(fp) => fp,
+                        None => {
+                            error!("peer {} presented no client certificate — rejecting", addr);
+                            let _ = coord_tx
+                                .send(PeerEvent::HandshakeFailed { address: addr.to_string() })
+                                .await;
+                            return;
+                        }
+                    };
+                info!(
+                    "TLS handshake complete with {} (peer cert fingerprint {})",
+                    addr, peer_fingerprint
+                );
 
                 let peer_stream = PeerStream::ServerTls(tls_stream);
                 if let Err(e) = handle_inbound(
@@ -98,6 +165,7 @@ impl PeerServer {
                     local_sw,
                     local_sh,
                     local_fp,
+                    peer_fingerprint,
                     coord_tx.clone(),
                 )
                 .await
@@ -121,6 +189,7 @@ async fn handle_inbound(
     local_screen_width: u32,
     local_screen_height: u32,
     local_fingerprint: String,
+    peer_fingerprint: String,
     coordinator_tx: mpsc::Sender<PeerEvent>,
 ) -> Result<()> {
     let mut framed = Framed::new(stream, MessageCodec);
@@ -131,20 +200,22 @@ async fn handle_inbound(
         .await
         .ok_or_else(|| anyhow::anyhow!("Connection closed before Hello"))??;
 
-    let (peer_machine_id, peer_hostname, peer_sw, peer_sh, peer_fingerprint) = match first_msg {
+    let (peer_machine_id, peer_hostname, peer_sw, peer_sh) = match first_msg {
         WireMessage::Hello {
             machine_id,
             hostname,
             screen_width,
             screen_height,
-            cert_fingerprint,
+            // Self-reported fingerprint is ignored for trust — the TLS-presented
+            // client cert fingerprint (`peer_fingerprint`) is authoritative.
+            cert_fingerprint: _,
             ..
         } => {
             info!(
                 "Received Hello from {} ({}) - {}x{}",
                 hostname, machine_id, screen_width, screen_height
             );
-            (machine_id, hostname, screen_width, screen_height, cert_fingerprint)
+            (machine_id, hostname, screen_width, screen_height)
         }
         other => {
             warn!("Expected Hello, got {:?}", other);

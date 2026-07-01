@@ -24,8 +24,11 @@ concern, not an afterthought.
 
 ## Network / IPC / process / filesystem surfaces
 - **Network:** P2P TLS listener + mDNS responder/browser on the LAN.
-- **Auth:** Trust-On-First-Use — fingerprint verified and accepted on first connect;
-  input is never forwarded to/injected from an unaccepted peer. Known peers persisted.
+- **Auth:** Trust-On-First-Use — the peer's identity is the fingerprint of the
+  certificate it presents during the mutually-authenticated TLS handshake (not a
+  self-reported field), accepted by the user on first connect; input is never
+  forwarded to/injected from an unaccepted peer. Known peers persisted. See
+  [ADR 0002](docs/adr/0002-tls-tofu-peer-identity.md).
 - **IPC:** Unix domain socket (macOS/Linux) / named pipe (Windows) between daemon and UI.
 - **Process exec:** Electron main process spawns the daemon binary — spawn by fixed
   path, never via a shell with interpolated input.
