@@ -76,22 +76,36 @@ fn kill_previous_instance() {
     let pid_path = pid_file_path();
     if let Ok(contents) = std::fs::read_to_string(&pid_path) {
         if let Ok(pid) = contents.trim().parse::<i32>() {
-            unsafe {
-                if libc::kill(pid, 0) == 0 {
-                    eprintln!("Killing previous daemon instance (pid {})", pid);
-                    libc::kill(pid, libc::SIGTERM);
-                    // Give it a moment to shut down.
-                    std::thread::sleep(Duration::from_millis(500));
-                    // Force kill if still alive.
-                    if libc::kill(pid, 0) == 0 {
-                        libc::kill(pid, libc::SIGKILL);
-                        std::thread::sleep(Duration::from_millis(200));
-                    }
-                }
-            }
+            kill_pid(pid);
         }
         let _ = std::fs::remove_file(&pid_path);
     }
+}
+
+#[cfg(unix)]
+fn kill_pid(pid: i32) {
+    unsafe {
+        if libc::kill(pid, 0) == 0 {
+            eprintln!("Killing previous daemon instance (pid {})", pid);
+            libc::kill(pid, libc::SIGTERM);
+            // Give it a moment to shut down.
+            std::thread::sleep(Duration::from_millis(500));
+            // Force kill if still alive.
+            if libc::kill(pid, 0) == 0 {
+                libc::kill(pid, libc::SIGKILL);
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn kill_pid(pid: i32) {
+    eprintln!("Killing previous daemon instance (pid {})", pid);
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output();
+    std::thread::sleep(Duration::from_millis(200));
 }
 
 fn write_pid_file() {
@@ -104,6 +118,19 @@ fn write_pid_file() {
 
 fn remove_pid_file() {
     let _ = std::fs::remove_file(pid_file_path());
+}
+
+/// Whether a peer is currently trusted: we have its reported fingerprint and the
+/// user has accepted that exact fingerprint for this machine_id (TOFU).
+fn peer_trusted(
+    known_peers: &security::auth::KnownPeers,
+    peer_fingerprints: &HashMap<String, String>,
+    machine_id: &str,
+) -> bool {
+    peer_fingerprints
+        .get(machine_id)
+        .map(|fp| known_peers.is_trusted(machine_id, fp))
+        .unwrap_or(false)
 }
 
 /// Re-exec the daemon binary. Spawns a new process from the same exe path,
@@ -221,6 +248,7 @@ async fn main() -> Result<()> {
         hostname.clone(),
         screen_width,
         screen_height,
+        fingerprint.clone(),
         cert_pem,
         key_pem,
     )?;
@@ -298,6 +326,13 @@ async fn main() -> Result<()> {
     let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
     let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
 
+    // TOFU peer authentication state. Input is only forwarded to / injected from
+    // peers whose fingerprint the user has explicitly trusted.
+    let mut known_peers = security::auth::KnownPeers::load()
+        .unwrap_or_else(|_| security::auth::KnownPeers { peers: HashMap::new() });
+    let mut peer_fingerprints: HashMap<String, String> = HashMap::new(); // machine_id → reported fingerprint
+    let mut pending_auth: HashSet<String> = HashSet::new(); // machine_ids awaiting user accept/reject
+
     // File transfer state.
     let mut active_sends: HashMap<String, (String, PathBuf, TransferProgress)> = HashMap::new(); // transfer_id → (peer_id, file_path, progress)
     let mut active_receives: HashMap<String, (String, FileReceiver, TransferProgress)> = HashMap::new(); // transfer_id → (peer_id, receiver, progress)
@@ -359,11 +394,12 @@ async fn main() -> Result<()> {
                         let address = address.clone();
                         let mid = config.machine_id.clone();
                         let hn = hostname.clone();
+                        let fp = fingerprint.clone();
                         let ptx = peer_event_tx.clone();
                         info!("Manual connect to {}", address);
                         tokio::spawn(async move {
                             if let Err(e) = net::client::connect_to_peer(
-                                &address, &mid, &hn, screen_width, screen_height, ptx,
+                                &address, &mid, &hn, screen_width, screen_height, &fp, ptx,
                             ).await {
                                 error!("Failed to connect to {}: {}", address, e);
                             }
@@ -645,13 +681,52 @@ async fn main() -> Result<()> {
                             }).await;
                         }
                     }
-                    _ => {
-                        if let ipc::protocol::UiRequest::RejectPeer { machine_id } = &request {
-                            recorder.record_failure(
-                                failures::FINGERPRINT_REJECTED,
-                                machine_id.clone(),
-                            );
+                    UiRequest::AcceptPeer { machine_id, fingerprint } => {
+                        let machine_id = machine_id.clone();
+                        let fingerprint = fingerprint.clone();
+                        let hostname = known_peers
+                            .peers
+                            .get(&machine_id)
+                            .map(|p| p.hostname.clone())
+                            .unwrap_or_default();
+                        info!("User accepted peer {} (fingerprint {})", machine_id, fingerprint);
+                        if let Err(e) = known_peers.trust_peer(security::auth::KnownPeer {
+                            machine_id: machine_id.clone(),
+                            hostname,
+                            fingerprint: fingerprint.clone(),
+                            trusted: true,
+                        }) {
+                            warn!("Failed to persist trusted peer {}: {}", machine_id, e);
                         }
+                        peer_fingerprints.insert(machine_id.clone(), fingerprint);
+                        pending_auth.remove(&machine_id);
+                        recorder.record_once(kinds::FINGERPRINT_ACCEPTED, Some(machine_id));
+                    }
+                    UiRequest::RejectPeer { machine_id } => {
+                        let machine_id = machine_id.clone();
+                        info!("User rejected peer {} — dropping connection", machine_id);
+                        recorder.record_failure(failures::FINGERPRINT_REJECTED, machine_id.clone());
+                        let _ = known_peers.remove_peer(&machine_id);
+                        pending_auth.remove(&machine_id);
+                        peer_fingerprints.remove(&machine_id);
+                        if let Some(handle) = connections.remove(&machine_id) {
+                            drop(handle);
+                            arrangement.remove_screen(&machine_id);
+                            if controlled_by.as_ref() == Some(&machine_id) {
+                                controlled_by = None;
+                                platform.set_receiving_remote(false);
+                            }
+                            if let FocusState::Remote(ref id) = focus {
+                                if id == &machine_id {
+                                    set_focus!(focus, FocusState::Local, broadcast_tx);
+                                    let _ = platform.release();
+                                }
+                            }
+                            peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
+                            let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id }).await;
+                        }
+                    }
+                    _ => {
                         handler.handle(request).await;
                     }
                 }
@@ -666,6 +741,7 @@ async fn main() -> Result<()> {
                         address,
                         screen_width: peer_sw,
                         screen_height: peer_sh,
+                        cert_fingerprint,
                         framed,
                         is_initiator,
                     } => {
@@ -704,6 +780,32 @@ async fn main() -> Result<()> {
                             kinds::FIRST_PEER_CONNECTED,
                             Some(format!("{} ({})", peer_hostname, machine_id)),
                         );
+
+                        // TOFU: record the peer's reported fingerprint and, if it is not
+                        // already trusted, prompt the user. The connection still comes up
+                        // (so heartbeats/layout work) but input is gated until accepted —
+                        // see the trust checks on input forward/inject below.
+                        peer_fingerprints.insert(machine_id.clone(), cert_fingerprint.clone());
+                        if !known_peers.is_trusted(&machine_id, &cert_fingerprint) {
+                            if !known_peers.is_known(&machine_id) {
+                                let _ = known_peers.trust_peer(security::auth::KnownPeer {
+                                    machine_id: machine_id.clone(),
+                                    hostname: peer_hostname.clone(),
+                                    fingerprint: cert_fingerprint.clone(),
+                                    trusted: false,
+                                });
+                            }
+                            if pending_auth.insert(machine_id.clone()) {
+                                warn!("Peer {} ({}) is not trusted — requesting user authorization", peer_hostname, machine_id);
+                                let _ = broadcast_tx.send(DaemonEvent::PeerAuthRequest {
+                                    machine_id: machine_id.clone(),
+                                    hostname: peer_hostname.clone(),
+                                    fingerprint: cert_fingerprint.clone(),
+                                }).await;
+                            }
+                        } else {
+                            pending_auth.remove(&machine_id);
+                        }
 
                         let handle = PeerConnectionHandle::spawn(
                             machine_id.clone(),
@@ -895,6 +997,7 @@ async fn main() -> Result<()> {
                                 let addr = discovered_addresses[&machine_id].clone();
                                 let mid = config.machine_id.clone();
                                 let hn = hostname.clone();
+                                let fp = fingerprint.clone();
                                 let ptx = peer_event_tx.clone();
                                 let reconnect_mid = machine_id.clone();
                                 if !connecting.contains(&reconnect_mid) {
@@ -903,7 +1006,7 @@ async fn main() -> Result<()> {
                                     tokio::spawn(async move {
                                         tokio::time::sleep(Duration::from_secs(3)).await;
                                         if let Err(e) = net::client::connect_to_peer(
-                                            &addr, &mid, &hn, screen_width, screen_height, ptx,
+                                            &addr, &mid, &hn, screen_width, screen_height, &fp, ptx,
                                         ).await {
                                             warn!("Reconnect to {} failed: {}", addr, e);
                                         }
@@ -936,6 +1039,11 @@ async fn main() -> Result<()> {
                                 }
                             }
                             WireMessage::Input(ref input_event) => {
+                                // Security gate: never inject input from an untrusted peer.
+                                if !peer_trusted(&known_peers, &peer_fingerprints, &machine_id) {
+                                    warn!("Dropping input from untrusted peer {}", machine_id);
+                                    continue;
+                                }
                                 // Only inject input from the peer that is currently
                                 // controlling us. Drop stale events from any other
                                 // peer (or from a peer after FocusReclaim cleared
@@ -965,6 +1073,11 @@ async fn main() -> Result<()> {
                                 }
                             }
                             WireMessage::FocusEnter { x, y, clipboard } => {
+                                // Security gate: ignore focus hand-off from untrusted peers.
+                                if !peer_trusted(&known_peers, &peer_fingerprints, &machine_id) {
+                                    warn!("Ignoring FocusEnter from untrusted peer {}", machine_id);
+                                    continue;
+                                }
                                 info!("FocusEnter from {} at ({}, {})", machine_id, x, y);
                                 // Write clipboard from peer if included.
                                 if let Some(ref content) = clipboard {
@@ -1367,6 +1480,7 @@ async fn main() -> Result<()> {
                             let mid = config.machine_id.clone();
                             let peer_mid = peer.machine_id.clone();
                             let hn = hostname.clone();
+                            let fp = fingerprint.clone();
                             let ptx = peer_event_tx.clone();
                             info!("Auto-connecting to discovered peer {} at {}", peer.hostname, address);
                             recorder.record_once(
@@ -1375,7 +1489,7 @@ async fn main() -> Result<()> {
                             );
                             tokio::spawn(async move {
                                 if let Err(e) = net::client::connect_to_peer(
-                                    &address, &mid, &hn, screen_width, screen_height, ptx.clone(),
+                                    &address, &mid, &hn, screen_width, screen_height, &fp, ptx.clone(),
                                 ).await {
                                     warn!("Auto-connect to {} failed: {}", address, e);
                                     // Signal coordinator so it clears the connecting guard
@@ -1566,7 +1680,9 @@ async fn main() -> Result<()> {
                                     ),
                                 );
                             }
-                            if connections.contains_key(&hit.target_machine_id) {
+                            if connections.contains_key(&hit.target_machine_id)
+                                && peer_trusted(&known_peers, &peer_fingerprints, &hit.target_machine_id)
+                            {
                                 info!(
                                     "Edge hit! {} edge → peer {} at ({}, {})",
                                     format!("{:?}", hit.edge),
@@ -1711,6 +1827,7 @@ async fn main() -> Result<()> {
                             let addr = discovered_addresses[&machine_id].clone();
                             let mid = config.machine_id.clone();
                             let hn = hostname.clone();
+                            let fp = fingerprint.clone();
                             let ptx = peer_event_tx.clone();
                             if !connecting.contains(&machine_id) {
                                 connecting.insert(machine_id.clone());
@@ -1718,7 +1835,7 @@ async fn main() -> Result<()> {
                                 tokio::spawn(async move {
                                     tokio::time::sleep(Duration::from_secs(3)).await;
                                     if let Err(e) = net::client::connect_to_peer(
-                                        &addr, &mid, &hn, screen_width, screen_height, ptx,
+                                        &addr, &mid, &hn, screen_width, screen_height, &fp, ptx,
                                     ).await {
                                         warn!("Reconnect to {} failed: {}", addr, e);
                                     }

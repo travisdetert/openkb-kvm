@@ -66,6 +66,7 @@ pub async fn connect_to_peer(
     local_hostname: &str,
     local_screen_width: u32,
     local_screen_height: u32,
+    local_fingerprint: &str,
     coordinator_tx: mpsc::Sender<PeerEvent>,
 ) -> Result<()> {
     info!("Connecting to peer at {}", address);
@@ -94,7 +95,7 @@ pub async fn connect_to_peer(
             hostname: local_hostname.to_string(),
             screen_width: local_screen_width,
             screen_height: local_screen_height,
-            cert_fingerprint: String::new(),
+            cert_fingerprint: local_fingerprint.to_string(),
             group_id: None,
         })
         .await?;
@@ -107,19 +108,19 @@ pub async fn connect_to_peer(
         .await
         .ok_or_else(|| anyhow::anyhow!("Connection closed before HelloAck"))??;
 
-    let (peer_machine_id, peer_hostname, peer_sw, peer_sh) = match response {
+    let (peer_machine_id, peer_hostname, peer_sw, peer_sh, peer_fingerprint) = match response {
         WireMessage::HelloAck {
             machine_id,
             hostname,
             screen_width,
             screen_height,
-            ..
+            cert_fingerprint,
         } => {
             info!(
                 "Received HelloAck from {} ({}) - {}x{}",
                 hostname, machine_id, screen_width, screen_height
             );
-            (machine_id, hostname, screen_width, screen_height)
+            (machine_id, hostname, screen_width, screen_height, cert_fingerprint)
         }
         other => {
             warn!("Expected HelloAck, got {:?}", other);
@@ -135,6 +136,7 @@ pub async fn connect_to_peer(
             address: address.to_string(),
             screen_width: peer_sw,
             screen_height: peer_sh,
+            cert_fingerprint: peer_fingerprint,
             framed,
             is_initiator: true,
         })

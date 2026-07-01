@@ -1,3 +1,6 @@
+//! Uses Unix-domain-socket IPC test helpers; not applicable on Windows.
+#![cfg(unix)]
+
 mod common;
 
 use std::sync::Arc;
@@ -83,6 +86,7 @@ async fn start_server(
         "test-server.local".to_string(),
         1920,
         1080,
+        "AA:BB:CC".to_string(),
         cert,
         key,
     )
@@ -452,6 +456,7 @@ async fn test_connect_to_peer_function() {
         "client-host.local",
         2560,
         1440,
+        "AA:BB:CC",
         coord_tx,
     )
     .await

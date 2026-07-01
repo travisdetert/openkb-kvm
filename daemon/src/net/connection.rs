@@ -69,6 +69,8 @@ pub enum PeerEvent {
         address: String,
         screen_width: u32,
         screen_height: u32,
+        /// The peer's self-reported TLS certificate fingerprint (TOFU identity).
+        cert_fingerprint: String,
         framed: Framed<PeerStream, MessageCodec>,
         /// True if we initiated the connection (client), false if peer connected to us (server).
         is_initiator: bool,
@@ -87,13 +89,14 @@ pub enum PeerEvent {
 impl std::fmt::Debug for PeerEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PeerEvent::HandshakeComplete { machine_id, hostname, address, screen_width, screen_height, is_initiator, .. } => {
+            PeerEvent::HandshakeComplete { machine_id, hostname, address, screen_width, screen_height, cert_fingerprint, is_initiator, .. } => {
                 f.debug_struct("HandshakeComplete")
                     .field("machine_id", machine_id)
                     .field("hostname", hostname)
                     .field("address", address)
                     .field("screen_width", screen_width)
                     .field("screen_height", screen_height)
+                    .field("cert_fingerprint", cert_fingerprint)
                     .field("is_initiator", is_initiator)
                     .finish()
             }

@@ -125,6 +125,7 @@ pub mod kinds {
     pub const FIRST_EDGE_HIT: &str = "FirstEdgeHit";
     pub const FIRST_INPUT_FORWARDED: &str = "FirstInputForwarded";
     pub const FIRST_FOCUS_RECLAIMED: &str = "FirstFocusReclaimed";
+    pub const FINGERPRINT_ACCEPTED: &str = "FingerprintAccepted";
 }
 
 pub mod failures {

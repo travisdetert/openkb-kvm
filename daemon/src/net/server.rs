@@ -20,16 +20,19 @@ pub struct PeerServer {
     local_hostname: String,
     local_screen_width: u32,
     local_screen_height: u32,
+    local_fingerprint: String,
     tls_acceptor: TlsAcceptor,
 }
 
 impl PeerServer {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         port: u16,
         local_machine_id: String,
         local_hostname: String,
         local_screen_width: u32,
         local_screen_height: u32,
+        local_fingerprint: String,
         cert_pem: String,
         key_pem: String,
     ) -> Result<Self> {
@@ -48,6 +51,7 @@ impl PeerServer {
             local_hostname,
             local_screen_width,
             local_screen_height,
+            local_fingerprint,
             tls_acceptor,
         })
     }
@@ -69,6 +73,7 @@ impl PeerServer {
             let local_hostname = self.local_hostname.clone();
             let local_sw = self.local_screen_width;
             let local_sh = self.local_screen_height;
+            let local_fp = self.local_fingerprint.clone();
 
             tokio::spawn(async move {
                 // TLS handshake.
@@ -92,6 +97,7 @@ impl PeerServer {
                     local_hostname,
                     local_sw,
                     local_sh,
+                    local_fp,
                     coord_tx.clone(),
                 )
                 .await
@@ -106,6 +112,7 @@ impl PeerServer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_inbound(
     stream: PeerStream,
     addr: String,
@@ -113,6 +120,7 @@ async fn handle_inbound(
     local_hostname: String,
     local_screen_width: u32,
     local_screen_height: u32,
+    local_fingerprint: String,
     coordinator_tx: mpsc::Sender<PeerEvent>,
 ) -> Result<()> {
     let mut framed = Framed::new(stream, MessageCodec);
@@ -123,19 +131,20 @@ async fn handle_inbound(
         .await
         .ok_or_else(|| anyhow::anyhow!("Connection closed before Hello"))??;
 
-    let (peer_machine_id, peer_hostname, peer_sw, peer_sh) = match first_msg {
+    let (peer_machine_id, peer_hostname, peer_sw, peer_sh, peer_fingerprint) = match first_msg {
         WireMessage::Hello {
             machine_id,
             hostname,
             screen_width,
             screen_height,
+            cert_fingerprint,
             ..
         } => {
             info!(
                 "Received Hello from {} ({}) - {}x{}",
                 hostname, machine_id, screen_width, screen_height
             );
-            (machine_id, hostname, screen_width, screen_height)
+            (machine_id, hostname, screen_width, screen_height, cert_fingerprint)
         }
         other => {
             warn!("Expected Hello, got {:?}", other);
@@ -150,7 +159,7 @@ async fn handle_inbound(
             hostname: local_hostname,
             screen_width: local_screen_width,
             screen_height: local_screen_height,
-            cert_fingerprint: String::new(),
+            cert_fingerprint: local_fingerprint,
         })
         .await?;
 
@@ -165,6 +174,7 @@ async fn handle_inbound(
             address: addr,
             screen_width: peer_sw,
             screen_height: peer_sh,
+            cert_fingerprint: peer_fingerprint,
             framed,
             is_initiator: false,
         })
@@ -269,6 +279,7 @@ mod tests {
             "test.local".into(),
             1920,
             1080,
+            "AA:BB:CC".into(),
             cert_pem,
             key_pem,
         );
@@ -285,6 +296,7 @@ mod tests {
             "test.local".into(),
             1920,
             1080,
+            "AA:BB:CC".into(),
             "bad cert".into(),
             key_pem,
         );
