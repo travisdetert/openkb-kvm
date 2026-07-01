@@ -3,6 +3,10 @@ import path from 'path';
 import { IpcBridge } from './ipc-bridge';
 import { startDaemon, stopDaemon, stopDaemonSync } from './daemon-lifecycle';
 import { createTray, destroyTray } from './tray';
+import { initFileLogging, attachRendererConsole } from './logger';
+
+// Tee all main/daemon/renderer logs to a single tail-able file as early as possible.
+initFileLogging();
 
 let mainWindow: BrowserWindow | null = null;
 let ipcBridge: IpcBridge | null = null;
@@ -15,7 +19,6 @@ function createWindow() {
     height: 768,
     minWidth: 800,
     minHeight: 600,
-    fullscreen: true,
     title: 'OpenKB-KVM',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -23,6 +26,9 @@ function createWindow() {
       nodeIntegration: false,
     },
   });
+
+  // Forward renderer console into the unified main-process log.
+  attachRendererConsole(mainWindow.webContents);
 
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);

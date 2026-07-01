@@ -13,18 +13,26 @@ export function AuthDialog({ request }: AuthDialogProps) {
   const removeAuthRequest = useAppStore((s) => s.removeAuthRequest);
 
   const handleAccept = async () => {
-    await window.daemon.sendRequest({
-      type: 'AcceptPeer',
-      payload: { machine_id: request.machine_id, fingerprint: request.fingerprint },
-    });
+    try {
+      await window.daemon.sendRequest({
+        type: 'AcceptPeer',
+        payload: { machine_id: request.machine_id, fingerprint: request.fingerprint },
+      });
+    } catch (err) {
+      console.error('Failed to accept peer:', err);
+    }
     removeAuthRequest(request.machine_id);
   };
 
   const handleReject = async () => {
-    await window.daemon.sendRequest({
-      type: 'RejectPeer',
-      payload: { machine_id: request.machine_id },
-    });
+    try {
+      await window.daemon.sendRequest({
+        type: 'RejectPeer',
+        payload: { machine_id: request.machine_id },
+      });
+    } catch (err) {
+      console.error('Failed to reject peer:', err);
+    }
     removeAuthRequest(request.machine_id);
   };
 

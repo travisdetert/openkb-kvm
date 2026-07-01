@@ -31,21 +31,32 @@ function getDaemonPath(): string {
   return path.join(resourcesPath, 'bin', DAEMON_BINARY);
 }
 
-/** Resolve the expected socket path (must match daemon's logic). */
+/** Resolve the expected IPC endpoint (must match daemon's logic). */
 function getSocketPath(): string {
+  // Windows: named pipe (matches daemon default_socket_path()).
+  if (process.platform === 'win32') {
+    return '\\\\.\\pipe\\openkb-kvm';
+  }
   const runtimeDir = process.env.XDG_RUNTIME_DIR
     || (process.platform === 'linux' ? `/run/user/${process.getuid?.()}` : undefined);
   const dir = runtimeDir || os.tmpdir();
   return path.join(dir, 'openkb-kvm.sock');
 }
 
-/** Wait for the Unix socket file to appear on disk. */
+/**
+ * Wait for the daemon to be ready.
+ * Unix: the socket file appears on disk. Windows: named pipes have no file, so
+ * poll for connectability instead.
+ */
 function waitForSocket(socketPath: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + SOCKET_WAIT_MS;
 
-    const check = () => {
-      if (fs.existsSync(socketPath)) {
+    const check = async () => {
+      const ready = process.platform === 'win32'
+        ? await isSocketAlive(socketPath)
+        : fs.existsSync(socketPath);
+      if (ready) {
         resolve();
         return;
       }
@@ -65,9 +76,12 @@ function waitForSocket(socketPath: string): Promise<void> {
  * can go stale. This is a belt-and-suspenders cleanup.
  */
 function killStaleDaemons(): void {
-  if (process.platform === 'win32') return;
   try {
-    execSync('pkill -f openkb-kvm-daemon 2>/dev/null || true', { stdio: 'ignore' });
+    if (process.platform === 'win32') {
+      execSync(`taskkill /F /IM ${DAEMON_BINARY} 2>nul`, { stdio: 'ignore' });
+    } else {
+      execSync('pkill -f openkb-kvm-daemon 2>/dev/null || true', { stdio: 'ignore' });
+    }
   } catch {}
 }
 
@@ -91,14 +105,16 @@ function isSocketAlive(socketPath: string): Promise<boolean> {
  */
 export async function startDaemon(): Promise<void> {
   const socketPath = getSocketPath();
+  const isWindows = process.platform === 'win32';
 
-  // If socket exists, check if it's actually alive.
-  if (fs.existsSync(socketPath)) {
+  // If a daemon is already listening, reuse it. On Unix we first check for the
+  // socket file; on Windows (named pipe, no file) we probe connectability directly.
+  if (isWindows || fs.existsSync(socketPath)) {
     if (await isSocketAlive(socketPath)) {
       console.log('Daemon socket is alive, skipping spawn');
       return;
     }
-    console.log('Stale socket found, cleaning up...');
+    if (!isWindows) console.log('Stale socket found, cleaning up...');
   }
 
   // Kill any leftover daemon processes from previous runs.
@@ -119,10 +135,14 @@ export async function startDaemon(): Promise<void> {
 
   console.log(`Starting daemon: ${daemonPath}`);
 
-  // Clean stale socket.
-  try { fs.unlinkSync(socketPath); } catch {}
+  // Clean stale socket file (Unix only; named pipes have no filesystem entry).
+  if (!isWindows) {
+    try { fs.unlinkSync(socketPath); } catch {}
+  }
 
-  daemonProcess = spawn(daemonPath, [], {
+  // Pass the exact endpoint the UI will connect to, so the daemon binds there
+  // regardless of how Node's os.tmpdir() and Rust's $TMPDIR/runtime_dir resolve.
+  daemonProcess = spawn(daemonPath, ['--socket', socketPath], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,

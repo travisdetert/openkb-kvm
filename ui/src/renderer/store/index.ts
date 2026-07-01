@@ -148,7 +148,11 @@ export const useAppStore = create<AppState>((set) => ({
   authRequests: [],
   addAuthRequest: (req) =>
     set((state) => ({
-      authRequests: [...state.authRequests, req],
+      // Dedupe by machine_id so a re-emitted request doesn't stack dialogs.
+      authRequests: [
+        ...state.authRequests.filter((r) => r.machine_id !== req.machine_id),
+        req,
+      ],
     })),
   removeAuthRequest: (machineId) =>
     set((state) => ({

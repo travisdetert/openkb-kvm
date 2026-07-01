@@ -82,6 +82,31 @@ impl RequestHandler {
                     .send(DaemonEvent::GroupUpdated(group_info))
                     .await;
             }
+            UiRequest::JoinGroup { group_id } => {
+                // Groups are a lightweight membership label (they do not gate
+                // connections). Reflect the join back to the UI.
+                let group_info = super::protocol::GroupInfo {
+                    id: group_id,
+                    name: format!("Group {}", &group_id.to_string()[..8]),
+                    members: vec![self.machine_id.clone()],
+                };
+                let _ = self
+                    .broadcast_tx
+                    .send(DaemonEvent::GroupUpdated(group_info))
+                    .await;
+            }
+            UiRequest::LeaveGroup { group_id } => {
+                // Reflect the leave: broadcast the group with no local membership.
+                let group_info = super::protocol::GroupInfo {
+                    id: group_id,
+                    name: String::new(),
+                    members: vec![],
+                };
+                let _ = self
+                    .broadcast_tx
+                    .send(DaemonEvent::GroupUpdated(group_info))
+                    .await;
+            }
             UiRequest::SimulatePeer {
                 hostname,
                 address,

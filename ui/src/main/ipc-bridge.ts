@@ -12,9 +12,16 @@ export class IpcBridge extends EventEmitter {
   private connected = false;
   private buffer = '';
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnectAttempts = 0;
+  private static readonly RECONNECT_BASE_MS = 1000;
+  private static readonly RECONNECT_MAX_MS = 30000;
 
   getSocketPath(): string {
-    // Match the daemon's socket path logic: XDG_RUNTIME_DIR > /run/user/<uid> > tmpdir
+    // Windows: named pipe (must match the daemon's default_socket_path()).
+    if (process.platform === 'win32') {
+      return '\\\\.\\pipe\\openkb-kvm';
+    }
+    // Unix: match the daemon's socket path logic — XDG_RUNTIME_DIR > /run/user/<uid> > tmpdir.
     const runtimeDir = process.env.XDG_RUNTIME_DIR
       || (process.platform === 'linux' ? `/run/user/${process.getuid?.()}` : undefined);
     const dir = runtimeDir || os.tmpdir();
@@ -99,16 +106,23 @@ export class IpcBridge extends EventEmitter {
 
   private scheduleReconnect(): void {
     if (this.reconnectTimer) return;
+    // Capped exponential backoff: 1s, 2s, 4s … up to 30s.
+    const delay = Math.min(
+      IpcBridge.RECONNECT_BASE_MS * 2 ** this.reconnectAttempts,
+      IpcBridge.RECONNECT_MAX_MS,
+    );
+    this.reconnectAttempts++;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      console.log('Attempting to reconnect to daemon...');
+      console.log(`Attempting to reconnect to daemon (delay was ${delay}ms)...`);
       this.connect().catch(() => {
         // Will auto-retry via handleDisconnect.
       });
-    }, 3000);
+    }, delay);
   }
 
   private stopReconnect(): void {
+    this.reconnectAttempts = 0;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
