@@ -1,13 +1,14 @@
 pub mod handler;
 pub mod protocol;
+pub mod transport;
 
 use anyhow::Result;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
 use protocol::{DaemonEvent, UiRequest};
+use transport::IpcListener;
 
 /// IPC server that listens for UI connections over a Unix socket.
 pub struct IpcServer {
@@ -33,15 +34,8 @@ impl IpcServer {
         self,
         mut broadcast_rx: mpsc::Receiver<DaemonEvent>,
     ) -> Result<()> {
-        // Remove stale socket file if it exists.
-        let _ = std::fs::remove_file(&self.socket_path);
-
-        // Ensure parent directory exists.
-        if let Some(parent) = std::path::Path::new(&self.socket_path).parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let listener = UnixListener::bind(&self.socket_path)?;
+        // Bind the platform-appropriate transport (Unix socket / named pipe).
+        let mut listener = IpcListener::bind(&self.socket_path)?;
         info!("IPC server listening on {}", self.socket_path);
 
         // Track connected UI clients for broadcasting.
@@ -59,13 +53,13 @@ impl IpcServer {
 
         loop {
             match listener.accept().await {
-                Ok((stream, _addr)) => {
+                Ok(stream) => {
                     info!("UI client connected");
                     let event_tx = self.event_tx.clone();
                     let mut event_rx = client_tx.subscribe();
 
                     tokio::spawn(async move {
-                        let (reader, mut writer) = stream.into_split();
+                        let (reader, mut writer) = tokio::io::split(stream);
                         let mut buf_reader = BufReader::new(reader);
                         let mut line = String::new();
 

@@ -153,6 +153,13 @@ fn default_source_model() -> String {
     "macos".to_string()
 }
 
+#[cfg(windows)]
+fn default_socket_path() -> String {
+    // Named pipe endpoint; the UI connects to the same path.
+    r"\\.\pipe\openkb-kvm".to_string()
+}
+
+#[cfg(not(windows))]
 fn default_socket_path() -> String {
     let runtime_dir = dirs::runtime_dir()
         .or_else(|| std::env::var("TMPDIR").ok().map(PathBuf::from))

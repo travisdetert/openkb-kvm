@@ -1,3 +1,6 @@
+//! Uses Unix-domain-socket IPC test helpers; not applicable on Windows.
+#![cfg(unix)]
+
 mod common;
 
 use std::time::Duration;

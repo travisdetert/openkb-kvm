@@ -1,3 +1,6 @@
+//! Uses Unix-domain-socket IPC test helpers; not applicable on Windows.
+#![cfg(unix)]
+
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
