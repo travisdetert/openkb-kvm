@@ -32,7 +32,8 @@ v1 is done when all of these are true.
 - [ ] Groups feature completed (currently partial) or explicitly cut from v1
 - [ ] Runs/builds from a fresh checkout (README documents how)
 - [x] Security pass run; findings fixed or accepted (SECURITY.md) — TOFU auth
-      bypass found and fixed (ADR 0002); dependency advisories noted below
+      bypass found and fixed (ADR 0002); semgrep clean; High-severity crate
+      advisories cleared (dropped unused aws_lc_rs backend, bumped rustls-webpki)
 - [ ] Notable decisions recorded (docs/adr/) — 0001 (ADR practice), 0002 (TLS/TOFU
       identity) done; Rust/Electron split, CRDT, IPC boundary still to backfill
 
@@ -40,9 +41,9 @@ v1 is done when all of these are true.
 - **Now:** Cross-machine testing per `docs/manual-test-plan.md` — start with the
   §2 TOFU negative test (re-approval expected: fingerprints changed to DER-based
   in ADR 0002) and the §4 six-path capture/inject matrix.
-- **Next:** Bump runtime crate advisories (`rustls-webpki`, `aws-lc-sys`) surfaced
-  by osv-scanner; verify signed/notarized installers on clean machines; finish or
-  cut the partial groups feature; backfill remaining ADRs.
+- **Next:** Verify signed/notarized installers on clean machines; finish or cut
+  the partial groups feature; backfill remaining ADRs. (Remaining osv advisories
+  are npm dev-tooling and two no-fix unmaintained-crate notices — see SECURITY.md.)
 - **Later:** Wayland support (Linux currently X11-only); broader release channel.
 
 ## Links
