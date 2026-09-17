@@ -6,14 +6,26 @@ Source: `daemon/src/config.rs`
 
 ## File Locations
 
+> **Where this actually is.** The daemon resolves one config directory and puts
+> everything in it. It is **not** `~/.config` on every platform:
+>
+> | OS | Config directory |
+> |----|------------------|
+> | macOS | `~/Library/Application Support/openkb-kvm/` |
+> | Linux | `~/.config/openkb-kvm/` |
+> | Windows | `%APPDATA%\openkb-kvm\` |
+>
+> Override it with `--config-dir <path>` or `OPENKB_CONFIG_DIR`, which is how
+> several daemons run on one machine with separate identities.
+
 | File | Purpose |
 |------|---------|
-| `~/.config/openkb-kvm/config.toml` | Main daemon configuration |
-| `~/.config/openkb-kvm/cert.pem` | TLS certificate (see [Security](security.md)) |
-| `~/.config/openkb-kvm/key.pem` | TLS private key (see [Security](security.md)) |
-| `~/.config/openkb-kvm/known_peers.toml` | Trusted peer fingerprints (see [Security](security.md)) |
+| `<config dir>/config.toml` | Main daemon configuration |
+| `<config dir>/cert.pem` | TLS certificate (see [Security](security.md)) |
+| `<config dir>/key.pem` | TLS private key (see [Security](security.md)) |
+| `<config dir>/known_peers.toml` | Trusted peer fingerprints (see [Security](security.md)) |
 
-The config directory is resolved via `dirs::config_dir()`, which maps to `~/.config` on Linux/macOS and `%APPDATA%` on Windows.
+The directory is resolved once per process by `config::config_dir()`, which honours `--config-dir` and `OPENKB_CONFIG_DIR` before falling back to `dirs::config_dir()`. Note `dirs::config_dir()` is `~/Library/Application Support` on macOS, **not** `~/.config`.
 
 ## config.toml
 

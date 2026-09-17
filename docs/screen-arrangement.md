@@ -119,7 +119,7 @@ This ensures every machine sees the same relative arrangement but with itself as
 
 ## Persistence
 
-Screen positions persist to `~/.config/openkb-kvm/config.toml` as `[[saved_screens]]` entries with full CRDT metadata.
+Screen positions persist to `<config dir>/config.toml` as `[[saved_screens]]` entries with full CRDT metadata.
 
 Source: `daemon/src/config.rs`
 

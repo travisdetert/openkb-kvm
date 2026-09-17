@@ -418,7 +418,7 @@ enum InputEvent {
 
 ### Config
 
-`daemon/src/config.rs` — TOML at `~/.config/openkb-kvm/config.toml`
+`daemon/src/config.rs` — TOML at `<config dir>/config.toml`
 
 ```toml
 machine_id = "uuid-v4"
@@ -728,7 +728,7 @@ stateDiagram-v2
 ```
 daemon/src/
 ├── main.rs                 # Coordinator: single tokio::select! loop
-├── config.rs               # TOML config (~/.config/openkb-kvm/)
+├── config.rs               # TOML config (<config dir>/)
 ├── net/
 │   ├── mod.rs
 │   ├── protocol.rs         # WireMessage enum (bincode)

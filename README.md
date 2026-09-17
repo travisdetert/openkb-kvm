@@ -114,7 +114,7 @@ configured**, and built unsigned otherwise — see the workflow for the secret n
 daemon/
   src/
     main.rs       # Coordinator: single tokio::select! loop
-    config.rs     # TOML configuration (~/.config/openkb-kvm/)
+    config.rs     # TOML configuration (<config dir>/)
     net/          # TLS P2P networking, wire protocol (bincode), codec
     screen/       # Screen arrangement CRDT & edge detection
     input/        # Platform input capture & injection (macOS, Linux, Windows)

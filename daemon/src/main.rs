@@ -56,6 +56,11 @@ struct Args {
     /// Disable mDNS discovery
     #[arg(long)]
     no_discovery: bool,
+
+    /// Override the directory holding config, TLS identity, trust store and PID
+    /// file. Give each instance its own to run several daemons on one machine.
+    #[arg(long)]
+    config_dir: Option<PathBuf>,
 }
 
 /// Focus state machine.
@@ -68,10 +73,7 @@ enum FocusState {
 }
 
 fn pid_file_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("~/.config"))
-        .join("openkb-kvm")
-        .join("daemon.pid")
+    config::config_dir().join("daemon.pid")
 }
 
 /// Kill any previously running daemon instance and clean up stale state.
@@ -252,6 +254,18 @@ async fn main() -> Result<()> {
         .install_default()
         .map_err(|_| anyhow::anyhow!("Failed to install rustls crypto provider"))?;
 
+    let args = Args::parse();
+
+    // This must come before *anything* touches config, certs, trust or the PID
+    // file — they all resolve through `config::config_dir()`, which caches the
+    // first answer. In particular it must precede `kill_previous_instance()`,
+    // which reads the PID file: resolving that against the default directory
+    // would make a second instance kill the first, which is exactly what
+    // running two daemons on one machine has to avoid.
+    if let Some(dir) = args.config_dir.clone() {
+        config::set_config_dir(dir)?;
+    }
+
     // Kill any previous instance before setting up logging (so the message is visible).
     kill_previous_instance();
     write_pid_file();
@@ -263,7 +277,6 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let args = Args::parse();
     let mut config = Config::load()?;
 
     if let Some(port) = args.port {

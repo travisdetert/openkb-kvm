@@ -99,12 +99,9 @@ fn append_to_disk(path: &Option<PathBuf>, m: &Milestone) {
     }
 }
 
-/// Default log path: ~/.config/openkb-kvm/onboarding.jsonl
+/// Default log path: `<config dir>/onboarding.jsonl`.
 pub fn default_log_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("~/.config"))
-        .join("openkb-kvm")
-        .join("onboarding.jsonl")
+    crate::config::config_dir().join("onboarding.jsonl")
 }
 
 // ---- Well-known milestone kinds -----------------------------------------

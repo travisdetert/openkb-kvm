@@ -13,9 +13,7 @@ pub struct CertManager {
 
 impl CertManager {
     pub fn new() -> Result<Self> {
-        let config_dir = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("~/.config"))
-            .join("openkb-kvm");
+        let config_dir = crate::config::config_dir();
         std::fs::create_dir_all(&config_dir)?;
 
         Ok(Self {

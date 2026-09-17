@@ -64,10 +64,7 @@ impl KnownPeers {
 }
 
 fn known_peers_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("~/.config"))
-        .join("openkb-kvm")
-        .join("known_peers.toml")
+    crate::config::config_dir().join("known_peers.toml")
 }
 
 #[cfg(test)]

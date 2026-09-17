@@ -200,7 +200,7 @@ The connection layer communicates with the coordinator via `PeerEvent`:
 
 ### PID File
 
-The daemon writes its PID to `~/.config/openkb-kvm/daemon.pid` on startup. On each start, `kill_previous_instance()` reads this file, sends `SIGTERM` to the old process, waits 500ms, and sends `SIGKILL` if still alive. The PID file is removed on clean shutdown.
+The daemon writes its PID to `<config dir>/daemon.pid` on startup. On each start, `kill_previous_instance()` reads this file, sends `SIGTERM` to the old process, waits 500ms, and sends `SIGKILL` if still alive. The PID file is removed on clean shutdown.
 
 ### Restart
 

@@ -11,7 +11,12 @@ If we hit that consistently, we win the category.
 ## Pre-conditions
 
 - Two machines on the same LAN (mix of macOS/Windows/Linux is best — pick whichever combination we're worst at).
-- The "fresh" machine has never run OpenKB-KVM. Wipe `~/.config/openkb-kvm/` and any prior install before each run.
+- The "fresh" machine has never run OpenKB-KVM. Wipe the config directory and
+  any prior install before each run. 🔴 **It is not `~/.config` on macOS** — see
+  [Configuration](configuration.md); wiping the wrong path silently leaves the
+  existing certificate and trust store in place, so you get no pairing prompt
+  and the test is invalid. The safe alternative is to run against a scratch
+  directory: `--config-dir "$(mktemp -d)"`.
 - The "host" machine already has OpenKB-KVM running and ready to pair.
 - A stopwatch on the operator's phone (don't trust subjective time).
 - Operator does **not** read the prompts aloud, narrate, or coach. Only reads the script verbatim.
@@ -43,7 +48,7 @@ Start the stopwatch the moment they touch the trackpad.
 
 ## Failure modes to watch for (and tag in the daemon log)
 
-The instrumentation in `daemon/src/onboarding.rs` records milestones to `~/.config/openkb-kvm/onboarding.jsonl`. Every failure category below has a corresponding `record_failure()` call so we can grep the log after the test.
+The instrumentation in `daemon/src/onboarding.rs` records milestones to `<config dir>/onboarding.jsonl`. Every failure category below has a corresponding `record_failure()` call so we can grep the log after the test.
 
 **Install / launch**
 - `install_blocked_gatekeeper` — macOS Gatekeeper blocked unsigned binary
@@ -79,13 +84,13 @@ If any failure category fires during the test, that's the #1 priority before any
 
 ```bash
 # Show every milestone in order with elapsed seconds.
-cat ~/.config/openkb-kvm/onboarding.jsonl | jq -c '{elapsed_ms, kind, details}'
+cat <config dir>/onboarding.jsonl | jq -c '{elapsed_ms, kind, details}'
 
 # Show only failures.
-cat ~/.config/openkb-kvm/onboarding.jsonl | jq -c 'select(.kind | endswith("_failed") or endswith("_blocked") or endswith("_missing"))'
+cat <config dir>/onboarding.jsonl | jq -c 'select(.kind | endswith("_failed") or endswith("_blocked") or endswith("_missing"))'
 
 # Time between IpcReady and FirstEdgeHit.
-cat ~/.config/openkb-kvm/onboarding.jsonl | \
+cat <config dir>/onboarding.jsonl | \
   jq -s 'map({(.kind): .elapsed_ms}) | add | .FirstEdgeHit - .IpcReady'
 ```
 

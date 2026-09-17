@@ -132,11 +132,42 @@ impl Config {
     }
 }
 
-fn config_dir() -> PathBuf {
+/// The one directory holding this daemon's identity: config, TLS cert/key,
+/// the TOFU trust store, the PID file and onboarding log.
+///
+/// Overridable so several daemons can run on one machine, each with a separate
+/// identity, which is what makes the loopback test harness possible — without
+/// it two instances share a certificate and fight over one PID file. Resolution
+/// order: `set_config_dir()` (the `--config-dir` flag) → `OPENKB_CONFIG_DIR` →
+/// the platform default.
+///
+/// Note the platform default is **not** `~/.config` everywhere: on macOS
+/// `dirs::config_dir()` is `~/Library/Application Support`.
+pub fn config_dir() -> PathBuf {
+    CONFIG_DIR
+        .get_or_init(|| {
+            std::env::var_os("OPENKB_CONFIG_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_config_dir)
+        })
+        .clone()
+}
+
+/// Pin the config directory for this process. Takes effect only if nothing has
+/// read `config_dir()` yet, so it must be called before anything else starts.
+pub fn set_config_dir(dir: PathBuf) -> Result<()> {
+    CONFIG_DIR
+        .set(dir)
+        .map_err(|_| anyhow::anyhow!("config directory was already resolved"))
+}
+
+fn default_config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("~/.config"))
         .join("openkb-kvm")
 }
+
+static CONFIG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn config_path() -> PathBuf {
     config_dir().join("config.toml")

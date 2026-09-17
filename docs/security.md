@@ -15,7 +15,7 @@ Each daemon generates a self-signed Ed25519 certificate on first run and reuses 
 | Algorithm | Ed25519 (`rcgen::PKCS_ED25519`) |
 | Common Name | `OpenKB-KVM` |
 | Subject Alt Name | `openkb-kvm.local` |
-| Storage | `~/.config/openkb-kvm/cert.pem` and `key.pem` |
+| Storage | `<config dir>/cert.pem` and `key.pem` |
 
 ### Fingerprint
 
@@ -103,7 +103,7 @@ sequenceDiagram
 
 ### Known Peers Storage
 
-Trusted peers are stored in TOML format at `~/.config/openkb-kvm/known_peers.toml`:
+Trusted peers are stored in TOML format at `<config dir>/known_peers.toml`:
 
 ```toml
 [peers.abc-123-def]
@@ -165,6 +165,6 @@ If the fingerprint has changed (e.g., the peer regenerated its certificate), `is
 
 | File | Purpose |
 |------|---------|
-| `~/.config/openkb-kvm/cert.pem` | Ed25519 TLS certificate |
-| `~/.config/openkb-kvm/key.pem` | Ed25519 private key |
-| `~/.config/openkb-kvm/known_peers.toml` | Trusted peer fingerprints |
+| `<config dir>/cert.pem` | Ed25519 TLS certificate |
+| `<config dir>/key.pem` | Ed25519 private key |
+| `<config dir>/known_peers.toml` | Trusted peer fingerprints |
