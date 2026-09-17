@@ -36,6 +36,8 @@ use serde::{Deserialize, Serialize};
 
 use super::types::Modifiers;
 
+static LOCAL_OS: std::sync::OnceLock<PeerOs> = std::sync::OnceLock::new();
+
 /// Which OS a machine runs, exchanged during the handshake.
 ///
 /// Without this the daemon cannot translate anything: the correct output for
@@ -54,8 +56,28 @@ pub enum PeerOs {
 }
 
 impl PeerOs {
-    /// The OS this daemon is running on.
-    pub const fn local() -> Self {
+    /// The OS this daemon presents as, and translates for.
+    ///
+    /// `OPENKB_FAKE_OS=macos|windows|linux` overrides it. That exists so a
+    /// second daemon on the same machine can stand in for a platform you don't
+    /// have booted: the assertion "Cmd+Tab reaches a Windows peer as Alt+Tab"
+    /// is about bytes on the wire, not about Windows, so it does not need
+    /// Windows to be true. It is not a security control — the OS is never a
+    /// trust input, and a peer that misreports it only garbles its own keys.
+    pub fn local() -> Self {
+        *LOCAL_OS.get_or_init(|| match std::env::var("OPENKB_FAKE_OS") {
+            Ok(v) => match v.to_ascii_lowercase().as_str() {
+                "macos" | "mac" | "darwin" => PeerOs::MacOs,
+                "windows" | "win" => PeerOs::Windows,
+                "linux" => PeerOs::Linux,
+                _ => Self::compiled(),
+            },
+            Err(_) => Self::compiled(),
+        })
+    }
+
+    /// The OS this binary was actually built for, ignoring any override.
+    pub const fn compiled() -> Self {
         #[cfg(target_os = "macos")]
         {
             PeerOs::MacOs
@@ -315,6 +337,45 @@ pub fn gesture_burst(gesture: Gesture, target: PeerOs) -> Option<Vec<super::type
     Some(events)
 }
 
+
+/// Work out what each peer should receive for a switcher gesture.
+///
+/// Pure on purpose: the interesting behaviour — every peer gets its *own*
+/// native combination, and a peer with no equivalent is skipped rather than
+/// approximated — is then testable without a network.
+pub fn gesture_plan(
+    peers: &[(String, PeerOs)],
+    gesture: Gesture,
+) -> Vec<(String, Vec<super::types::InputEvent>)> {
+    peers
+        .iter()
+        .filter_map(|(id, os)| gesture_burst(gesture, *os).map(|events| (id.clone(), events)))
+        .collect()
+}
+
+/// Rewrite a forwarded key event so it means on `target` what it meant under
+/// the user's fingers on `source`.
+pub fn translate_event(
+    event: super::types::InputEvent,
+    source: PeerOs,
+    target: PeerOs,
+) -> super::types::InputEvent {
+    use super::types::InputEvent;
+    match event {
+        InputEvent::KeyDown { keycode, modifiers } => InputEvent::KeyDown {
+            keycode: translate_keycode(keycode, source, target),
+            modifiers: translate_modifiers(modifiers, source, target),
+        },
+        InputEvent::KeyUp { keycode, modifiers } => InputEvent::KeyUp {
+            keycode: translate_keycode(keycode, source, target),
+            modifiers: translate_modifiers(modifiers, source, target),
+        },
+        InputEvent::ModifierChange { modifiers } => InputEvent::ModifierChange {
+            modifiers: translate_modifiers(modifiers, source, target),
+        },
+        other => other,
+    }
+}
 
 #[cfg(test)]
 mod tests {

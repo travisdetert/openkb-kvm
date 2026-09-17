@@ -138,44 +138,29 @@ fn peer_trusted(
         .unwrap_or(false)
 }
 
-/// Rewrite a forwarded key event so it means the same thing on the target.
-///
-/// Shortcuts are positional on the wire but semantic to the user: macOS puts the
-/// primary accelerator on Command, Windows and Linux put it on Control. Without
-/// this, `Cmd+C` arrives on Windows as `Win+C`. See `input::translate`.
-fn translate_for_peer(event: InputEvent, target_os: PeerOs) -> InputEvent {
-    let local = PeerOs::local();
-    match event {
-        InputEvent::KeyDown { keycode, modifiers } => InputEvent::KeyDown {
-            keycode: translate::translate_keycode(keycode, local, target_os),
-            modifiers: translate::translate_modifiers(modifiers, local, target_os),
-        },
-        InputEvent::KeyUp { keycode, modifiers } => InputEvent::KeyUp {
-            keycode: translate::translate_keycode(keycode, local, target_os),
-            modifiers: translate::translate_modifiers(modifiers, local, target_os),
-        },
-        InputEvent::ModifierChange { modifiers } => InputEvent::ModifierChange {
-            modifiers: translate::translate_modifiers(modifiers, local, target_os),
-        },
-        other => other,
-    }
-}
-
 /// Send a switcher gesture to every connected machine, in each one's own native
 /// key combination.
 ///
 /// The user asked for one app-switch gesture to act on the whole desk, so this
 /// deliberately goes to *all* peers rather than only the one holding focus.
+/// The routing decision itself lives in `input::translate::gesture_plan`, which
+/// is pure and unit-tested; this is only the sending.
 async fn broadcast_gesture(
     connections: &HashMap<String, PeerConnectionHandle>,
     gesture: translate::Gesture,
 ) {
-    for (machine_id, handle) in connections.iter() {
-        let Some(events) = translate::gesture_burst(gesture, handle.peer_os) else {
-            debug!(
-                "{:?} has no equivalent on {:?} ({}); skipping",
-                gesture, handle.peer_os, machine_id
-            );
+    let peers: Vec<(String, PeerOs)> = connections
+        .iter()
+        .map(|(id, handle)| (id.clone(), handle.peer_os))
+        .collect();
+
+    let plan = translate::gesture_plan(&peers, gesture);
+    for (id, _) in peers.iter().filter(|(id, _)| !plan.iter().any(|(p, _)| p == id)) {
+        debug!("{:?} has no equivalent on that platform ({}); skipping", gesture, id);
+    }
+
+    for (machine_id, events) in plan {
+        let Some(handle) = connections.get(&machine_id) else {
             continue;
         };
         debug!("Sending {:?} to {} as {:?}", gesture, machine_id, handle.peer_os);
@@ -1829,7 +1814,7 @@ async fn main() -> Result<()> {
                                         _ => {}
                                     }
                                     recorder.record_once(kinds::FIRST_INPUT_FORWARDED, Some(target_id.clone()));
-                                    let translated = translate_for_peer(input_event, handle.peer_os);
+                                    let translated = translate::translate_event(input_event, PeerOs::local(), handle.peer_os);
                                     let _ = handle.send(WireMessage::Input(translated)).await;
                                 }
                             }

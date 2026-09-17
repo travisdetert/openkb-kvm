@@ -19,7 +19,7 @@ cargo test --manifest-path daemon/Cargo.toml --test ipc_integration
 cd ui && npm test
 ```
 
-## Unit Tests (202 tests)
+## Unit Tests (255 tests)
 
 Unit tests are embedded in source files via `#[cfg(test)] mod tests` blocks. They test pure logic without I/O.
 
@@ -162,6 +162,67 @@ node scripts/simulate-peer.js --interactive
 | `devices` | Request device list |
 | `events` | Toggle event logging |
 | `quit` | Disconnect and exit |
+
+## What needs which machine
+
+The expensive question on a multi-machine project is *which* tests actually need
+multiple machines. Most don't, and keeping the tiers distinct matters — time
+spent hand-testing something a harness could assert is time not spent on the
+things only hands can check.
+
+| Tier | Needs | Covers |
+|------|-------|--------|
+| **1. Pure logic** | nothing (CI, all 3 OSes) | shake thresholds, translation tables, CRDT merges, codec limits, chunk maths |
+| **2. Protocol & routing** | one machine, loopback | TLS handshake, TOFU, what actually goes on the wire, clipboard chunk/reassembly, gesture fan-out |
+| **3. Physical** | real machines | injection into real apps, capture, permissions, how the flash looks, edge geometry |
+
+Tier 2 is the one easily mistaken for Tier 3. The claim *"Cmd+Tab reaches a
+Windows peer as Alt+Tab"* sounds like it needs Windows — but it is a claim about
+**the bytes this daemon transmits**, so it doesn't. Supply the peer's OS instead
+of booting it:
+
+```rust
+let (client, handle) = connected_pair_with_peer_os(PeerOs::Windows).await;
+```
+
+What genuinely needs Windows is the next step: whether Windows, *having
+received* `alt+Tab`, switches applications. That stays in
+[the manual test plan](manual-test-plan.md).
+
+### cross_platform_input.rs (10 tests)
+
+Cross-platform keyboard behaviour over a real TLS connection with the peer's OS
+supplied. Covers the ADR 0005 work: `Cmd+Tab` → `Alt+Tab` and back, `Cmd+C` →
+`Ctrl+C` and back, the held-Command keycode rewrite, one gesture fanning out to
+three peers each in its own combination, peers with no equivalent being skipped
+rather than approximated, an unknown peer never being guessed at, and the burst
+being balanced so no modifier is left stuck down.
+
+### clipboard_over_wire.rs (7 tests)
+
+The ADR 0003 clipboard path end to end: small text inline in one frame, a 3 MB
+image surviving encode → frame → TLS → reassembly byte-identically, the
+inline/chunked boundary, oversized content skipped at the sender rather than
+killing the connection, and out-of-order or foreign chunks rejected.
+
+### Running several daemons on one machine
+
+Each daemon needs its own identity, or two instances share a certificate and
+fight over one PID file:
+
+```bash
+scripts/loopback.sh start 2     # two isolated instances
+scripts/loopback.sh status
+scripts/loopback.sh stop
+```
+
+This is worth less than it looks: both instances capture input on the same
+desktop and share one screen geometry, so it exercises discovery, pairing and
+the UI path rather than actual KVM behaviour. The in-process tests above cover
+more, more cheaply. Use it for TOFU pairing and UI-integration work.
+
+⚠️ **Always stop them through the script.** An ad-hoc process-pattern kill
+matches this project's own directory path — including the shell you typed it in.
 
 ## Test Strategy
 
