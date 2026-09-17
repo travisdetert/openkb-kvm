@@ -11,15 +11,35 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 echo "🔄 OpenKB-KVM Restart Script"
 echo "=========================="
 
+# Build the list of our own ancestor PIDs so a broad pattern can never match the
+# shell that invoked this script. This is not hypothetical: the project lives in
+# a path containing "openkb", so `pgrep -f openkb` matches the calling shell's
+# own command line, and this script used to SIGKILL its own caller.
+ancestor_pids() {
+    local pid=$$
+    while [[ -n "$pid" && "$pid" != "0" && "$pid" != "1" ]]; do
+        echo "$pid"
+        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    done
+}
+
+# PIDs matching a pattern, excluding ourselves and every ancestor.
+matching_pids() {
+    local pattern="$1"
+    local excluded
+    excluded=$(ancestor_pids | paste -sd'|' -)
+    pgrep -f "$pattern" 2>/dev/null | grep -Ev "^(${excluded})$" || true
+}
+
 # Function to kill processes by name/pattern
 kill_processes() {
     local pattern="$1"
     local signal="${2:-TERM}"
-    
+
     echo "🔍 Looking for processes matching: $pattern"
-    
+
     # Find PIDs matching the pattern
-    local pids=$(pgrep -f "$pattern" 2>/dev/null || true)
+    local pids=$(matching_pids "$pattern")
     
     if [[ -n "$pids" ]]; then
         echo "📝 Found PIDs: $pids"
@@ -32,7 +52,7 @@ kill_processes() {
         sleep 1
         
         # Check if any are still running
-        local remaining=$(pgrep -f "$pattern" 2>/dev/null || true)
+        local remaining=$(matching_pids "$pattern")
         if [[ -n "$remaining" ]]; then
             echo "⚠️  Some processes still running, force killing..."
             for pid in $remaining; do
@@ -99,7 +119,7 @@ wait_for_processes_to_exit() {
     echo "⏳ Waiting for processes to exit (max ${max_wait}s)..."
     
     while [[ $count -lt $max_wait ]]; do
-        local remaining=$(pgrep -f "$pattern" 2>/dev/null || true)
+        local remaining=$(matching_pids "$pattern")
         if [[ -z "$remaining" ]]; then
             echo "✅ All processes have exited"
             return 0
@@ -150,7 +170,7 @@ cleanup_all() {
     
     # Force kill any remaining
     echo "💥 Force killing any remaining processes..."
-    kill_processes "openkb" "KILL"
+    kill_processes "openkb-kvm-daemon" "KILL"
     kill_processes "electron.*vite" "KILL"
     
     # Clean up resources
@@ -248,8 +268,8 @@ case "${1:-}" in
         ;;
     "force")
         echo "💥 Force restart (skip graceful shutdown)..."
-        kill_processes "openkb" "KILL"
-        kill_processes "electron" "KILL"
+        kill_processes "openkb-kvm-daemon" "KILL"
+        kill_processes "electron.*openkb" "KILL"
         cleanup_sockets
         cleanup_pid_files
         sleep 1
