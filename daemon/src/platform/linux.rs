@@ -128,6 +128,10 @@ impl PlatformAdapter for LinuxAdapter {
         // No visual feedback on Linux (yet).
     }
 
+    fn locate_cursor(&self) {
+        crate::input::visual_linux::locate_flash();
+    }
+
     fn clipboard_available(&self) -> bool {
         self.clipboard.is_some()
     }

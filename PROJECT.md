@@ -7,7 +7,7 @@
 # OpenKB-KVM — Charter
 
 **Status:** Building
-**Updated:** 2026-06-30
+**Updated:** 2026-09-16
 
 ## Goal
 A software KVM switch that shares one keyboard and mouse across multiple
@@ -40,7 +40,10 @@ v1 is done when all of these are true.
 ## Now / Next
 - **Now:** Cross-machine testing per `docs/manual-test-plan.md` — start with the
   §2 TOFU negative test (re-approval expected: fingerprints changed to DER-based
-  in ADR 0002) and the §4 six-path capture/inject matrix.
+  in ADR 0002) and the §4 six-path capture/inject matrix. All machines must run
+  the same build: the wire protocol changed incompatibly in ADR 0003 and again
+  in ADR 0004. Shake-to-locate (§3.6) is unverified on real hardware — its
+  false-positive threshold is the open question.
 - **Next:** Verify signed/notarized installers on clean machines; finish or cut
   the partial groups feature; backfill remaining ADRs. (Remaining osv advisories
   are npm dev-tooling and two no-fix unmaintained-crate notices — see SECURITY.md.)

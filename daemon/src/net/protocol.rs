@@ -103,6 +103,11 @@ pub enum WireMessage {
         y: i32,
     },
     FocusLeave,
+    /// The user shook the mouse to find the cursor. Sent to whichever machine
+    /// currently owns the cursor so *that* machine flashes — the point of the
+    /// gesture is to light up the screen the user is hunting across, which is
+    /// usually not the one whose keyboard they are touching.
+    LocateCursor,
     /// Sent by the receiving machine when the local user physically
     /// reclaims input, telling the sender to release its grab.
     FocusReclaim,
@@ -191,6 +196,7 @@ impl WireMessage {
                 | WireMessage::FocusEnter { .. }
                 | WireMessage::FocusLeave
                 | WireMessage::FocusReclaim
+                | WireMessage::LocateCursor
                 | WireMessage::Ping(_)
                 | WireMessage::Pong(_)
                 | WireMessage::Hello { .. }

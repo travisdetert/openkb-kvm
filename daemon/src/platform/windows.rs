@@ -128,6 +128,10 @@ impl PlatformAdapter for WindowsAdapter {
         // No visual feedback on Windows (yet).
     }
 
+    fn locate_cursor(&self) {
+        crate::input::visual_windows::locate_flash();
+    }
+
     fn clipboard_available(&self) -> bool {
         self.clipboard.is_some()
     }

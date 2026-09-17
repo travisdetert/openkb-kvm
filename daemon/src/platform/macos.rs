@@ -142,6 +142,11 @@ impl PlatformAdapter for MacOSAdapter {
         crate::input::visual::enlarge_cursor_briefly();
     }
 
+    fn locate_cursor(&self) {
+        crate::input::visual::locate_flash();
+        crate::input::visual::enlarge_cursor_briefly();
+    }
+
     fn clipboard_available(&self) -> bool {
         self.clipboard.is_some()
     }

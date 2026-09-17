@@ -40,6 +40,7 @@ enum WireMessage {
     FocusEnter { x, y },   // no clipboard payload — see clipboard-and-transfer.md
     FocusLeave,
     FocusReclaim,
+    LocateCursor,          // shake-to-locate: flash the cursor owner's screen
 
     // Clipboard (bulk lane)
     ClipboardUpdate { content },                   // small payloads, inline

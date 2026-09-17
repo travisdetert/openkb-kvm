@@ -106,3 +106,40 @@ pub fn enlarge_cursor_briefly() {
         }
     });
 }
+
+/// Two strong white pulses to answer "where is my cursor?".
+///
+/// Deliberately much more assertive than [`flash_screen`]: that one confirms a
+/// focus handover the user already initiated and knows about, whereas this one
+/// has to catch the eye of someone scanning several displays and not looking
+/// at any particular one. A double pulse reads as a signal rather than as a
+/// rendering glitch.
+pub fn locate_flash() {
+    thread::spawn(|| unsafe {
+        let mut token: CGDisplayFadeReservationToken = CG_DISPLAY_FADE_RESERVATION_INVALID_TOKEN;
+        let err = CGAcquireDisplayFadeReservation(2.0, &mut token);
+        if err != CG_ERROR_SUCCESS || token == CG_DISPLAY_FADE_RESERVATION_INVALID_TOKEN {
+            warn!("Failed to acquire display fade reservation: {}", err);
+            return;
+        }
+
+        const PEAK_BLEND: f32 = 0.6;
+        for pulse in 0..2 {
+            if pulse > 0 {
+                thread::sleep(Duration::from_millis(90));
+            }
+            let err = CGDisplayFade(token, 0.06, 0.0, PEAK_BLEND, 1.0, 1.0, 1.0, 1);
+            if err != CG_ERROR_SUCCESS {
+                warn!("CGDisplayFade (locate in) failed: {}", err);
+                break;
+            }
+            let err = CGDisplayFade(token, 0.12, PEAK_BLEND, 0.0, 1.0, 1.0, 1.0, 1);
+            if err != CG_ERROR_SUCCESS {
+                warn!("CGDisplayFade (locate out) failed: {}", err);
+                break;
+            }
+        }
+
+        CGReleaseDisplayFadeReservation(token);
+    });
+}

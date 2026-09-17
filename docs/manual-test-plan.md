@@ -131,12 +131,33 @@ controlled. Arrange A and B side-by-side in the UI first and **Save**.
       regains their machine. Log on B shows `FocusReclaim`. **Expid:** WS3 (Linux)
       / WS2 (Windows) reclaim; already worked on macOS.
 
-### 3.6 Escape hotkey
+### 3.6 Shake to locate (new — test on every OS)
+- [ ] With focus **local**, shake the mouse briskly back and forth. **Expected:**
+      your own screen flashes white twice within ~300ms. Log shows
+      `Mouse shake detected — flashing local screen`.
+- [ ] With focus on **B**, shake the mouse. **Expected: B's screen flashes, not
+      A's** — the cursor is on B and that is the screen you are hunting. A's log
+      shows `asking <B> to flash`; B's shows `LocateCursor from <A>`.
+- [ ] **Click-through check (Linux/Windows):** shake, and while the flash is
+      visible click something. The click must land on the app underneath — the
+      overlay must never swallow it.
+- [ ] **False-positive check:** work normally for a few minutes — drag a
+      scrollbar, scrub a video timeline, sketch something. **The screen must not
+      flash.** If it does, the thresholds in `daemon/src/input/shake.rs` need
+      retuning; note what you were doing.
+- [ ] **Repeat check:** keep shaking for several seconds. It should flash once,
+      not continuously (2.5s refractory period).
+
+To see the flash without shaking (useful when checking a fresh Linux box or a
+machine with no compositor):
+`cargo run --manifest-path daemon/Cargo.toml --example locate_flash`
+
+### 3.7 Escape hotkey
 - [ ] While controlling B, press **Ctrl+Alt+Esc** (macOS controller:
       **Ctrl+Option+Esc**). Focus releases back to local within ~1s.
       **Expid:** escape hotkey + watchdog.
 
-### 3.7 File transfer
+### 3.8 File transfer
 - [ ] Drag a small file onto B's tile in A's arrangement → transfer completes;
       file lands in B's Downloads; progress UI updates.
 - [ ] Repeat with a **large** file (e.g. 100 MB+) → completes, hash verifies (no

@@ -180,6 +180,7 @@ enum WireMessage {
     FocusEnter { x, y },
     FocusLeave,
     FocusReclaim,
+    LocateCursor,
 
     // Heartbeat
     Ping(u64),    // timestamp_ms
@@ -692,6 +693,7 @@ stateDiagram-v2
 | `Input(event)` | `injector.inject(event)` |
 | `FocusEnter` | Set controlled_by, warp cursor, flash screen |
 | `FocusReclaim` | Return to Local, release grab |
+| `LocateCursor` | Flash this screen so the user can find the cursor |
 | `Ping(ts)` | Reply `Pong(ts)`, update heartbeat |
 | `Pong(ts)` | Calculate RTT, update heartbeat |
 | `ClipboardUpdate` | Queue write to clipboard (off the event loop), relay to other peers |

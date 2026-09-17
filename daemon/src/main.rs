@@ -32,6 +32,7 @@ use net::connection::{PeerConnectionHandle, PeerEvent};
 use onboarding::{failures, kinds, Recorder};
 use clipboard::ClipboardReassembly;
 use net::protocol::{clipboard_messages, ClipboardContent, WireMessage};
+use input::shake::ShakeDetector;
 use net::server::PeerServer;
 use platform::PlatformEvent;
 use screen::arrangement::ScreenArrangement;
@@ -358,6 +359,9 @@ async fn main() -> Result<()> {
     let mut connections: HashMap<String, PeerConnectionHandle> = HashMap::new();
     let mut arrangement = ScreenArrangement::new();
     let mut focus = FocusState::Local;
+    // Shake-to-locate. Lives on the controller because that is the machine
+    // holding the mouse the user is shaking, whichever screen the cursor is on.
+    let mut shake = ShakeDetector::new();
 
     // Macro to set focus and broadcast the change to the UI.
     macro_rules! set_focus {
@@ -1190,6 +1194,10 @@ async fn main() -> Result<()> {
                             WireMessage::FocusLeave => {
                                 debug!("FocusLeave from {}", machine_id);
                             }
+                            WireMessage::LocateCursor => {
+                                info!("LocateCursor from {} — flashing this screen", machine_id);
+                                platform.locate_cursor();
+                            }
                             WireMessage::RestartRequest => {
                                 info!("RestartRequest received from peer {} — re-execing", machine_id);
                                 let _ = platform.release();
@@ -1641,6 +1649,27 @@ async fn main() -> Result<()> {
             Some(event) = platform_rx.recv() => {
                 match event {
                     PlatformEvent::InputCaptured(input_event) => {
+                        // Shake-to-locate. Captured deltas arrive here whether
+                        // focus is local or remote, so this one check covers
+                        // both; the flash is then sent to whichever machine is
+                        // actually holding the cursor.
+                        if let InputEvent::MouseMove { dx, dy } = &input_event {
+                            if shake.feed(*dx, *dy) {
+                                match &focus {
+                                    FocusState::Local => {
+                                        info!("Mouse shake detected — flashing local screen");
+                                        platform.locate_cursor();
+                                    }
+                                    FocusState::Remote(target_id) => {
+                                        info!("Mouse shake detected — asking {} to flash", target_id);
+                                        if let Some(handle) = connections.get(target_id) {
+                                            let _ = handle.send(WireMessage::LocateCursor).await;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         match &focus {
                             FocusState::Local => {
                                 // Local focus: input events are processed locally (nothing to do).

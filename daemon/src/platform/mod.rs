@@ -64,6 +64,11 @@ pub trait PlatformAdapter: Send {
     /// No-op on platforms that don't support it.
     fn on_focus_arrived(&self);
 
+    /// Flash the whole screen (and enlarge the cursor where the platform
+    /// supports it) so the user can find the pointer. Returns immediately; the
+    /// flash runs on its own thread.
+    fn locate_cursor(&self);
+
     // -- Clipboard --
     //
     // Every method here is non-blocking by contract. Clipboard payloads can be

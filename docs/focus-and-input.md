@@ -45,6 +45,7 @@ stateDiagram-v2
 | `FocusEnter { x, y }` | Sender -> Receiver | Transfer focus with entry coordinates. Carries no clipboard payload — the clipboard syncs continuously in the background, so this path does no clipboard work at all |
 | `FocusLeave` | Sender -> Receiver | Release control (unused — FocusReclaim preferred) |
 | `FocusReclaim` | Receiver -> Sender | Physical input detected, reclaim local control |
+| `LocateCursor` | Controller -> Cursor owner | The user shook the mouse; flash that machine's screen |
 
 ## Edge Detection
 
@@ -309,6 +310,61 @@ fn evdev_to_macos(evdev: u16) -> Option<u16>
 | Left Option | 58 | 56 (LEFT_ALT) |
 
 Unmapped keycodes return `None` — the event is silently dropped on the receiving end.
+
+## Shake to Locate
+
+Source: `daemon/src/input/shake.rs`, `visual.rs` / `visual_linux.rs` / `visual_windows.rs`
+
+Finding the pointer across several machines is the problem this gesture solves:
+the cursor may not be on the display you are looking at, and on Linux and
+Windows there is no built-in equivalent of macOS's shake-to-find. The daemon
+already sees every mouse delta on the controlling machine and already knows
+which machine owns the cursor, so it can provide the gesture uniformly.
+
+**The flash happens where the cursor is, not where the keyboard is.** That is
+the whole point — you are hunting for the pointer, so the screen that lights up
+has to be the one it is on.
+
+```mermaid
+flowchart LR
+    M[Mouse deltas] --> D{"ShakeDetector<br/>4 reversals · 50px legs · 600ms"}
+    D -->|no| X[ignored]
+    D -->|yes| F{Who owns the cursor?}
+    F -->|Local| L["platform.locate_cursor()<br/>flash this screen"]
+    F -->|"Remote(peer)"| S["send LocateCursor<br/>(priority lane)"]
+    S --> R["peer: platform.locate_cursor()<br/>flash that screen"]
+```
+
+### Detection
+
+A shake is **four direction reversals, each ending a leg of at least 50px, all
+within a 600ms window**. Horizontal and vertical reversals both count, so a
+diagonal scribble works. A pause over 250ms ends the gesture, and after firing
+there is a 2.5s refractory period so a shake that continues past recognition
+flashes only once.
+
+The thresholds are tuned against false positives: an unwanted flash interrupts
+someone who is working, while a missed shake costs a repeat of the gesture.
+Scrubbing a timeline, sketching, and fine positioning each fail at least one of
+the three conditions.
+
+### Per-OS flash
+
+| OS | Mechanism | Notes |
+|----|-----------|-------|
+| macOS | `CGDisplayFade` | Same API as the focus-arrival flash, at a much stronger blend (0.6), pulsed twice. Also enlarges the cursor. |
+| Windows | Layered `WS_EX_LAYERED` window over the virtual desktop | Click-through (`WS_EX_TRANSPARENT`), never activates (`WS_EX_NOACTIVATE`), hidden from alt-tab (`WS_EX_TOOLWINDOW`). Created and destroyed per flash. |
+| Linux/X11 | Override-redirect window, XFIXES empty input region | Translucent via a 32-bit ARGB visual when the server offers one; opaque fallback otherwise, which is why the pulses are short. |
+
+Cursor enlargement is macOS-only: Windows pointer size is a system-wide
+accessibility setting and X11 cursor size is a theme setting applied at cursor
+creation, so neither can be changed for a moment and put back.
+
+To see the flash on any OS without shaking a mouse:
+
+```bash
+cargo run --manifest-path daemon/Cargo.toml --example locate_flash
+```
 
 ## Visual Feedback
 
