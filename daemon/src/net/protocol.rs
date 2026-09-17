@@ -3,11 +3,72 @@ use uuid::Uuid;
 
 use crate::input::types::InputEvent;
 
+/// Largest clipboard payload we will send or accept, in bytes. Anything bigger
+/// is skipped rather than truncated — a partial image on the peer's clipboard
+/// would be worse than no update at all.
+pub const MAX_CLIPBOARD_BYTES: usize = 32 * 1024 * 1024;
+
+/// Payloads at or below this size travel inline in a single `ClipboardUpdate`.
+/// Ordinary text copies (the overwhelmingly common case) never pay the
+/// three-message cost of the chunked path.
+pub const CLIPBOARD_INLINE_MAX: usize = 32 * 1024;
+
+/// Wire chunk size for streamed clipboard payloads. Small enough that a
+/// latency-critical message queued behind a chunk waits well under a
+/// millisecond on a LAN, large enough that per-frame overhead stays noise.
+pub const CLIPBOARD_CHUNK_BYTES: usize = 64 * 1024;
+
 /// Clipboard content that can be text or a PNG-compressed image.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ClipboardContent {
     Text(String),
     Image { png_data: Vec<u8>, width: u32, height: u32 },
+}
+
+/// The shape of a chunked clipboard payload, sent up-front in `ClipboardBegin`
+/// so the receiver can reassemble raw bytes back into a `ClipboardContent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipboardKind {
+    Text,
+    Image { width: u32, height: u32 },
+}
+
+impl ClipboardContent {
+    /// Size of the payload bytes (excluding the small metadata envelope).
+    pub fn byte_len(&self) -> usize {
+        match self {
+            ClipboardContent::Text(t) => t.len(),
+            ClipboardContent::Image { png_data, .. } => png_data.len(),
+        }
+    }
+
+    pub fn kind(&self) -> ClipboardKind {
+        match self {
+            ClipboardContent::Text(_) => ClipboardKind::Text,
+            ClipboardContent::Image { width, height, .. } => {
+                ClipboardKind::Image { width: *width, height: *height }
+            }
+        }
+    }
+
+    /// The raw payload bytes: UTF-8 for text, PNG data for images.
+    pub fn payload(&self) -> &[u8] {
+        match self {
+            ClipboardContent::Text(t) => t.as_bytes(),
+            ClipboardContent::Image { png_data, .. } => png_data,
+        }
+    }
+
+    /// Rebuild content from a reassembled chunk stream. Fails on invalid UTF-8
+    /// so a corrupt or hostile stream can't poison the local clipboard.
+    pub fn from_parts(kind: ClipboardKind, bytes: Vec<u8>) -> anyhow::Result<Self> {
+        match kind {
+            ClipboardKind::Text => Ok(ClipboardContent::Text(String::from_utf8(bytes)?)),
+            ClipboardKind::Image { width, height } => {
+                Ok(ClipboardContent::Image { png_data: bytes, width, height })
+            }
+        }
+    }
 }
 
 /// Wire protocol messages between peers.
@@ -34,10 +95,12 @@ pub enum WireMessage {
     Input(InputEvent),
 
     // -- Focus --
+    /// Transfer focus with entry coordinates. Deliberately carries no clipboard
+    /// payload: the clipboard is already kept in sync continuously, so doing any
+    /// clipboard work here would only add latency to the edge crossing.
     FocusEnter {
         x: i32,
         y: i32,
-        clipboard: Option<ClipboardContent>,
     },
     FocusLeave,
     /// Sent by the receiving machine when the local user physically
@@ -83,8 +146,23 @@ pub enum WireMessage {
     },
 
     // -- Clipboard --
+    /// A small clipboard payload, delivered in one frame.
     ClipboardUpdate {
         content: ClipboardContent,
+    },
+    /// Start of a chunked clipboard payload. `total_bytes` lets the receiver
+    /// reject an oversized stream before allocating for it.
+    ClipboardBegin {
+        id: u64,
+        kind: ClipboardKind,
+        total_bytes: u64,
+    },
+    /// One chunk of a streamed clipboard payload, in order from `seq` 0.
+    ClipboardChunk {
+        id: u64,
+        seq: u32,
+        data: Vec<u8>,
+        last: bool,
     },
 
     // -- Screen --
@@ -97,6 +175,61 @@ pub enum WireMessage {
 
     // -- Debug --
     ShowDebugPanel,
+}
+
+impl WireMessage {
+    /// Whether this message must reach the peer with minimum delay.
+    ///
+    /// Input and focus control are what the user *feels*; clipboard and file
+    /// payloads are bulk. The connection writer drains latency-critical
+    /// messages first so a multi-megabyte clipboard image can never queue
+    /// ahead of a keystroke.
+    pub fn is_latency_critical(&self) -> bool {
+        matches!(
+            self,
+            WireMessage::Input(_)
+                | WireMessage::FocusEnter { .. }
+                | WireMessage::FocusLeave
+                | WireMessage::FocusReclaim
+                | WireMessage::Ping(_)
+                | WireMessage::Pong(_)
+                | WireMessage::Hello { .. }
+                | WireMessage::HelloAck { .. }
+        )
+    }
+}
+
+/// Split clipboard content into the wire messages that carry it: one inline
+/// `ClipboardUpdate` when it is small, otherwise a `ClipboardBegin` followed by
+/// `ClipboardChunk`s. Returns `None` if the payload exceeds
+/// `MAX_CLIPBOARD_BYTES`.
+pub fn clipboard_messages(content: &ClipboardContent, id: u64) -> Option<Vec<WireMessage>> {
+    let len = content.byte_len();
+    if len > MAX_CLIPBOARD_BYTES {
+        return None;
+    }
+    if len <= CLIPBOARD_INLINE_MAX {
+        return Some(vec![WireMessage::ClipboardUpdate { content: content.clone() }]);
+    }
+
+    let payload = content.payload();
+    let mut msgs = Vec::with_capacity(2 + len / CLIPBOARD_CHUNK_BYTES);
+    msgs.push(WireMessage::ClipboardBegin {
+        id,
+        kind: content.kind(),
+        total_bytes: len as u64,
+    });
+    let chunks: Vec<&[u8]> = payload.chunks(CLIPBOARD_CHUNK_BYTES).collect();
+    let last_idx = chunks.len() - 1;
+    for (seq, chunk) in chunks.into_iter().enumerate() {
+        msgs.push(WireMessage::ClipboardChunk {
+            id,
+            seq: seq as u32,
+            data: chunk.to_vec(),
+            last: seq == last_idx,
+        });
+    }
+    Some(msgs)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -239,59 +372,24 @@ mod tests {
     // -- Focus --
 
     #[test]
-    fn focus_enter_with_text_clipboard() {
-        let msg = WireMessage::FocusEnter {
-            x: 100,
-            y: 200,
-            clipboard: Some(ClipboardContent::Text("hello".into())),
-        };
+    fn focus_enter_roundtrip() {
+        let msg = WireMessage::FocusEnter { x: 100, y: 200 };
         let rt = bincode_roundtrip(&msg);
         match rt {
-            WireMessage::FocusEnter { x, y, clipboard } => {
+            WireMessage::FocusEnter { x, y } => {
                 assert_eq!(x, 100);
                 assert_eq!(y, 200);
-                match clipboard.unwrap() {
-                    ClipboardContent::Text(t) => assert_eq!(t, "hello"),
-                    _ => panic!("expected Text"),
-                }
             }
             _ => panic!("wrong variant"),
         }
     }
 
+    /// The edge-crossing message must stay tiny — it is on the critical path of
+    /// every screen switch, so anything that grows it is a latency regression.
     #[test]
-    fn focus_enter_with_image_clipboard() {
-        let msg = WireMessage::FocusEnter {
-            x: 50,
-            y: 75,
-            clipboard: Some(ClipboardContent::Image {
-                png_data: vec![0x89, 0x50, 0x4E, 0x47],
-                width: 100,
-                height: 200,
-            }),
-        };
-        let rt = bincode_roundtrip(&msg);
-        match rt {
-            WireMessage::FocusEnter { clipboard, .. } => match clipboard.unwrap() {
-                ClipboardContent::Image { png_data, width, height } => {
-                    assert_eq!(png_data, vec![0x89, 0x50, 0x4E, 0x47]);
-                    assert_eq!(width, 100);
-                    assert_eq!(height, 200);
-                }
-                _ => panic!("expected Image"),
-            },
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn focus_enter_without_clipboard() {
-        let msg = WireMessage::FocusEnter { x: 0, y: 0, clipboard: None };
-        let rt = bincode_roundtrip(&msg);
-        match rt {
-            WireMessage::FocusEnter { clipboard, .. } => assert!(clipboard.is_none()),
-            _ => panic!("wrong variant"),
-        }
+    fn focus_enter_is_small() {
+        let bytes = bincode::serialize(&WireMessage::FocusEnter { x: -1920, y: 1080 }).unwrap();
+        assert!(bytes.len() <= 16, "FocusEnter grew to {} bytes", bytes.len());
     }
 
     #[test]
@@ -472,6 +570,109 @@ mod tests {
             }
             _ => panic!("wrong variant"),
         }
+    }
+
+    // -- Clipboard chunking --
+
+    #[test]
+    fn small_text_goes_inline() {
+        let msgs = clipboard_messages(&ClipboardContent::Text("hi".into()), 1).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert!(matches!(msgs[0], WireMessage::ClipboardUpdate { .. }));
+    }
+
+    #[test]
+    fn large_payload_is_chunked_and_reassembles() {
+        let png: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let content = ClipboardContent::Image { png_data: png.clone(), width: 640, height: 480 };
+        let msgs = clipboard_messages(&content, 7).unwrap();
+
+        // Begin + ceil(200000 / 65536) = 4 chunks.
+        assert_eq!(msgs.len(), 1 + 4);
+        let kind = match &msgs[0] {
+            WireMessage::ClipboardBegin { id, kind, total_bytes } => {
+                assert_eq!(*id, 7);
+                assert_eq!(*total_bytes, png.len() as u64);
+                *kind
+            }
+            _ => panic!("expected ClipboardBegin first"),
+        };
+
+        let mut reassembled = Vec::new();
+        let mut saw_last = false;
+        for (expected_seq, msg) in msgs[1..].iter().enumerate() {
+            match msg {
+                WireMessage::ClipboardChunk { id, seq, data, last } => {
+                    assert_eq!(*id, 7);
+                    assert_eq!(*seq as usize, expected_seq);
+                    assert!(data.len() <= CLIPBOARD_CHUNK_BYTES);
+                    reassembled.extend_from_slice(data);
+                    saw_last = *last;
+                }
+                _ => panic!("expected ClipboardChunk"),
+            }
+        }
+        assert!(saw_last, "final chunk must be flagged");
+        assert_eq!(reassembled, png);
+
+        match ClipboardContent::from_parts(kind, reassembled).unwrap() {
+            ClipboardContent::Image { png_data, width, height } => {
+                assert_eq!(png_data, png);
+                assert_eq!((width, height), (640, 480));
+            }
+            _ => panic!("expected Image"),
+        }
+    }
+
+    #[test]
+    fn oversized_payload_is_refused() {
+        let content = ClipboardContent::Image {
+            png_data: vec![0u8; MAX_CLIPBOARD_BYTES + 1],
+            width: 1,
+            height: 1,
+        };
+        assert!(clipboard_messages(&content, 1).is_none());
+    }
+
+    #[test]
+    fn no_chunk_exceeds_the_frame_budget() {
+        let content = ClipboardContent::Text("x".repeat(500_000));
+        for msg in clipboard_messages(&content, 2).unwrap() {
+            let encoded = bincode::serialize(&msg).unwrap();
+            assert!(encoded.len() < CLIPBOARD_CHUNK_BYTES + 1024);
+        }
+    }
+
+    #[test]
+    fn from_parts_rejects_invalid_utf8() {
+        assert!(ClipboardContent::from_parts(ClipboardKind::Text, vec![0xFF, 0xFE]).is_err());
+    }
+
+    // -- Priority classification --
+
+    #[test]
+    fn input_and_focus_are_latency_critical() {
+        assert!(WireMessage::Input(InputEvent::MouseMoveAbsolute { x: 1, y: 2 })
+            .is_latency_critical());
+        assert!(WireMessage::FocusEnter { x: 0, y: 0 }.is_latency_critical());
+        assert!(WireMessage::FocusReclaim.is_latency_critical());
+        assert!(WireMessage::Ping(0).is_latency_critical());
+    }
+
+    #[test]
+    fn bulk_payloads_are_not_latency_critical() {
+        assert!(!WireMessage::ClipboardUpdate {
+            content: ClipboardContent::Text("t".into())
+        }
+        .is_latency_critical());
+        assert!(!WireMessage::ClipboardChunk { id: 1, seq: 0, data: vec![], last: true }
+            .is_latency_critical());
+        assert!(!WireMessage::FileChunk {
+            transfer_id: "t".into(),
+            offset: 0,
+            data: vec![],
+        }
+        .is_latency_critical());
     }
 
     // -- Screen --

@@ -1,10 +1,9 @@
-use std::sync::Arc;
 
 use anyhow::Result;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::clipboard::{ClipboardManager, ClipboardWatcher};
+use crate::clipboard::ClipboardSubsystem;
 use crate::input::capture::InputCapture;
 use crate::input::inject::InputInjector;
 use crate::input::linux::{LinuxCapture, LinuxInjector};
@@ -16,8 +15,7 @@ use super::{PlatformAdapter, PlatformEvent};
 pub struct LinuxAdapter {
     capture: LinuxCapture,
     injector: LinuxInjector,
-    clipboard_manager: Option<Arc<ClipboardManager>>,
-    clipboard_watcher: Option<ClipboardWatcher>,
+    clipboard: Option<ClipboardSubsystem>,
     screen_width: u32,
     screen_height: u32,
 }
@@ -31,28 +29,10 @@ impl LinuxAdapter {
             .screen_size()
             .unwrap_or((1920, 1080));
 
-        let clipboard_manager = match ClipboardManager::new() {
-            Ok(cm) => {
-                info!("Clipboard manager initialized");
-                Some(Arc::new(cm))
-            }
-            Err(e) => {
-                warn!("Failed to initialize clipboard: {}. Clipboard sharing disabled.", e);
-                None
-            }
-        };
-
-        let clipboard_watcher = if clipboard_manager.is_some() {
-            Some(ClipboardWatcher::new())
-        } else {
-            None
-        };
-
         Self {
             capture,
             injector,
-            clipboard_manager,
-            clipboard_watcher,
+            clipboard: ClipboardSubsystem::new(),
             screen_width,
             screen_height,
         }
@@ -72,9 +52,9 @@ impl PlatformAdapter for LinuxAdapter {
         let mut reclaim_rx = self.capture.take_reclaim_rx();
 
         let (clip_tx, mut clip_rx) = mpsc::channel(64);
-        if let Some(ref watcher) = self.clipboard_watcher {
-            watcher.start(clip_tx);
-            info!("Clipboard watcher started (250ms polling)");
+        if let Some(ref clipboard) = self.clipboard {
+            clipboard.start(clip_tx);
+            info!("Clipboard watcher started (XFIXES selection notification)");
         }
 
         let tx = platform_tx;
@@ -149,27 +129,17 @@ impl PlatformAdapter for LinuxAdapter {
     }
 
     fn clipboard_available(&self) -> bool {
-        self.clipboard_manager.is_some()
+        self.clipboard.is_some()
     }
 
-    fn read_clipboard(&self) -> Result<Option<ClipboardContent>> {
-        match &self.clipboard_manager {
-            Some(cm) => cm.read_content(),
-            None => Ok(None),
+    fn queue_clipboard_write(&self, content: ClipboardContent) {
+        if let Some(ref clipboard) = self.clipboard {
+            clipboard.queue_write(content);
         }
     }
 
-    fn write_clipboard(&self, content: &ClipboardContent) -> Result<()> {
-        match &self.clipboard_manager {
-            Some(cm) => cm.write_content(content),
-            None => Ok(()),
-        }
-    }
-
-    fn suppress_clipboard_echo(&self, content: &ClipboardContent) {
-        if let Some(ref watcher) = self.clipboard_watcher {
-            watcher.suppress_next(content);
-        }
+    fn current_clipboard(&self) -> Option<ClipboardContent> {
+        self.clipboard.as_ref().and_then(|c| c.current())
     }
 
     fn on_grab_tick(&self) {

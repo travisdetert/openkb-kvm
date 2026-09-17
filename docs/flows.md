@@ -38,7 +38,7 @@ flowchart TD
     D -->|No| C
     D -->|Yes| E[Compute entry point<br/>on target screen]
 
-    E --> F[Send FocusEnter to Machine B<br/>with entry coords + clipboard]
+    E --> F[Send FocusEnter to Machine B<br/>entry coords only]
     F --> G[Grab local input]
     G --> H[Forward Input events<br/>to Machine B]
 
@@ -60,7 +60,7 @@ sequenceDiagram
     Edge->>Edge: Find adjacent screen on right
     Edge-->>Net: EdgeHit {Right, "machineB", entry_x, entry_y}
 
-    Net->>Inj: FocusEnter {x, y, clipboard_text}
+    Net->>Inj: FocusEnter {x, y}
     Inj->>Inj: warp_cursor(x, y)
 
     Cap->>Cap: grab() — intercept all local input

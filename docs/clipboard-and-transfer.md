@@ -2,91 +2,134 @@
 
 ## Clipboard Synchronization
 
-Clipboard content is automatically synced between machines on focus transitions and on change detection.
+Text and images are kept in sync across every connected machine, continuously
+and in the background. Source: `daemon/src/clipboard/mod.rs`.
 
-Source: `daemon/src/clipboard/mod.rs`
+The design goal is that the user never thinks about it: no notifications, no
+"pasting to…" messages, and — critically — **no clipboard work on the
+edge-crossing path**. See `docs/adr/0003-background-clipboard-sync.md` for why.
 
-### How It Works
+### Two rules
 
-Clipboard sync happens in two ways:
+1. **Nothing runs on the coordinator's event loop.** Reading, PNG encoding,
+   decoding, hashing and writing the system clipboard all happen on dedicated
+   threads. A large image must never be able to stall input forwarding.
+2. **Change detection is native, not content polling.** Each OS has a cheap
+   "did it change?" signal; content is only touched when the answer is yes.
 
-1. **On focus transfer**: when `FocusEnter` is sent, the current clipboard text is included in the message. The receiving machine writes it to its local clipboard immediately.
+### How it works
 
-2. **On change detection**: the `ClipboardWatcher` polls for clipboard changes and broadcasts `ClipboardUpdate` wire messages to all connected peers.
+A copy is detected by the watcher and streamed to peers immediately. By the
+time the user reaches a screen edge — hundreds of milliseconds later, at human
+speed — the content is already there, so focus hand-off carries no clipboard
+payload at all.
 
 ```mermaid
 sequenceDiagram
     participant ClipA as Clipboard (A)
-    participant WatchA as ClipboardWatcher (A)
+    participant WatchA as Watcher thread (A)
     participant CoordA as Coordinator (A)
-    participant Net as TLS Connection
+    participant Net as TLS connection
     participant CoordB as Coordinator (B)
+    participant WriteB as Writer thread (B)
     participant ClipB as Clipboard (B)
 
-    ClipA->>WatchA: Content changed (poll detects)
-    WatchA->>CoordA: ClipboardChangeEvent { content }
-    CoordA->>Net: ClipboardUpdate { content }
-    Net->>CoordB: ClipboardUpdate received
-    CoordB->>CoordB: suppress_next(content)
-    CoordB->>ClipB: write_text(content)
-    Note over ClipB,WatchA: Echo suppression prevents re-broadcast
+    ClipA->>WatchA: changeCount moves
+    Note over WatchA: Read + PNG-encode<br/>(off the event loop)
+    WatchA->>CoordA: ClipboardChangeEvent
+    CoordA->>Net: ClipboardBegin + N x ClipboardChunk<br/>(bulk lane, 64 KB each)
+    Net->>CoordB: Reassembled by ClipboardReassembly
+    CoordB->>WriteB: queue_clipboard_write (returns immediately)
+    Note over WriteB: Echo-suppress, PNG-decode,<br/>write (off the event loop)
+    WriteB->>ClipB: set_image / set_text
 ```
 
-### Echo Suppression
+### Chunking and the priority lane
 
-Without suppression, writing peer clipboard content locally would trigger the watcher to broadcast it back, creating an infinite loop. The suppression mechanism:
+Peer connections carry input and bulk payloads over one ordered TLS stream, so
+a multi-megabyte clipboard image sent as a single frame would sit in front of
+every subsequent keystroke. Two mechanisms prevent that:
 
-1. Before writing peer content locally, call `suppress_next(content)` — this stores a hash of the content
-2. The watcher's next poll detects the change but compares the content hash against the suppressed hash
-3. If they match, the change is suppressed (not broadcast) and the suppressed hash is cleared
-4. If they don't match (user changed clipboard independently), the change is broadcast normally
+- **Two lanes.** `PeerWriter` splits outbound messages into a priority lane
+  (input, focus, heartbeat) and a bulk lane (clipboard, file chunks). The writer
+  task drains priority first, with `biased` `select!`, re-checking between
+  every single bulk frame.
+- **Chunking.** Payloads over `CLIPBOARD_INLINE_MAX` are split into
+  `CLIPBOARD_CHUNK_BYTES` frames, so the longest an input event can ever wait
+  behind clipboard traffic is one 64 KB frame.
 
-Hash computation uses `std::collections::hash_map::DefaultHasher` stored in an `AtomicU64` for lock-free access between the watcher thread and the coordinator. The suppression is single-shot — after one match, the suppressed hash is cleared. There is no time window; suppression is purely hash-based and consumed on the next matching poll.
+| Constant | Value | Meaning |
+|----------|-------|---------|
+| `CLIPBOARD_INLINE_MAX` | 32 KB | At or below this, sent inline in one `ClipboardUpdate` |
+| `CLIPBOARD_CHUNK_BYTES` | 64 KB | Wire chunk size for streamed payloads |
+| `MAX_CLIPBOARD_BYTES` | 32 MB | Larger payloads are skipped, not truncated |
 
-### Platform-Specific Polling
+Sending uses `try_send` on the bulk lane rather than awaiting capacity: a full
+lane means that peer is already behind, and dropping a payload a newer copy
+will supersede beats stalling the coordinator.
 
-**macOS**:
-- Uses `NSPasteboard.changeCount` via Objective-C FFI (`objc_msgSend`)
-- Polls change count every 250ms (cheap — avoids reading clipboard contents)
-- Only reads actual clipboard text when the count changes
+### Reassembly and untrusted input
 
-**Other platforms**:
-- Polls `clipboard.get_text()` every 250ms
-- Compares content hash to detect changes
+`ClipboardReassembly` rebuilds a chunked payload from one peer. Because the
+sender is remote, every bound is checked against the declared size *before*
+allocating: an over-limit `total_bytes` is refused outright, chunks must arrive
+in sequence, the buffer may not overrun the declared size, and the final length
+must match exactly. Text is validated as UTF-8 on the way out. A malformed
+stream is dropped, not applied.
+
+### Echo suppression
+
+Writing peer content locally trips the local watcher, which would broadcast it
+straight back. Before each write, the writer thread records a hash of the
+content in an `EchoSuppressor`; when the watcher sees that hash it consumes the
+entry and stays quiet.
+
+The suppressor holds the **16 most recent** hashes, not one. With three or more
+machines — or a quick burst of copies — a single slot gets overwritten before
+the echo it was recording arrives, and the update then ping-pongs around the
+mesh indefinitely. Entries are consumed on match, so a user genuinely
+re-copying the same content is still broadcast.
+
+### Platform change detection
+
+| Platform | Signal | Idle cost |
+|----------|--------|-----------|
+| macOS | `NSPasteboard.changeCount` polled at 16 ms | One `objc_msgSend` per tick |
+| Windows | `GetClipboardSequenceNumber` polled at 16 ms | One syscall per tick |
+| Linux (X11) | XFIXES `SelectionNotify` — event-driven | None; the thread blocks |
+| Fallback | Content polling at 250 ms | Full read + encode per tick |
+
+The fallback only runs when XFIXES is unavailable, and is deliberately slow:
+without a cheap change check, every tick costs a full clipboard read and a PNG
+encode when an image is on the clipboard.
+
+### Coverage for peers that were offline
+
+The watcher caches its most recent payload, already encoded for the wire. When
+a peer connects, that cache is sent to it — so content copied while a machine
+was offline still pastes correctly once it reconnects, with no re-read and no
+re-encode.
 
 ### Filtering
 
 - Empty clipboard content is ignored
-- `ContentNotAvailable` errors are treated as empty (returns `None`)
-- Unchanged content (same hash as last read) is skipped
+- Unchanged content (same hash as the last read) is skipped
+- Payloads over `MAX_CLIPBOARD_BYTES` are skipped rather than truncated — a
+  partial image on the peer's clipboard is worse than leaving the old content
 
-### ClipboardManager API
-
-```rust
-struct ClipboardManager {
-    clipboard: Mutex<arboard::Clipboard>,
-}
-
-impl ClipboardManager {
-    fn new() -> Result<Self>
-    fn read_text(&self) -> Result<Option<String>>
-    fn write_text(&self, text: &str) -> Result<()>
-}
-```
-
-Uses the `arboard` crate for cross-platform clipboard access, wrapped in a `Mutex` for thread safety.
-
-### Mesh Propagation
+### Mesh propagation
 
 ```mermaid
 graph LR
-    A["Machine A\nclipboard changes"] -->|ClipboardUpdate| B["Machine B"]
-    A -->|ClipboardUpdate| C["Machine C"]
-    B -.->|"suppressed\n(echo)"| C
-    C -.->|"suppressed\n(echo)"| B
+    A["Machine A<br/>clipboard changes"] -->|"ClipboardBegin + chunks"| B["Machine B"]
+    A -->|"ClipboardBegin + chunks"| C["Machine C"]
+    B -.->|"suppressed<br/>(echo)"| C
+    C -.->|"suppressed<br/>(echo)"| B
 ```
 
-Each machine broadcasts clipboard changes to all connected peers. Echo suppression on the receiving end prevents re-broadcast of content that was just written from a peer.
+A machine that receives clipboard content relays it to every peer except the
+sender, so the mesh converges. Echo suppression on each receiver stops the
+relay from looping back.
 
 ---
 

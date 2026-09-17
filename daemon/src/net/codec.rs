@@ -3,6 +3,11 @@ use tokio_util::codec::{Decoder, Encoder};
 
 use super::protocol::WireMessage;
 
+/// Largest single wire frame, in bytes. Payloads that could exceed this are
+/// chunked at the protocol layer (see `protocol::clipboard_messages`), so
+/// hitting this limit means something is malformed rather than merely large.
+pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
 /// Length-prefixed bincode codec for wire protocol messages.
 /// Format: [4-byte big-endian length][bincode payload]
 #[derive(Debug)]
@@ -19,7 +24,7 @@ impl Decoder for MessageCodec {
 
         let length = u32::from_be_bytes([src[0], src[1], src[2], src[3]]) as usize;
 
-        if length > 16 * 1024 * 1024 {
+        if length > MAX_FRAME_BYTES {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("Frame too large: {} bytes", length),
@@ -49,6 +54,17 @@ impl Encoder<WireMessage> for MessageCodec {
         let data = bincode::serialize(&item).map_err(|e| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
         })?;
+
+        // Refuse to emit a frame the peer is required to reject. The peer's
+        // decoder treats an oversized frame as a fatal stream error and drops
+        // the connection, so sending one would turn "clipboard too big" into
+        // "peer disconnected".
+        if data.len() > MAX_FRAME_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("Refusing to send oversized frame: {} bytes", data.len()),
+            ));
+        }
 
         dst.put_u32(data.len() as u32);
         dst.extend_from_slice(&data);

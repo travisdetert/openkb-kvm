@@ -42,7 +42,7 @@ stateDiagram-v2
 
 | Message | Direction | Purpose |
 |---------|-----------|---------|
-| `FocusEnter { x, y, clipboard_text }` | Sender -> Receiver | Transfer focus with entry coordinates and optional clipboard |
+| `FocusEnter { x, y }` | Sender -> Receiver | Transfer focus with entry coordinates. Carries no clipboard payload — the clipboard syncs continuously in the background, so this path does no clipboard work at all |
 | `FocusLeave` | Sender -> Receiver | Release control (unused — FocusReclaim preferred) |
 | `FocusReclaim` | Receiver -> Sender | Physical input detected, reclaim local control |
 
@@ -108,7 +108,7 @@ sequenceDiagram
     CoordA->>CoordA: detect_edge_hit() -> Right edge, target=B
     CoordA->>CoordA: Check debounce (250ms since last transition)
     CoordA->>CoordA: Release all modifier keys on remote
-    CoordA->>Net: FocusEnter { x, y, clipboard_text }
+    CoordA->>Net: FocusEnter { x, y }
     CoordA->>CoordA: focus = Remote(B)
     CoordA->>Cap: grab() — intercept all local input
     CoordA->>Inj: warp_cursor(center of local screen)

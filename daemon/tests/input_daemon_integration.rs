@@ -55,12 +55,8 @@ async fn test_daemon_input_routing() {
 
 #[test]
 fn test_focus_transition_events() {
-    let focus_enter = WireMessage::FocusEnter {
-        x: 100,
-        y: 200,
-        clipboard: Some(openkb_kvm_daemon::net::protocol::ClipboardContent::Text("shared clipboard".to_string())),
-    };
-    
+    let focus_enter = WireMessage::FocusEnter { x: 100, y: 200 };
+
     let focus_leave = WireMessage::FocusLeave;
     
     // Should be able to serialize/deserialize focus messages

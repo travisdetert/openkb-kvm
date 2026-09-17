@@ -65,19 +65,23 @@ pub trait PlatformAdapter: Send {
     fn on_focus_arrived(&self);
 
     // -- Clipboard --
+    //
+    // Every method here is non-blocking by contract. Clipboard payloads can be
+    // tens of megabytes, and the coordinator loop that calls these is the same
+    // loop that forwards keystrokes.
 
     /// Whether clipboard sharing is available.
     fn clipboard_available(&self) -> bool;
 
-    /// Read the current clipboard content.
-    fn read_clipboard(&self) -> Result<Option<ClipboardContent>>;
+    /// Queue peer clipboard content to be written locally. Returns immediately;
+    /// the decode and the system clipboard write happen on a dedicated thread,
+    /// which also handles echo suppression.
+    fn queue_clipboard_write(&self, content: ClipboardContent);
 
-    /// Write clipboard content.
-    fn write_clipboard(&self, content: &ClipboardContent) -> Result<()>;
-
-    /// Suppress the next clipboard change event if it matches this content
-    /// (echo suppression after writing peer clipboard locally).
-    fn suppress_clipboard_echo(&self, content: &ClipboardContent);
+    /// The most recent local clipboard content, already encoded for the wire.
+    /// Cached by the watcher, so this costs a clone and never touches the
+    /// system clipboard. Used to bring a newly connected peer up to date.
+    fn current_clipboard(&self) -> Option<ClipboardContent>;
 
     // -- Grab tick (called every 16ms while focus is remote) --
 

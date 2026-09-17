@@ -132,11 +132,7 @@ async fn test_focus_enter_from_peer() {
 
     // Peer sends FocusEnter.
     client
-        .send(WireMessage::FocusEnter {
-            x: 100,
-            y: 200,
-            clipboard: None,
-        })
+        .send(WireMessage::FocusEnter { x: 100, y: 200 })
         .await
         .unwrap();
 
@@ -228,17 +224,17 @@ async fn test_focus_returns_on_disconnect() {
     drop(handle);
 }
 
+/// Clipboard travels on its own, independent of focus. Keeping it off the
+/// focus hand-off is what makes an edge crossing cost nothing.
 #[tokio::test]
-async fn test_clipboard_sync_on_focus_enter() {
-    let (mut client, _handle, mut rx) =
-        setup_connected_pair("local-clip", "peer-clip").await;
+async fn test_clipboard_arrives_independently_of_focus() {
+    use openkb_kvm_daemon::net::protocol::ClipboardContent;
 
-    // Peer sends FocusEnter with clipboard content.
+    let (mut client, _handle, mut rx) = setup_connected_pair("local-clip", "peer-clip").await;
+
     client
-        .send(WireMessage::FocusEnter {
-            x: 0,
-            y: 0,
-            clipboard: Some(openkb_kvm_daemon::net::protocol::ClipboardContent::Text("copied text from peer".into())),
+        .send(WireMessage::ClipboardUpdate {
+            content: ClipboardContent::Text("copied text from peer".into()),
         })
         .await
         .unwrap();
@@ -249,20 +245,57 @@ async fn test_clipboard_sync_on_focus_enter() {
         .unwrap();
     match event {
         PeerEvent::Message {
-            message:
-                WireMessage::FocusEnter {
-                    clipboard,
-                    ..
-                },
+            message: WireMessage::ClipboardUpdate { content: ClipboardContent::Text(t) },
             ..
-        } => {
-            match clipboard {
-                Some(openkb_kvm_daemon::net::protocol::ClipboardContent::Text(ref t)) => {
-                    assert_eq!(t, "copied text from peer", "Clipboard text should be propagated with FocusEnter");
-                }
-                other => panic!("Expected Some(Text), got {:?}", other),
+        } => assert_eq!(t, "copied text from peer"),
+        other => panic!("Expected ClipboardUpdate, got {:?}", other),
+    }
+}
+
+/// A clipboard image crosses the wire in chunks and reassembles byte-for-byte.
+#[tokio::test]
+async fn test_clipboard_image_streams_and_reassembles() {
+    use openkb_kvm_daemon::clipboard::ClipboardReassembly;
+    use openkb_kvm_daemon::net::protocol::{clipboard_messages, ClipboardContent};
+
+    let (mut client, _handle, mut rx) = setup_connected_pair("local-img", "peer-img").await;
+
+    let png: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+    let original = ClipboardContent::Image { png_data: png.clone(), width: 1920, height: 1080 };
+
+    let messages = clipboard_messages(&original, 42).unwrap();
+    assert!(messages.len() > 1, "a large image must be chunked, not sent whole");
+    for message in messages {
+        client.send(message).await.unwrap();
+    }
+
+    let mut stream: Option<ClipboardReassembly> = None;
+    let received = loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match event {
+            PeerEvent::Message { message: WireMessage::ClipboardBegin { id, kind, total_bytes }, .. } => {
+                assert_eq!(id, 42);
+                stream = ClipboardReassembly::begin(id, kind, total_bytes);
+                assert!(stream.is_some(), "declared size must be accepted");
             }
+            PeerEvent::Message { message: WireMessage::ClipboardChunk { id, seq, data, last }, .. } => {
+                let s = stream.as_mut().expect("chunk before begin");
+                if let Some(content) = s.accept(id, seq, data, last).unwrap() {
+                    break content;
+                }
+            }
+            other => panic!("Unexpected event: {:?}", other),
         }
-        other => panic!("Expected FocusEnter with clipboard, got {:?}", other),
+    };
+
+    match received {
+        ClipboardContent::Image { png_data, width, height } => {
+            assert_eq!(png_data, png, "image must survive the round trip intact");
+            assert_eq!((width, height), (1920, 1080));
+        }
+        other => panic!("Expected Image, got {:?}", other),
     }
 }

@@ -30,7 +30,8 @@ use ipc::protocol::{DaemonEvent, DaemonStatus, DiagnosticInfo, OnboardingMilesto
 use ipc::IpcServer;
 use net::connection::{PeerConnectionHandle, PeerEvent};
 use onboarding::{failures, kinds, Recorder};
-use net::protocol::WireMessage;
+use clipboard::ClipboardReassembly;
+use net::protocol::{clipboard_messages, ClipboardContent, WireMessage};
 use net::server::PeerServer;
 use platform::PlatformEvent;
 use screen::arrangement::ScreenArrangement;
@@ -131,6 +132,54 @@ fn peer_trusted(
         .get(machine_id)
         .map(|fp| known_peers.is_trusted(machine_id, fp))
         .unwrap_or(false)
+}
+
+/// Queue clipboard content to one peer, chunked when it is large enough to
+/// matter.
+///
+/// Deliberately non-blocking. It rides the connection's bulk lane, so it can
+/// never delay input, and it uses `try_send` rather than awaiting capacity: a
+/// full bulk lane means that peer is already behind, and dropping a clipboard
+/// payload that a newer copy will supersede is better than stalling the
+/// coordinator on it.
+fn send_clipboard(handle: &PeerConnectionHandle, content: &ClipboardContent, stream_id: u64) {
+    let Some(messages) = clipboard_messages(content, stream_id) else {
+        debug!(
+            "Clipboard payload of {} bytes is over the share limit; not sending to {}",
+            content.byte_len(),
+            handle.machine_id
+        );
+        return;
+    };
+    for message in messages {
+        if handle.write_tx.try_send_bulk(message).is_err() {
+            debug!(
+                "Bulk lane to {} is full; dropping this clipboard update",
+                handle.machine_id
+            );
+            return;
+        }
+    }
+}
+
+/// Apply clipboard content received from a peer, then relay it to the rest of
+/// the mesh so every machine converges on the same clipboard.
+///
+/// The local write is queued, not performed here — PNG decode and the system
+/// clipboard call happen on the clipboard writer thread.
+fn apply_peer_clipboard(
+    platform: &dyn platform::PlatformAdapter,
+    connections: &HashMap<String, PeerConnectionHandle>,
+    from: &str,
+    content: ClipboardContent,
+    stream_id: u64,
+) {
+    for (peer_id, handle) in connections.iter() {
+        if peer_id != from {
+            send_clipboard(handle, &content, stream_id);
+        }
+    }
+    platform.queue_clipboard_write(content);
 }
 
 /// Re-exec the daemon binary. Spawns a new process from the same exe path,
@@ -331,6 +380,10 @@ async fn main() -> Result<()> {
     let mut discovered_addresses: HashMap<String, String> = HashMap::new(); // machine_id → address
     let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
     let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
+    // Partially-received chunked clipboard payloads, keyed by sending peer.
+    let mut clipboard_streams: HashMap<String, ClipboardReassembly> = HashMap::new();
+    // Monotonic id distinguishing outbound clipboard streams from one another.
+    let mut clipboard_stream_id: u64 = 0;
 
     // TOFU peer authentication state. Input is only forwarded to / injected from
     // peers whose fingerprint the user has explicitly trusted.
@@ -825,6 +878,18 @@ async fn main() -> Result<()> {
                         );
                         connections.insert(machine_id.clone(), handle);
                         connecting.remove(&machine_id);
+                        // A stream from a previous session for this peer is stale.
+                        clipboard_streams.remove(&machine_id);
+
+                        // Bring the new peer up to date with our clipboard, so a copy
+                        // made while it was offline still pastes there. This uses the
+                        // watcher's cached payload — no re-read, no re-encode.
+                        if let Some(content) = platform.current_clipboard() {
+                            if let Some(handle) = connections.get(&machine_id) {
+                                clipboard_stream_id += 1;
+                                send_clipboard(handle, &content, clipboard_stream_id);
+                            }
+                        }
 
                         // Restore saved position if available and non-overlapping with local screen,
                         // otherwise auto-position to the right.
@@ -953,6 +1018,8 @@ async fn main() -> Result<()> {
                     }
 
                     PeerEvent::Disconnected { machine_id } => {
+                        // Drop any half-received clipboard payload; it can never complete.
+                        clipboard_streams.remove(&machine_id);
                         if let Some(handle) = connections.remove(&machine_id) {
                             warn!("Peer disconnected: {} ({})", handle.hostname, machine_id);
                             arrangement.remove_screen(&machine_id);
@@ -1080,20 +1147,16 @@ async fn main() -> Result<()> {
                                     warn!("Failed to inject input: {}", e);
                                 }
                             }
-                            WireMessage::FocusEnter { x, y, clipboard } => {
+                            WireMessage::FocusEnter { x, y } => {
                                 // Security gate: ignore focus hand-off from untrusted peers.
                                 if !peer_trusted(&known_peers, &peer_fingerprints, &machine_id) {
                                     warn!("Ignoring FocusEnter from untrusted peer {}", machine_id);
                                     continue;
                                 }
                                 info!("FocusEnter from {} at ({}, {})", machine_id, x, y);
-                                // Write clipboard from peer if included.
-                                if let Some(ref content) = clipboard {
-                                    platform.suppress_clipboard_echo(content);
-                                    if let Err(e) = platform.write_clipboard(content) {
-                                        warn!("Failed to write FocusEnter clipboard: {}", e);
-                                    }
-                                }
+                                // No clipboard work here by design — the clipboard is already
+                                // in sync, and this is the most latency-sensitive moment in
+                                // the app.
                                 // Peer is sending us focus - we become the active machine.
                                 set_focus!(focus, FocusState::Local, broadcast_tx);
                                 controlled_by = Some(machine_id.clone());
@@ -1140,18 +1203,59 @@ async fn main() -> Result<()> {
                             }
                             WireMessage::ClipboardUpdate { content } => {
                                 debug!("ClipboardUpdate from peer {}", machine_id);
-                                // Write to local clipboard with echo suppression.
-                                platform.suppress_clipboard_echo(&content);
-                                if let Err(e) = platform.write_clipboard(&content) {
-                                    warn!("Failed to write clipboard from peer: {}", e);
-                                }
-                                // Re-broadcast to other peers (mesh propagation).
-                                for (peer_id, handle) in connections.iter() {
-                                    if peer_id != &machine_id {
-                                        let _ = handle.send(WireMessage::ClipboardUpdate {
-                                            content: content.clone(),
-                                        }).await;
+                                clipboard_stream_id += 1;
+                                apply_peer_clipboard(
+                                    &*platform,
+                                    &connections,
+                                    &machine_id,
+                                    content,
+                                    clipboard_stream_id,
+                                );
+                            }
+                            WireMessage::ClipboardBegin { id, kind, total_bytes } => {
+                                match ClipboardReassembly::begin(id, kind, total_bytes) {
+                                    Some(stream) => {
+                                        // A new stream supersedes any partial one from
+                                        // this peer — clipboard is last-write-wins.
+                                        clipboard_streams.insert(machine_id.clone(), stream);
                                     }
+                                    None => {
+                                        warn!(
+                                            "Refusing clipboard stream of {} bytes from {} (over limit)",
+                                            total_bytes, machine_id
+                                        );
+                                        clipboard_streams.remove(&machine_id);
+                                    }
+                                }
+                            }
+                            WireMessage::ClipboardChunk { id, seq, data, last } => {
+                                let finished = match clipboard_streams.get_mut(&machine_id) {
+                                    Some(stream) => match stream.accept(id, seq, data, last) {
+                                        Ok(done) => done,
+                                        Err(e) => {
+                                            warn!("Malformed clipboard stream from {}: {}", machine_id, e);
+                                            clipboard_streams.remove(&machine_id);
+                                            None
+                                        }
+                                    },
+                                    // Chunk for a stream we refused or never saw.
+                                    None => None,
+                                };
+                                if let Some(content) = finished {
+                                    clipboard_streams.remove(&machine_id);
+                                    debug!(
+                                        "Clipboard stream from {} complete ({} bytes)",
+                                        machine_id,
+                                        content.byte_len()
+                                    );
+                                    clipboard_stream_id += 1;
+                                    apply_peer_clipboard(
+                                        &*platform,
+                                        &connections,
+                                        &machine_id,
+                                        content,
+                                        clipboard_stream_id,
+                                    );
                                 }
                             }
                             WireMessage::ScreenLayoutUpdate { screens: peer_screens } => {
@@ -1623,11 +1727,14 @@ async fn main() -> Result<()> {
                         }
                     }
                     PlatformEvent::ClipboardChanged(content) => {
-                        debug!("Broadcasting clipboard change to {} peers", connections.len());
+                        debug!(
+                            "Sharing clipboard change ({} bytes) with {} peers",
+                            content.byte_len(),
+                            connections.len()
+                        );
+                        clipboard_stream_id += 1;
                         for handle in connections.values() {
-                            let _ = handle.send(WireMessage::ClipboardUpdate {
-                                content: content.clone(),
-                            }).await;
+                            send_clipboard(handle, &content, clipboard_stream_id);
                         }
                     }
                 }
@@ -1704,10 +1811,8 @@ async fn main() -> Result<()> {
                                     Some(format!("{:?} edge → {}", hit.edge, hit.target_machine_id)),
                                 );
 
-                                // Grab input IMMEDIATELY to hide cursor and freeze mouse.
-                                // This must happen before clipboard read (which can take
-                                // hundreds of ms for large payloads) to prevent the cursor
-                                // from being visible and mobile at the edge.
+                                // Grab input IMMEDIATELY to hide cursor and freeze mouse,
+                                // before anything else on this path.
                                 if let Err(e) = platform.grab() {
                                     recorder.record_failure(failures::FOCUS_GRAB_FAILED, e.to_string());
                                 }
@@ -1730,14 +1835,15 @@ async fn main() -> Result<()> {
                                     let _ = platform.warp_cursor(warp_x, warp_y);
                                 }
 
-                                // Now read clipboard and send FocusEnter (safe to take
-                                // time here since cursor is already hidden).
+                                // Hand off focus. This path does no clipboard work at
+                                // all: the clipboard is kept in sync continuously, so
+                                // reading and re-encoding it here would only stall the
+                                // coordinator loop at the exact moment the user is
+                                // waiting for their cursor to appear on the other screen.
                                 if let Some(handle) = connections.get(&hit.target_machine_id) {
-                                    let clip = platform.read_clipboard().ok().flatten();
                                     match handle.send(WireMessage::FocusEnter {
                                         x: hit.entry_x,
                                         y: hit.entry_y,
-                                        clipboard: clip,
                                     }).await {
                                         Ok(_) => info!("FocusEnter sent successfully to {}", hit.target_machine_id),
                                         Err(e) => error!("Failed to send FocusEnter to {}: {}", hit.target_machine_id, e),

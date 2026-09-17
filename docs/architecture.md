@@ -177,7 +177,7 @@ enum WireMessage {
     Input(InputEvent),
 
     // Focus
-    FocusEnter { x, y, clipboard_text },
+    FocusEnter { x, y },
     FocusLeave,
     FocusReclaim,
 
@@ -575,7 +575,7 @@ sequenceDiagram
 
     CursorA->>DaemonA: cursor at edge (16ms poll)
     DaemonA->>DaemonA: detect_edge_hit() → EdgeHit
-    DaemonA->>DaemonB: FocusEnter { x, y, clipboard }
+    DaemonA->>DaemonB: FocusEnter { x, y }
     DaemonA->>DaemonA: focus = Remote(B), grab input
     DaemonA->>DaemonA: warp cursor to center
 
@@ -600,7 +600,7 @@ sequenceDiagram
 
 ```mermaid
 graph LR
-    A["Machine A<br/>clipboard changes"] -->|ClipboardUpdate| B["Machine B"]
+    A["Machine A<br/>clipboard changes"] -->|"ClipboardBegin + chunks"| B["Machine B"]
     A -->|ClipboardUpdate| C["Machine C"]
     B -->|re-broadcast| C
     C -->|re-broadcast| B
@@ -610,7 +610,9 @@ graph LR
     style C fill:#0f3460,stroke:#00d4ff
 ```
 
-Echo suppression prevents infinite loops: each machine suppresses clipboard-change events for content it just wrote from a peer.
+Echo suppression prevents infinite loops: each machine suppresses clipboard-change events for content it just wrote from a peer. The suppressor keeps the 16 most recent hashes, so bursts and three-plus-machine meshes cannot outrun it.
+
+Clipboard payloads travel on the connection's **bulk lane**, chunked at 64 KB, so they can never queue ahead of input. See `clipboard-and-transfer.md`.
 
 ---
 
@@ -692,7 +694,8 @@ stateDiagram-v2
 | `FocusReclaim` | Return to Local, release grab |
 | `Ping(ts)` | Reply `Pong(ts)`, update heartbeat |
 | `Pong(ts)` | Calculate RTT, update heartbeat |
-| `ClipboardUpdate` | Write to clipboard, re-broadcast to other peers |
+| `ClipboardUpdate` | Queue write to clipboard (off the event loop), relay to other peers |
+| `ClipboardBegin` / `ClipboardChunk` | Reassemble a chunked payload, then as above |
 | `ScreenLayoutUpdate` | CRDT merge, persist, notify UI, relay if changed |
 | `RestartRequest` | Re-exec daemon |
 | `ShowDebugPanel` | Push `DaemonEvent::ShowDebugPanel` to UI |

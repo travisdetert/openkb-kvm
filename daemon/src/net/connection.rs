@@ -124,10 +124,42 @@ pub struct PeerConnectionHandle {
     pub screen_width: u32,
     pub screen_height: u32,
     pub last_heartbeat: Instant,
-    /// Send outbound messages to the peer.
-    pub write_tx: mpsc::Sender<WireMessage>,
+    /// Send outbound messages to the peer. Prefer `send()`, which routes to the
+    /// right lane; this is exposed for tasks that own a clone of the sender.
+    pub write_tx: PeerWriter,
     _reader_task: JoinHandle<()>,
     _writer_task: JoinHandle<()>,
+}
+
+/// Two-lane sender to a peer.
+///
+/// Everything the user can feel — input, focus handoff, heartbeat — goes down
+/// the priority lane. Bulk payloads (clipboard images, file chunks) go down the
+/// bulk lane, and the writer task always drains priority first. Without this,
+/// a multi-megabyte clipboard image queued just before an edge crossing would
+/// delay every keystroke behind it.
+#[derive(Clone)]
+pub struct PeerWriter {
+    prio_tx: mpsc::Sender<WireMessage>,
+    bulk_tx: mpsc::Sender<WireMessage>,
+}
+
+impl PeerWriter {
+    pub async fn send(&self, msg: WireMessage) -> Result<(), mpsc::error::SendError<WireMessage>> {
+        if msg.is_latency_critical() {
+            self.prio_tx.send(msg).await
+        } else {
+            self.bulk_tx.send(msg).await
+        }
+    }
+
+    /// Enqueue a bulk message without waiting for capacity. Used for clipboard
+    /// streaming, where blocking the coordinator to wait on a backed-up bulk
+    /// lane would defeat the point; a full lane means the peer is already
+    /// behind, and dropping a superseded clipboard payload is correct.
+    pub fn try_send_bulk(&self, msg: WireMessage) -> Result<(), mpsc::error::TrySendError<WireMessage>> {
+        self.bulk_tx.try_send(msg)
+    }
 }
 
 impl PeerConnectionHandle {
@@ -144,8 +176,11 @@ impl PeerConnectionHandle {
     ) -> Self {
         let (mut sink, mut stream) = framed.split();
 
-        // Channel for outbound messages from coordinator → writer task.
-        let (write_tx, mut write_rx) = mpsc::channel::<WireMessage>(256);
+        // Two outbound lanes from coordinator → writer task. The bulk lane is
+        // deep enough to hold a full chunked clipboard image in flight.
+        let (prio_tx, mut prio_rx) = mpsc::channel::<WireMessage>(1024);
+        let (bulk_tx, mut bulk_rx) = mpsc::channel::<WireMessage>(1024);
+        let write_tx = PeerWriter { prio_tx, bulk_tx };
 
         // Reader task: decode messages from peer → coordinator.
         let reader_machine_id = machine_id.clone();
@@ -183,7 +218,16 @@ impl PeerConnectionHandle {
         // Writer task: receive from coordinator → encode and send to peer.
         let writer_machine_id = machine_id.clone();
         let _writer_task = tokio::spawn(async move {
-            while let Some(msg) = write_rx.recv().await {
+            loop {
+                // `biased` makes this a strict priority drain rather than a
+                // random pick: bulk is only considered when priority is empty,
+                // and it is re-checked between every single bulk frame.
+                let msg = tokio::select! {
+                    biased;
+                    Some(msg) = prio_rx.recv() => msg,
+                    Some(msg) = bulk_rx.recv() => msg,
+                    else => break,
+                };
                 if let Err(e) = sink.send(msg).await {
                     error!("Error writing to peer {}: {}", writer_machine_id, e);
                     break;

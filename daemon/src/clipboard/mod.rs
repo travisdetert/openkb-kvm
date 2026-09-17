@@ -1,84 +1,157 @@
+//! Clipboard sharing.
+//!
+//! Two rules govern this module, and both exist to keep clipboard sync
+//! invisible to the user:
+//!
+//! 1. **Nothing here ever runs on the coordinator's event loop.** Reading,
+//!    PNG-encoding, decoding, hashing and writing the system clipboard all
+//!    happen on dedicated threads. A megabyte-scale image must never be able
+//!    to stall input forwarding.
+//! 2. **Change detection is native, not content polling.** Each platform has a
+//!    cheap "did the clipboard change?" signal; we use it and only touch the
+//!    actual content when the answer is yes. Re-reading and re-encoding an
+//!    image every tick is a CPU burn the user pays for in fan noise.
+
 use std::collections::hash_map::DefaultHasher;
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use anyhow::Result;
 use tokio::sync::mpsc;
 use tracing::{debug, error, warn};
 
-use crate::net::protocol::ClipboardContent;
+use crate::net::protocol::{ClipboardContent, ClipboardKind, MAX_CLIPBOARD_BYTES};
 
 /// Event emitted when the local clipboard content changes.
 pub struct ClipboardChangeEvent {
     pub content: ClipboardContent,
 }
 
-/// Wraps `arboard::Clipboard` for thread-safe clipboard access.
+/// How many recently-written payloads the echo suppressor remembers.
+const RECENT_SUPPRESS_SLOTS: usize = 16;
+
+/// Remembers content we wrote to the local clipboard on a peer's behalf, so the
+/// watcher recognises the resulting change as an echo and does not broadcast it
+/// straight back.
+///
+/// This is a small set rather than a single slot. With three or more machines,
+/// or a quick burst of copies, a one-slot suppressor gets overwritten before
+/// the echo it was recording actually arrives — and the update then ping-pongs
+/// around the mesh forever.
+#[derive(Default)]
+pub struct EchoSuppressor {
+    recent: Mutex<VecDeque<u64>>,
+}
+
+impl EchoSuppressor {
+    /// Record content we are about to write locally. Hashing large payloads is
+    /// not cheap, so this is only ever called from the clipboard writer thread.
+    pub fn remember(&self, content: &ClipboardContent) {
+        let hash = hash_content(content);
+        let mut recent = self.recent.lock().unwrap();
+        if recent.contains(&hash) {
+            return;
+        }
+        if recent.len() == RECENT_SUPPRESS_SLOTS {
+            recent.pop_front();
+        }
+        recent.push_back(hash);
+    }
+
+    /// Consume a suppression entry, if present. Returns true when this content
+    /// is an echo of our own write and should not be re-broadcast.
+    fn take(&self, hash: u64) -> bool {
+        let mut recent = self.recent.lock().unwrap();
+        match recent.iter().position(|h| *h == hash) {
+            Some(pos) => {
+                recent.remove(pos);
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.recent.lock().unwrap().len()
+    }
+}
+
+/// Writes peer clipboard content to the local clipboard, off the event loop.
+///
+/// Callers hand content to `queue_write` and it returns immediately; the PNG
+/// decode and the platform clipboard call happen on a dedicated thread.
 pub struct ClipboardManager {
-    clipboard: Mutex<arboard::Clipboard>,
+    write_tx: std::sync::mpsc::Sender<ClipboardContent>,
 }
 
 impl ClipboardManager {
-    pub fn new() -> Result<Self> {
-        let clipboard = arboard::Clipboard::new()
+    pub fn new(suppressor: Arc<EchoSuppressor>) -> Result<Self> {
+        // Probe access up front so the platform adapter can report clipboard
+        // availability honestly, rather than discovering the failure later on
+        // a background thread where nobody is listening.
+        arboard::Clipboard::new()
             .map_err(|e| anyhow::anyhow!("Failed to initialize clipboard: {}", e))?;
-        Ok(Self {
-            clipboard: Mutex::new(clipboard),
-        })
-    }
 
-    /// Read the current clipboard content, trying image first then text.
-    pub fn read_content(&self) -> Result<Option<ClipboardContent>> {
-        let mut cb = self.clipboard.lock().unwrap();
-        // Try image first
-        match cb.get_image() {
-            Ok(img) => {
-                match encode_rgba_to_png(img.width, img.height, &img.bytes) {
-                    Ok(png_data) => {
-                        return Ok(Some(ClipboardContent::Image {
-                            png_data,
-                            width: img.width as u32,
-                            height: img.height as u32,
-                        }));
-                    }
+        let (write_tx, write_rx) = std::sync::mpsc::channel::<ClipboardContent>();
+
+        std::thread::Builder::new()
+            .name("clipboard-writer".into())
+            .spawn(move || {
+                let mut clipboard = match arboard::Clipboard::new() {
+                    Ok(cb) => cb,
                     Err(e) => {
-                        warn!("Failed to encode clipboard image as PNG: {}", e);
-                        // Fall through to text
+                        error!("Failed to create clipboard in writer thread: {}", e);
+                        return;
+                    }
+                };
+
+                while let Ok(content) = write_rx.recv() {
+                    // Coalesce: if newer content arrived while we were busy,
+                    // only the newest matters. Skipped payloads are never
+                    // written, so they cannot produce an echo and do not need
+                    // to be remembered.
+                    let mut content = content;
+                    while let Ok(newer) = write_rx.try_recv() {
+                        content = newer;
+                    }
+
+                    suppressor.remember(&content);
+                    if let Err(e) = write_content(&mut clipboard, &content) {
+                        warn!("Failed to write clipboard content: {}", e);
                     }
                 }
-            }
-            Err(arboard::Error::ContentNotAvailable) => {} // No image, try text
-            Err(_) => {} // Other errors, try text
-        }
-        // Fall back to text
-        match cb.get_text() {
-            Ok(text) if text.is_empty() => Ok(None),
-            Ok(text) => Ok(Some(ClipboardContent::Text(text))),
-            Err(arboard::Error::ContentNotAvailable) => Ok(None),
-            Err(e) => Err(anyhow::anyhow!("Clipboard read error: {}", e)),
-        }
+                debug!("Clipboard writer thread stopping");
+            })
+            .map_err(|e| anyhow::anyhow!("Failed to spawn clipboard writer thread: {}", e))?;
+
+        Ok(Self { write_tx })
     }
 
-    /// Write clipboard content (text or image).
-    pub fn write_content(&self, content: &ClipboardContent) -> Result<()> {
-        let mut cb = self.clipboard.lock().unwrap();
-        match content {
-            ClipboardContent::Text(text) => {
-                cb.set_text(text.to_owned())
-                    .map_err(|e| anyhow::anyhow!("Clipboard write error: {}", e))
-            }
-            ClipboardContent::Image { png_data, .. } => {
-                let (width, height, rgba) = decode_png_to_rgba(png_data)?;
-                let img = arboard::ImageData {
-                    width,
-                    height,
-                    bytes: std::borrow::Cow::Owned(rgba),
-                };
-                cb.set_image(img)
-                    .map_err(|e| anyhow::anyhow!("Clipboard image write error: {}", e))
-            }
+    /// Queue peer clipboard content for the local clipboard. Never blocks.
+    pub fn queue_write(&self, content: ClipboardContent) {
+        if self.write_tx.send(content).is_err() {
+            warn!("Clipboard writer thread is gone; dropping update");
+        }
+    }
+}
+
+fn write_content(clipboard: &mut arboard::Clipboard, content: &ClipboardContent) -> Result<()> {
+    match content {
+        ClipboardContent::Text(text) => clipboard
+            .set_text(text.to_owned())
+            .map_err(|e| anyhow::anyhow!("Clipboard write error: {}", e)),
+        ClipboardContent::Image { png_data, .. } => {
+            let (width, height, rgba) = decode_png_to_rgba(png_data)?;
+            let img = arboard::ImageData {
+                width,
+                height,
+                bytes: std::borrow::Cow::Owned(rgba),
+            };
+            clipboard
+                .set_image(img)
+                .map_err(|e| anyhow::anyhow!("Clipboard image write error: {}", e))
         }
     }
 }
@@ -88,7 +161,8 @@ fn encode_rgba_to_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8
     use image::ImageEncoder;
     let mut buf = Vec::new();
     let encoder = image::codecs::png::PngEncoder::new(&mut buf);
-    encoder.write_image(rgba, width as u32, height as u32, image::ColorType::Rgba8.into())
+    encoder
+        .write_image(rgba, width as u32, height as u32, image::ColorType::Rgba8.into())
         .map_err(|e| anyhow::anyhow!("PNG encode error: {}", e))?;
     Ok(buf)
 }
@@ -118,48 +192,280 @@ fn hash_content(content: &ClipboardContent) -> u64 {
     hasher.finish()
 }
 
-/// Watches the system clipboard for changes and sends events via a channel.
+/// Watches the system clipboard for local changes and emits them on a channel.
 pub struct ClipboardWatcher {
-    suppress_hash: Arc<AtomicU64>,
+    suppressor: Arc<EchoSuppressor>,
+    last: Arc<Mutex<Option<ClipboardContent>>>,
 }
 
 impl ClipboardWatcher {
-    pub fn new() -> Self {
+    pub fn new(suppressor: Arc<EchoSuppressor>) -> Self {
         Self {
-            suppress_hash: Arc::new(AtomicU64::new(0)),
+            suppressor,
+            last: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Call this before writing peer clipboard content locally to suppress
-    /// the echo (our poller detecting the write as a "new" change).
-    pub fn suppress_next(&self, content: &ClipboardContent) {
-        self.suppress_hash
-            .store(hash_content(content), Ordering::Release);
+    /// The most recent local clipboard content, already encoded for the wire.
+    ///
+    /// Lets a newly connected peer be brought up to date without re-reading or
+    /// re-encoding anything — which is also why a machine that copies an image
+    /// while a peer is offline still pastes correctly once it reconnects.
+    pub fn current(&self) -> Option<ClipboardContent> {
+        self.last.lock().unwrap().clone()
     }
 
-    /// Start the clipboard polling loop in a background thread.
-    /// Sends `ClipboardChangeEvent` on the provided channel when changes are detected.
+    /// Start the clipboard watch loop on a dedicated thread.
     pub fn start(&self, tx: mpsc::Sender<ClipboardChangeEvent>) {
-        let suppress_hash = self.suppress_hash.clone();
+        let suppressor = self.suppressor.clone();
+        let last = self.last.clone();
 
         std::thread::Builder::new()
             .name("clipboard-watcher".into())
             .spawn(move || {
-                #[cfg(target_os = "macos")]
-                macos_poll_loop(tx, suppress_hash);
+                let clipboard = match arboard::Clipboard::new() {
+                    Ok(cb) => cb,
+                    Err(e) => {
+                        error!("Failed to create clipboard in watcher thread: {}", e);
+                        return;
+                    }
+                };
+                let mut state = WatchState {
+                    clipboard,
+                    suppressor,
+                    last,
+                    last_hash: 0,
+                    tx,
+                };
 
-                #[cfg(not(target_os = "macos"))]
-                generic_poll_loop(tx, suppress_hash);
+                // Seed the cache with whatever is already on the clipboard, but
+                // do not broadcast it — it predates the daemon and is not a
+                // change the user just made.
+                state.poll_once(false);
+
+                watch_loop(&mut state);
             })
             .expect("failed to spawn clipboard watcher thread");
     }
 }
 
-/// macOS: poll NSPasteboard.generalPasteboard.changeCount for cheap change detection.
-/// Only reads clipboard content when the count changes.
+/// Reassembles one peer's chunked clipboard payload.
+///
+/// Every bound here is checked against the declared size *before* allocating,
+/// because the sender is remote: a peer that lies about `total_bytes` or
+/// replays chunks must not be able to grow this buffer without limit.
+pub struct ClipboardReassembly {
+    id: u64,
+    kind: ClipboardKind,
+    expected: usize,
+    next_seq: u32,
+    buf: Vec<u8>,
+}
+
+impl ClipboardReassembly {
+    /// Start a new stream, or `None` if the declared size is over the limit.
+    pub fn begin(id: u64, kind: ClipboardKind, total_bytes: u64) -> Option<Self> {
+        if total_bytes > MAX_CLIPBOARD_BYTES as u64 {
+            return None;
+        }
+        let expected = total_bytes as usize;
+        Some(Self {
+            id,
+            kind,
+            expected,
+            next_seq: 0,
+            buf: Vec::with_capacity(expected),
+        })
+    }
+
+    /// Accept the next chunk. Returns the finished content on the last chunk,
+    /// `None` while more is expected, and an error on a malformed stream (which
+    /// the caller should treat as fatal for this stream).
+    pub fn accept(
+        &mut self,
+        id: u64,
+        seq: u32,
+        data: Vec<u8>,
+        last: bool,
+    ) -> Result<Option<ClipboardContent>> {
+        if id != self.id {
+            anyhow::bail!("chunk for stream {} arrived during stream {}", id, self.id);
+        }
+        if seq != self.next_seq {
+            anyhow::bail!("out-of-order chunk: expected seq {}, got {}", self.next_seq, seq);
+        }
+        if self.buf.len() + data.len() > self.expected {
+            anyhow::bail!(
+                "stream overruns its declared size of {} bytes",
+                self.expected
+            );
+        }
+
+        self.buf.extend_from_slice(&data);
+        self.next_seq += 1;
+
+        if !last {
+            return Ok(None);
+        }
+        if self.buf.len() != self.expected {
+            anyhow::bail!(
+                "stream ended at {} bytes, expected {}",
+                self.buf.len(),
+                self.expected
+            );
+        }
+        ClipboardContent::from_parts(self.kind, std::mem::take(&mut self.buf)).map(Some)
+    }
+}
+
+/// The clipboard subsystem as a platform adapter needs it: the writer thread,
+/// the watcher, and the echo suppressor that ties them together.
+pub struct ClipboardSubsystem {
+    manager: ClipboardManager,
+    watcher: ClipboardWatcher,
+}
+
+impl ClipboardSubsystem {
+    /// Returns `None` when the platform clipboard is unavailable; clipboard
+    /// sharing is then simply disabled rather than failing the daemon.
+    pub fn new() -> Option<Self> {
+        let suppressor = Arc::new(EchoSuppressor::default());
+        match ClipboardManager::new(suppressor.clone()) {
+            Ok(manager) => {
+                debug!("Clipboard subsystem initialized");
+                Some(Self {
+                    manager,
+                    watcher: ClipboardWatcher::new(suppressor),
+                })
+            }
+            Err(e) => {
+                warn!("Failed to initialize clipboard: {}. Clipboard sharing disabled.", e);
+                None
+            }
+        }
+    }
+
+    pub fn start(&self, tx: mpsc::Sender<ClipboardChangeEvent>) {
+        self.watcher.start(tx);
+    }
+
+    pub fn queue_write(&self, content: ClipboardContent) {
+        self.manager.queue_write(content);
+    }
+
+    pub fn current(&self) -> Option<ClipboardContent> {
+        self.watcher.current()
+    }
+}
+
+/// Shared read/dedupe/emit step used by every platform's watch loop.
+struct WatchState {
+    clipboard: arboard::Clipboard,
+    suppressor: Arc<EchoSuppressor>,
+    last: Arc<Mutex<Option<ClipboardContent>>>,
+    last_hash: u64,
+    tx: mpsc::Sender<ClipboardChangeEvent>,
+}
+
+impl WatchState {
+    /// Read the clipboard once and, if the content is genuinely new and not an
+    /// echo of our own write, cache it and emit a change event.
+    ///
+    /// Returns false when the receiving channel has closed and the watcher
+    /// should stop.
+    fn poll_once(&mut self, emit: bool) -> bool {
+        let content = match read_current(&mut self.clipboard) {
+            Some(c) => c,
+            None => return true,
+        };
+
+        let content_hash = hash_content(&content);
+        if content_hash == self.last_hash {
+            return true;
+        }
+        self.last_hash = content_hash;
+
+        if self.suppressor.take(content_hash) {
+            // We wrote this ourselves on a peer's behalf. Cache it so a new
+            // peer still gets the right content, but do not echo it back.
+            *self.last.lock().unwrap() = Some(content);
+            debug!("Clipboard change suppressed (echo from peer write)");
+            return true;
+        }
+
+        *self.last.lock().unwrap() = Some(content.clone());
+
+        if !emit {
+            return true;
+        }
+
+        debug!("Local clipboard changed ({})", describe(&content));
+        if self.tx.blocking_send(ClipboardChangeEvent { content }).is_err() {
+            debug!("Clipboard watcher channel closed, stopping");
+            return false;
+        }
+        true
+    }
+}
+
+fn describe(content: &ClipboardContent) -> String {
+    match content {
+        ClipboardContent::Text(t) => format!("{} chars text", t.chars().count()),
+        ClipboardContent::Image { png_data, width, height } => {
+            format!("{}x{} image ({} bytes PNG)", width, height, png_data.len())
+        }
+    }
+}
+
+/// Read the clipboard, preferring an image, and enforce the payload cap.
+fn read_current(clipboard: &mut arboard::Clipboard) -> Option<ClipboardContent> {
+    let content = match clipboard.get_image() {
+        Ok(img) => match encode_rgba_to_png(img.width, img.height, &img.bytes) {
+            Ok(png_data) => ClipboardContent::Image {
+                png_data,
+                width: img.width as u32,
+                height: img.height as u32,
+            },
+            Err(e) => {
+                warn!("Failed to encode clipboard image as PNG: {}", e);
+                read_text(clipboard)?
+            }
+        },
+        Err(_) => read_text(clipboard)?,
+    };
+
+    // Skip rather than truncate: a partial image on the peer's clipboard would
+    // be worse than leaving the previous content in place.
+    if content.byte_len() > MAX_CLIPBOARD_BYTES {
+        debug!(
+            "Clipboard payload of {} bytes exceeds the {} byte limit; not sharing it",
+            content.byte_len(),
+            MAX_CLIPBOARD_BYTES
+        );
+        return None;
+    }
+    Some(content)
+}
+
+fn read_text(clipboard: &mut arboard::Clipboard) -> Option<ClipboardContent> {
+    match clipboard.get_text() {
+        Ok(text) if !text.is_empty() => Some(ClipboardContent::Text(text)),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Platform-native change detection
+// ---------------------------------------------------------------------------
+
+/// macOS: `NSPasteboard.changeCount` is a single `objc_msgSend`, so it can be
+/// polled at frame rate essentially for free. Clipboard content is only read
+/// when the count actually moves, which means copying an image costs one encode
+/// rather than one encode every tick.
 #[cfg(target_os = "macos")]
-fn macos_poll_loop(tx: mpsc::Sender<ClipboardChangeEvent>, suppress_hash: Arc<AtomicU64>) {
+fn watch_loop(state: &mut WatchState) {
     use std::ffi::c_void;
+    use std::time::Duration;
 
     extern "C" {
         fn objc_getClass(name: *const u8) -> *mut c_void;
@@ -172,82 +478,116 @@ fn macos_poll_loop(tx: mpsc::Sender<ClipboardChangeEvent>, suppress_hash: Arc<At
         let sel = sel_registerName(b"generalPasteboard\0".as_ptr());
         objc_msgSend(cls, sel) as *mut c_void
     };
-
     let change_count_sel = unsafe { sel_registerName(b"changeCount\0".as_ptr()) };
 
-    let mut last_change_count: isize =
-        unsafe { objc_msgSend(pasteboard, change_count_sel) };
-    let mut last_hash: u64 = 0;
-
+    let mut last_change_count: isize = unsafe { objc_msgSend(pasteboard, change_count_sel) };
     debug!(
         "macOS clipboard watcher started (initial changeCount={})",
         last_change_count
     );
 
-    let mut clipboard = match arboard::Clipboard::new() {
-        Ok(cb) => cb,
-        Err(e) => {
-            error!("Failed to create clipboard in watcher thread: {}", e);
-            return;
-        }
-    };
-
     loop {
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(16));
 
         let current_count: isize = unsafe { objc_msgSend(pasteboard, change_count_sel) };
-
         if current_count == last_change_count {
             continue;
         }
         last_change_count = current_count;
 
-        // changeCount changed — read the actual content (try image first, then text)
-        let content = match clipboard.get_image() {
-            Ok(img) => {
-                match encode_rgba_to_png(img.width, img.height, &img.bytes) {
-                    Ok(png_data) => ClipboardContent::Image {
-                        png_data,
-                        width: img.width as u32,
-                        height: img.height as u32,
-                    },
-                    Err(_) => match clipboard.get_text() {
-                        Ok(text) if !text.is_empty() => ClipboardContent::Text(text),
-                        _ => continue,
-                    },
+        if !state.poll_once(true) {
+            return;
+        }
+    }
+}
+
+/// Windows: `GetClipboardSequenceNumber` is the direct equivalent of the macOS
+/// change count — a cheap counter that increments on every clipboard write.
+#[cfg(target_os = "windows")]
+fn watch_loop(state: &mut WatchState) {
+    use std::time::Duration;
+    use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+
+    let mut last_seq = unsafe { GetClipboardSequenceNumber() };
+    debug!("Windows clipboard watcher started (initial sequence={})", last_seq);
+
+    loop {
+        std::thread::sleep(Duration::from_millis(16));
+
+        let current_seq = unsafe { GetClipboardSequenceNumber() };
+        if current_seq == last_seq {
+            continue;
+        }
+        last_seq = current_seq;
+
+        if !state.poll_once(true) {
+            return;
+        }
+    }
+}
+
+/// Linux/X11: XFIXES delivers a selection-owner-changed event, so the watcher
+/// blocks until the clipboard actually changes and burns no CPU at idle.
+/// Falls back to content polling when XFIXES is unavailable (bare X server, or
+/// a Wayland session without Xwayland).
+#[cfg(target_os = "linux")]
+fn watch_loop(state: &mut WatchState) {
+    match xfixes_watch_loop(state) {
+        Ok(()) => {}
+        Err(e) => {
+            warn!(
+                "XFIXES clipboard notification unavailable ({}); falling back to polling",
+                e
+            );
+            polling_watch_loop(state);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn xfixes_watch_loop(state: &mut WatchState) -> Result<()> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xfixes::{self, SelectionEventMask};
+    use x11rb::protocol::xproto::ConnectionExt as XprotoConnectionExt;
+    use x11rb::protocol::Event;
+
+    let (conn, screen_num) = x11rb::connect(None)?;
+    // XFIXES must be version-negotiated before any of its requests are used.
+    xfixes::query_version(&conn, 5, 0)?.reply()?;
+
+    let root = conn.setup().roots[screen_num].root;
+    let clipboard_atom = conn.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
+
+    let mask = SelectionEventMask::SET_SELECTION_OWNER
+        | SelectionEventMask::SELECTION_WINDOW_DESTROY
+        | SelectionEventMask::SELECTION_CLIENT_CLOSE;
+    xfixes::select_selection_input(&conn, root, clipboard_atom, mask)?.check()?;
+    conn.flush()?;
+
+    debug!("Linux clipboard watcher started (XFIXES selection notification)");
+
+    loop {
+        match conn.wait_for_event()? {
+            Event::XfixesSelectionNotify(_) => {
+                if !state.poll_once(true) {
+                    return Ok(());
                 }
             }
-            Err(_) => match clipboard.get_text() {
-                Ok(text) if !text.is_empty() => ClipboardContent::Text(text),
-                _ => continue,
-            },
-        };
-
-        let content_hash = hash_content(&content);
-
-        // Skip if content hasn't actually changed
-        if content_hash == last_hash {
-            continue;
+            _ => continue,
         }
-        last_hash = content_hash;
+    }
+}
 
-        // Echo suppression: skip if this is content we just wrote from a peer
-        let suppressed = suppress_hash.load(Ordering::Acquire);
-        if suppressed != 0 && suppressed == content_hash {
-            suppress_hash.store(0, Ordering::Release);
-            debug!("Clipboard change suppressed (echo from peer write)");
-            continue;
-        }
+/// Last-resort watcher for platforms with no change signal. Kept deliberately
+/// slow: without a cheap change check, every tick costs a full clipboard read
+/// (and a PNG encode when an image is on the clipboard).
+#[cfg(target_os = "linux")]
+fn polling_watch_loop(state: &mut WatchState) {
+    use std::time::Duration;
 
-        let desc = match &content {
-            ClipboardContent::Text(t) => format!("{} chars text", t.len()),
-            ClipboardContent::Image { png_data, width, height } => {
-                format!("{}x{} image ({} bytes PNG)", width, height, png_data.len())
-            }
-        };
-        debug!("Local clipboard changed ({})", desc);
-        if tx.blocking_send(ClipboardChangeEvent { content }).is_err() {
-            debug!("Clipboard watcher channel closed, stopping");
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        if !state.poll_once(true) {
             return;
         }
     }
@@ -256,90 +596,41 @@ fn macos_poll_loop(tx: mpsc::Sender<ClipboardChangeEvent>, suppress_hash: Arc<At
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::Ordering;
 
     fn text(s: &str) -> ClipboardContent {
         ClipboardContent::Text(s.into())
     }
 
+    fn image(bytes: Vec<u8>) -> ClipboardContent {
+        ClipboardContent::Image { png_data: bytes, width: 10, height: 20 }
+    }
+
+    // -- Hashing --
+
     #[test]
     fn test_hash_content_deterministic() {
-        let h1 = hash_content(&text("hello world"));
-        let h2 = hash_content(&text("hello world"));
-        assert_eq!(h1, h2);
+        assert_eq!(hash_content(&text("hello world")), hash_content(&text("hello world")));
     }
 
     #[test]
     fn test_hash_content_different_inputs_differ() {
-        let h1 = hash_content(&text("hello"));
-        let h2 = hash_content(&text("world"));
-        assert_ne!(h1, h2);
-    }
-
-    #[test]
-    fn test_hash_content_empty_string() {
-        let h = hash_content(&text(""));
-        // Should produce a valid u64, not panic
-        assert!(h > 0 || h == 0);
+        assert_ne!(hash_content(&text("hello")), hash_content(&text("world")));
     }
 
     #[test]
     fn test_hash_content_unicode() {
-        let h1 = hash_content(&text("こんにちは"));
-        let h2 = hash_content(&text("こんにちは"));
-        assert_eq!(h1, h2);
-        assert_ne!(h1, hash_content(&text("さようなら")));
+        assert_eq!(hash_content(&text("こんにちは")), hash_content(&text("こんにちは")));
+        assert_ne!(hash_content(&text("こんにちは")), hash_content(&text("さようなら")));
     }
 
     #[test]
     fn test_hash_content_text_vs_image_differ() {
-        let t = hash_content(&text("data"));
-        let i = hash_content(&ClipboardContent::Image {
-            png_data: b"data".to_vec(),
-            width: 1,
-            height: 1,
-        });
-        assert_ne!(t, i);
+        assert_ne!(hash_content(&text("data")), hash_content(&image(b"data".to_vec())));
     }
 
     #[test]
     fn test_hash_content_image_deterministic() {
-        let img = || ClipboardContent::Image {
-            png_data: vec![1, 2, 3],
-            width: 10,
-            height: 20,
-        };
-        assert_eq!(hash_content(&img()), hash_content(&img()));
-    }
-
-    #[test]
-    fn test_clipboard_watcher_suppress_next_sets_hash() {
-        let watcher = ClipboardWatcher::new();
-        assert_eq!(watcher.suppress_hash.load(Ordering::Acquire), 0);
-
-        let content = text("test content");
-        watcher.suppress_next(&content);
-        let stored = watcher.suppress_hash.load(Ordering::Acquire);
-        assert_eq!(stored, hash_content(&content));
-    }
-
-    #[test]
-    fn test_clipboard_watcher_suppress_hash_overwrites() {
-        let watcher = ClipboardWatcher::new();
-        watcher.suppress_next(&text("first"));
-        let h1 = watcher.suppress_hash.load(Ordering::Acquire);
-
-        watcher.suppress_next(&text("second"));
-        let h2 = watcher.suppress_hash.load(Ordering::Acquire);
-
-        assert_ne!(h1, h2);
-        assert_eq!(h2, hash_content(&text("second")));
-    }
-
-    #[test]
-    fn test_clipboard_watcher_initial_suppress_is_zero() {
-        let watcher = ClipboardWatcher::new();
-        assert_eq!(watcher.suppress_hash.load(Ordering::Acquire), 0);
+        assert_eq!(hash_content(&image(vec![1, 2, 3])), hash_content(&image(vec![1, 2, 3])));
     }
 
     #[test]
@@ -348,87 +639,92 @@ mod tests {
         assert_ne!(hash_content(&text("hello")), hash_content(&text(" hello")));
     }
 
+    // -- Echo suppression --
+
+    #[test]
+    fn suppressor_starts_empty() {
+        let s = EchoSuppressor::default();
+        assert!(!s.take(hash_content(&text("anything"))));
+    }
+
+    #[test]
+    fn suppressor_consumes_a_remembered_write() {
+        let s = EchoSuppressor::default();
+        let c = text("from peer");
+        s.remember(&c);
+        assert!(s.take(hash_content(&c)));
+        // Consumed: a second, genuinely-user-initiated copy of the same text
+        // must be broadcast rather than swallowed.
+        assert!(!s.take(hash_content(&c)));
+    }
+
+    #[test]
+    fn suppressor_ignores_unrelated_content() {
+        let s = EchoSuppressor::default();
+        s.remember(&text("peer wrote this"));
+        assert!(!s.take(hash_content(&text("user typed this"))));
+    }
+
+    /// The regression that a single-slot suppressor cannot survive: several
+    /// peer writes land before any of their echoes come back.
+    #[test]
+    fn suppressor_handles_interleaved_writes_from_multiple_peers() {
+        let s = EchoSuppressor::default();
+        let a = text("from machine A");
+        let b = image(vec![9, 9, 9]);
+        let c = text("from machine C");
+
+        s.remember(&a);
+        s.remember(&b);
+        s.remember(&c);
+
+        // Echoes arrive out of order; every one must still be recognised.
+        assert!(s.take(hash_content(&b)));
+        assert!(s.take(hash_content(&a)));
+        assert!(s.take(hash_content(&c)));
+    }
+
+    #[test]
+    fn suppressor_does_not_duplicate_entries() {
+        let s = EchoSuppressor::default();
+        s.remember(&text("same"));
+        s.remember(&text("same"));
+        assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn suppressor_is_bounded() {
+        let s = EchoSuppressor::default();
+        for i in 0..RECENT_SUPPRESS_SLOTS * 4 {
+            s.remember(&text(&format!("payload {}", i)));
+        }
+        assert_eq!(s.len(), RECENT_SUPPRESS_SLOTS);
+        // Oldest entries were evicted, newest are retained.
+        assert!(!s.take(hash_content(&text("payload 0"))));
+        assert!(s.take(hash_content(&text(&format!(
+            "payload {}",
+            RECENT_SUPPRESS_SLOTS * 4 - 1
+        )))));
+    }
+
+    // -- PNG --
+
     #[test]
     fn test_png_roundtrip() {
-        // Create a tiny 2x2 RGBA image
         let rgba: Vec<u8> = vec![
-            255, 0, 0, 255,   // red
-            0, 255, 0, 255,   // green
-            0, 0, 255, 255,   // blue
+            255, 0, 0, 255, // red
+            0, 255, 0, 255, // green
+            0, 0, 255, 255, // blue
             255, 255, 0, 255, // yellow
         ];
         let png = encode_rgba_to_png(2, 2, &rgba).unwrap();
         let (w, h, decoded) = decode_png_to_rgba(&png).unwrap();
-        assert_eq!(w, 2);
-        assert_eq!(h, 2);
+        assert_eq!((w, h), (2, 2));
         assert_eq!(decoded, rgba);
     }
-}
 
-/// Non-macOS: poll clipboard content by hash comparison every 250ms.
-#[cfg(not(target_os = "macos"))]
-fn generic_poll_loop(tx: mpsc::Sender<ClipboardChangeEvent>, suppress_hash: Arc<AtomicU64>) {
-    let mut clipboard = match arboard::Clipboard::new() {
-        Ok(cb) => cb,
-        Err(e) => {
-            error!("Failed to create clipboard in watcher thread: {}", e);
-            return;
-        }
-    };
-
-    let mut last_hash: u64 = 0;
-
-    debug!("Generic clipboard watcher started");
-
-    loop {
-        std::thread::sleep(Duration::from_millis(250));
-
-        // Try image first, then text
-        let content = match clipboard.get_image() {
-            Ok(img) => {
-                match encode_rgba_to_png(img.width, img.height, &img.bytes) {
-                    Ok(png_data) => ClipboardContent::Image {
-                        png_data,
-                        width: img.width as u32,
-                        height: img.height as u32,
-                    },
-                    Err(_) => match clipboard.get_text() {
-                        Ok(text) if !text.is_empty() => ClipboardContent::Text(text),
-                        _ => continue,
-                    },
-                }
-            }
-            Err(_) => match clipboard.get_text() {
-                Ok(text) if !text.is_empty() => ClipboardContent::Text(text),
-                _ => continue,
-            },
-        };
-
-        let content_hash = hash_content(&content);
-
-        if content_hash == last_hash {
-            continue;
-        }
-        last_hash = content_hash;
-
-        // Echo suppression
-        let suppressed = suppress_hash.load(Ordering::Acquire);
-        if suppressed != 0 && suppressed == content_hash {
-            suppress_hash.store(0, Ordering::Release);
-            debug!("Clipboard change suppressed (echo from peer write)");
-            continue;
-        }
-
-        let desc = match &content {
-            ClipboardContent::Text(t) => format!("{} chars text", t.len()),
-            ClipboardContent::Image { png_data, width, height } => {
-                format!("{}x{} image ({} bytes PNG)", width, height, png_data.len())
-            }
-        };
-        debug!("Local clipboard changed ({})", desc);
-        if tx.blocking_send(ClipboardChangeEvent { content }).is_err() {
-            debug!("Clipboard watcher channel closed, stopping");
-            return;
-        }
+    #[test]
+    fn decode_rejects_non_png() {
+        assert!(decode_png_to_rgba(b"definitely not a png").is_err());
     }
 }

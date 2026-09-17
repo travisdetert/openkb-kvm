@@ -37,9 +37,14 @@ enum WireMessage {
     Input(InputEvent),
 
     // Focus control
-    FocusEnter { x, y, clipboard_text },
+    FocusEnter { x, y },   // no clipboard payload — see clipboard-and-transfer.md
     FocusLeave,
     FocusReclaim,
+
+    // Clipboard (bulk lane)
+    ClipboardUpdate { content },                   // small payloads, inline
+    ClipboardBegin { id, kind, total_bytes },     // start of a chunked payload
+    ClipboardChunk { id, seq, data, last },       // 64 KB chunks
 
     // Heartbeat
     Ping(u64),       // sender's timestamp (ms)
