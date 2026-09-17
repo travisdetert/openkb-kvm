@@ -52,7 +52,11 @@ cleanup_sockets() {
     # Common socket locations
     local socket_patterns=(
         "/tmp/openkb-kvm.sock"
-        "/var/folders/*/T/openkb-kvm.sock"
+        # macOS per-user temp dirs are two levels deep
+        # (/var/folders/x4/3y1wlt.../T/), so a single "*" never matches and the
+        # socket silently survives a "clean".
+        "/var/folders/*/*/T/openkb-kvm.sock"
+        "${TMPDIR:-/tmp}/openkb-kvm.sock"
         "/run/user/*/openkb-kvm.sock"
         "$HOME/.cache/openkb-kvm.sock"
     )
