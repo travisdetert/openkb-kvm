@@ -15,6 +15,7 @@ use super::codec::MessageCodec;
 use super::connection::PeerEvent;
 use super::connection::PeerStream;
 use super::protocol::WireMessage;
+use crate::input::translate::PeerOs;
 use crate::security::cert::fingerprint_presented;
 
 /// Accepts any server certificate at the TLS layer (we have no CA — this is a
@@ -120,6 +121,7 @@ pub async fn connect_to_peer(
             screen_height: local_screen_height,
             cert_fingerprint: local_fingerprint.to_string(),
             group_id: None,
+            os: PeerOs::local(),
         })
         .await?;
 
@@ -131,7 +133,7 @@ pub async fn connect_to_peer(
         .await
         .ok_or_else(|| anyhow::anyhow!("Connection closed before HelloAck"))??;
 
-    let (peer_machine_id, peer_hostname, peer_sw, peer_sh) = match response {
+    let (peer_machine_id, peer_hostname, peer_sw, peer_sh, peer_os) = match response {
         WireMessage::HelloAck {
             machine_id,
             hostname,
@@ -140,12 +142,13 @@ pub async fn connect_to_peer(
             // Self-reported fingerprint is ignored for trust — we use the
             // TLS-presented cert fingerprint (`peer_fingerprint`) instead.
             cert_fingerprint: _,
+            os,
         } => {
             info!(
                 "Received HelloAck from {} ({}) - {}x{}",
                 hostname, machine_id, screen_width, screen_height
             );
-            (machine_id, hostname, screen_width, screen_height)
+            (machine_id, hostname, screen_width, screen_height, os)
         }
         other => {
             warn!("Expected HelloAck, got {:?}", other);
@@ -161,6 +164,7 @@ pub async fn connect_to_peer(
             address: address.to_string(),
             screen_width: peer_sw,
             screen_height: peer_sh,
+            peer_os,
             cert_fingerprint: peer_fingerprint,
             framed,
             is_initiator: true,

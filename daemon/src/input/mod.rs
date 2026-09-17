@@ -4,6 +4,7 @@ pub mod compat;
 pub mod inject;
 pub mod keymap;
 pub mod shake;
+pub mod translate;
 
 #[cfg(target_os = "macos")]
 pub mod visual;

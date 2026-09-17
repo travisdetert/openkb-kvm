@@ -131,7 +131,39 @@ controlled. Arrange A and B side-by-side in the UI first and **Save**.
       regains their machine. Log on B shows `FocusReclaim`. **Expid:** WS3 (Linux)
       / WS2 (Windows) reclaim; already worked on macOS.
 
-### 3.6 Shake to locate (new — test on every OS)
+### 3.6 Cross-platform shortcuts (new — the disorienting-behavior fix)
+
+Run these with **A and B on different platforms** — that is the only case the
+translation affects. See ADR 0005.
+
+- [ ] **Copy/paste across platforms (the big one).** With focus on B, select
+      text and press the *controller's* copy shortcut — `Cmd+C` if you're on a
+      Mac, `Ctrl+C` if you're on Windows/Linux. **Expected: it copies on B**,
+      even though B uses the other modifier. Paste likewise. Before this change
+      it did nothing.
+- [ ] Same for **Select-All**, **Save**, and **Quit** — use the controller's own
+      shortcut and expect the target's equivalent.
+- [ ] **Alt/Option is unchanged:** a shortcut using Option on a Mac must arrive
+      as Alt on the target, not as anything else.
+- [ ] **App switcher goes everywhere.** Press the controller's app-switch combo
+      (`Cmd+Tab` on macOS, `Alt+Tab` on Windows/Linux). **Expected: every
+      connected machine switches app, each using its own native switcher** — the
+      Mac uses Cmd+Tab, the PC uses Alt+Tab. Controller log shows
+      `SwitchApp { .. } — sending to all N peer(s)`.
+- [ ] **Shift reverses** the cycle on every machine.
+- [ ] **Window cycling:** ``Cmd+` `` (macOS) / ``Alt+` `` (Linux). Windows has no
+      equivalent and is **expected to be skipped** — the debug log says so. That
+      is correct behavior, not a bug.
+- [ ] **Overview:** `Ctrl+Up` (macOS Mission Control) ⇄ `Win+Tab` (Windows Task
+      View). Linux is **expected to be skipped** (no desktop-agnostic binding).
+- [ ] **Ctrl+Tab** cycles tabs on every machine. Note this fires often during
+      normal work — if switching tabs everywhere turns out to be unwanted, say
+      so and it's one line to drop.
+- [ ] **Known gap to confirm, not fix:** while focus is on B, the switcher
+      reaches every *peer* but **not the controller itself** (its input is
+      grabbed). Verify that's what you see, and whether it bothers you.
+
+### 3.7 Shake to locate (new — test on every OS)
 - [ ] With focus **local**, shake the mouse briskly back and forth. **Expected:**
       your own screen flashes white twice within ~300ms. Log shows
       `Mouse shake detected — flashing local screen`.
@@ -152,12 +184,12 @@ To see the flash without shaking (useful when checking a fresh Linux box or a
 machine with no compositor):
 `cargo run --manifest-path daemon/Cargo.toml --example locate_flash`
 
-### 3.7 Escape hotkey
+### 3.8 Escape hotkey
 - [ ] While controlling B, press **Ctrl+Alt+Esc** (macOS controller:
       **Ctrl+Option+Esc**). Focus releases back to local within ~1s.
       **Expid:** escape hotkey + watchdog.
 
-### 3.8 File transfer
+### 3.9 File transfer
 - [ ] Drag a small file onto B's tile in A's arrangement → transfer completes;
       file lands in B's Downloads; progress UI updates.
 - [ ] Repeat with a **large** file (e.g. 100 MB+) → completes, hash verifies (no

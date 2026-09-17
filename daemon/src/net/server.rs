@@ -15,6 +15,7 @@ use tracing::{error, info, warn};
 use super::codec::MessageCodec;
 use super::connection::{PeerEvent, PeerStream};
 use super::protocol::WireMessage;
+use crate::input::translate::PeerOs;
 use crate::security::cert::fingerprint_presented;
 
 /// Requires *a* client certificate but accepts any (TOFU — no CA). Mandating a
@@ -200,7 +201,7 @@ async fn handle_inbound(
         .await
         .ok_or_else(|| anyhow::anyhow!("Connection closed before Hello"))??;
 
-    let (peer_machine_id, peer_hostname, peer_sw, peer_sh) = match first_msg {
+    let (peer_machine_id, peer_hostname, peer_sw, peer_sh, peer_os) = match first_msg {
         WireMessage::Hello {
             machine_id,
             hostname,
@@ -209,13 +210,14 @@ async fn handle_inbound(
             // Self-reported fingerprint is ignored for trust — the TLS-presented
             // client cert fingerprint (`peer_fingerprint`) is authoritative.
             cert_fingerprint: _,
+            os,
             ..
         } => {
             info!(
                 "Received Hello from {} ({}) - {}x{}",
                 hostname, machine_id, screen_width, screen_height
             );
-            (machine_id, hostname, screen_width, screen_height)
+            (machine_id, hostname, screen_width, screen_height, os)
         }
         other => {
             warn!("Expected Hello, got {:?}", other);
@@ -231,6 +233,7 @@ async fn handle_inbound(
             screen_width: local_screen_width,
             screen_height: local_screen_height,
             cert_fingerprint: local_fingerprint,
+            os: PeerOs::local(),
         })
         .await?;
 
@@ -245,6 +248,7 @@ async fn handle_inbound(
             address: addr,
             screen_width: peer_sw,
             screen_height: peer_sh,
+            peer_os,
             cert_fingerprint: peer_fingerprint,
             framed,
             is_initiator: false,

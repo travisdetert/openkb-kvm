@@ -3,6 +3,7 @@
 
 mod common;
 
+use openkb_kvm_daemon::input::translate::PeerOs;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -79,6 +80,7 @@ async fn handshake_as_client(
 
     framed
         .send(WireMessage::Hello {
+            os: PeerOs::local(),
             machine_id: machine_id.into(),
             hostname: format!("{}.local", machine_id),
             screen_width: sw,
@@ -159,6 +161,7 @@ async fn test_peer_connect_sends_arrangement_to_peer() {
                 address,
                 screen_width,
                 screen_height,
+                PeerOs::local(),
                 framed,
                 coord_tx,
             );

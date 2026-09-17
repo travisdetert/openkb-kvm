@@ -3,6 +3,7 @@
 
 mod common;
 
+use openkb_kvm_daemon::input::translate::PeerOs;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -87,6 +88,7 @@ async fn test_client_server_handshake() {
     // Send Hello.
     framed
         .send(WireMessage::Hello {
+            os: PeerOs::local(),
             machine_id: "client-1".into(),
             hostname: "client.local".into(),
             screen_width: 2560,
@@ -101,6 +103,7 @@ async fn test_client_server_handshake() {
     let msg = framed.next().await.unwrap().unwrap();
     match msg {
         WireMessage::HelloAck {
+            os: _,
             machine_id,
             hostname,
             ..
@@ -138,6 +141,7 @@ async fn test_handshake_machine_id_exchange() {
 
     framed
         .send(WireMessage::Hello {
+            os: PeerOs::local(),
             machine_id: "peer-xyz".into(),
             hostname: "my-macbook.local".into(),
             screen_width: 3840,
@@ -151,6 +155,7 @@ async fn test_handshake_machine_id_exchange() {
     let ack = framed.next().await.unwrap().unwrap();
     match ack {
         WireMessage::HelloAck {
+            os: _,
             machine_id,
             screen_width,
             screen_height,
@@ -216,6 +221,7 @@ async fn test_message_exchange_after_handshake() {
     let mut framed = raw_tls_connect(port).await;
     framed
         .send(WireMessage::Hello {
+            os: PeerOs::local(),
             machine_id: "client-msg".into(),
             hostname: "client.local".into(),
             screen_width: 1920,
@@ -249,6 +255,7 @@ async fn test_message_exchange_after_handshake() {
                 address,
                 screen_width,
                 screen_height,
+                PeerOs::local(),
                 server_framed,
                 coord_tx,
             );
@@ -292,6 +299,7 @@ async fn test_peer_disconnect_sends_event() {
     let mut framed = raw_tls_connect(port).await;
     framed
         .send(WireMessage::Hello {
+            os: PeerOs::local(),
             machine_id: "client-disc".into(),
             hostname: "client.local".into(),
             screen_width: 1920,
@@ -324,6 +332,7 @@ async fn test_peer_disconnect_sends_event() {
                 address,
                 screen_width,
                 screen_height,
+                PeerOs::local(),
                 server_framed,
                 coord_tx,
             );
@@ -394,6 +403,7 @@ async fn test_heartbeat_tracking() {
         "127.0.0.1:0".into(),
         1920,
         1080,
+        PeerOs::local(),
         framed,
         coord_tx,
     );

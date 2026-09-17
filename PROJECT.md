@@ -42,8 +42,9 @@ v1 is done when all of these are true.
   §2 TOFU negative test (re-approval expected: fingerprints changed to DER-based
   in ADR 0002) and the §4 six-path capture/inject matrix. All machines must run
   the same build: the wire protocol changed incompatibly in ADR 0003 and again
-  in ADR 0004. Shake-to-locate (§3.6) is unverified on real hardware — its
-  false-positive threshold is the open question.
+  in ADR 0004. Shake-to-locate (§3.7) and cross-platform
+  shortcut translation (§3.6) are both unverified on real hardware — §3.6's
+  copy/paste check is the highest-value single test in the plan.
 - **Next:** Verify signed/notarized installers on clean machines; finish or cut
   the partial groups feature; backfill remaining ADRs. (Remaining osv advisories
   are npm dev-tooling and two no-fix unmaintained-crate notices — see SECURITY.md.)

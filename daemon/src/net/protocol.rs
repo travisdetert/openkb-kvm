@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::input::translate::PeerOs;
 use crate::input::types::InputEvent;
 
 /// Largest clipboard payload we will send or accept, in bytes. Anything bigger
@@ -82,6 +83,10 @@ pub enum WireMessage {
         screen_height: u32,
         cert_fingerprint: String,
         group_id: Option<Uuid>,
+        /// The sender's OS. Keyboard shortcuts mean different things on
+        /// different platforms, so the peer needs this to translate what it
+        /// forwards — see `input::translate`.
+        os: PeerOs,
     },
     HelloAck {
         machine_id: String,
@@ -89,6 +94,7 @@ pub enum WireMessage {
         screen_width: u32,
         screen_height: u32,
         cert_fingerprint: String,
+        os: PeerOs,
     },
 
     // -- Input --
@@ -266,6 +272,7 @@ mod tests {
     fn hello_with_group() {
         let gid = Uuid::new_v4();
         let msg = WireMessage::Hello {
+            os: PeerOs::MacOs,
             machine_id: "m1".into(),
             hostname: "host1".into(),
             screen_width: 1920,
@@ -286,6 +293,7 @@ mod tests {
     #[test]
     fn hello_without_group() {
         let msg = WireMessage::Hello {
+            os: PeerOs::MacOs,
             machine_id: "m1".into(),
             hostname: "host1".into(),
             screen_width: 2560,
@@ -306,6 +314,7 @@ mod tests {
     #[test]
     fn hello_ack_roundtrip() {
         let msg = WireMessage::HelloAck {
+            os: PeerOs::MacOs,
             machine_id: "m2".into(),
             hostname: "host2".into(),
             screen_width: 1920,

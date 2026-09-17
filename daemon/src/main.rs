@@ -33,6 +33,7 @@ use onboarding::{failures, kinds, Recorder};
 use clipboard::ClipboardReassembly;
 use net::protocol::{clipboard_messages, ClipboardContent, WireMessage};
 use input::shake::ShakeDetector;
+use input::translate::{self, PeerOs};
 use net::server::PeerServer;
 use platform::PlatformEvent;
 use screen::arrangement::ScreenArrangement;
@@ -133,6 +134,53 @@ fn peer_trusted(
         .get(machine_id)
         .map(|fp| known_peers.is_trusted(machine_id, fp))
         .unwrap_or(false)
+}
+
+/// Rewrite a forwarded key event so it means the same thing on the target.
+///
+/// Shortcuts are positional on the wire but semantic to the user: macOS puts the
+/// primary accelerator on Command, Windows and Linux put it on Control. Without
+/// this, `Cmd+C` arrives on Windows as `Win+C`. See `input::translate`.
+fn translate_for_peer(event: InputEvent, target_os: PeerOs) -> InputEvent {
+    let local = PeerOs::local();
+    match event {
+        InputEvent::KeyDown { keycode, modifiers } => InputEvent::KeyDown {
+            keycode: translate::translate_keycode(keycode, local, target_os),
+            modifiers: translate::translate_modifiers(modifiers, local, target_os),
+        },
+        InputEvent::KeyUp { keycode, modifiers } => InputEvent::KeyUp {
+            keycode: translate::translate_keycode(keycode, local, target_os),
+            modifiers: translate::translate_modifiers(modifiers, local, target_os),
+        },
+        InputEvent::ModifierChange { modifiers } => InputEvent::ModifierChange {
+            modifiers: translate::translate_modifiers(modifiers, local, target_os),
+        },
+        other => other,
+    }
+}
+
+/// Send a switcher gesture to every connected machine, in each one's own native
+/// key combination.
+///
+/// The user asked for one app-switch gesture to act on the whole desk, so this
+/// deliberately goes to *all* peers rather than only the one holding focus.
+async fn broadcast_gesture(
+    connections: &HashMap<String, PeerConnectionHandle>,
+    gesture: translate::Gesture,
+) {
+    for (machine_id, handle) in connections.iter() {
+        let Some(events) = translate::gesture_burst(gesture, handle.peer_os) else {
+            debug!(
+                "{:?} has no equivalent on {:?} ({}); skipping",
+                gesture, handle.peer_os, machine_id
+            );
+            continue;
+        };
+        debug!("Sending {:?} to {} as {:?}", gesture, machine_id, handle.peer_os);
+        for event in events {
+            let _ = handle.send(WireMessage::Input(event)).await;
+        }
+    }
 }
 
 /// Queue clipboard content to one peer, chunked when it is large enough to
@@ -362,6 +410,9 @@ async fn main() -> Result<()> {
     // Shake-to-locate. Lives on the controller because that is the machine
     // holding the mouse the user is shaking, whichever screen the cursor is on.
     let mut shake = ShakeDetector::new();
+    // Keycode of an in-flight switcher gesture, so its KeyUp is swallowed too
+    // and never re-broadcast or forwarded as a stray key.
+    let mut gesture_key: Option<u16> = None;
 
     // Macro to set focus and broadcast the change to the UI.
     macro_rules! set_focus {
@@ -803,6 +854,7 @@ async fn main() -> Result<()> {
                         machine_id,
                         hostname: peer_hostname,
                         address,
+                        peer_os,
                         screen_width: peer_sw,
                         screen_height: peer_sh,
                         cert_fingerprint,
@@ -877,6 +929,7 @@ async fn main() -> Result<()> {
                             address.clone(),
                             peer_sw,
                             peer_sh,
+                            peer_os,
                             framed,
                             peer_event_tx.clone(),
                         );
@@ -1670,6 +1723,31 @@ async fn main() -> Result<()> {
                             }
                         }
 
+                        // Switcher gestures (Cmd+Tab / Alt+Tab and friends) act on
+                        // every connected machine, each in its own native
+                        // combination. Recognised on KeyDown only; the matching
+                        // KeyUp is swallowed so it neither re-fires nor leaks
+                        // through as a stray Tab.
+                        match &input_event {
+                            InputEvent::KeyDown { keycode, modifiers } => {
+                                if let Some(gesture) =
+                                    translate::recognize(*keycode, *modifiers, PeerOs::local())
+                                {
+                                    info!("{:?} — sending to all {} peer(s)", gesture, connections.len());
+                                    gesture_key = Some(*keycode);
+                                    broadcast_gesture(&connections, gesture).await;
+                                    continue;
+                                }
+                            }
+                            InputEvent::KeyUp { keycode, .. } => {
+                                if gesture_key == Some(*keycode) {
+                                    gesture_key = None;
+                                    continue;
+                                }
+                            }
+                            _ => {}
+                        }
+
                         match &focus {
                             FocusState::Local => {
                                 // Local focus: input events are processed locally (nothing to do).
@@ -1738,7 +1816,8 @@ async fn main() -> Result<()> {
                                         _ => {}
                                     }
                                     recorder.record_once(kinds::FIRST_INPUT_FORWARDED, Some(target_id.clone()));
-                                    let _ = handle.send(WireMessage::Input(input_event)).await;
+                                    let translated = translate_for_peer(input_event, handle.peer_os);
+                                    let _ = handle.send(WireMessage::Input(translated)).await;
                                 }
                             }
                         }

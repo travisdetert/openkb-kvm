@@ -170,8 +170,9 @@ graph LR
 ```rust
 enum WireMessage {
     // Handshake
-    Hello { machine_id, hostname, screen_width, screen_height, cert_fingerprint, group_id },
-    HelloAck { machine_id, hostname, screen_width, screen_height, cert_fingerprint },
+    // `os` drives cross-platform shortcut translation (ADR 0005).
+    Hello { machine_id, hostname, screen_width, screen_height, cert_fingerprint, group_id, os },
+    HelloAck { machine_id, hostname, screen_width, screen_height, cert_fingerprint, os },
 
     // Input
     Input(InputEvent),

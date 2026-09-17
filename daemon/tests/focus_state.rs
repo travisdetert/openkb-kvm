@@ -3,6 +3,7 @@
 
 mod common;
 
+use openkb_kvm_daemon::input::translate::PeerOs;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,6 +75,7 @@ async fn setup_connected_pair(
 
     client_framed
         .send(WireMessage::Hello {
+            os: PeerOs::local(),
             machine_id: client_id.into(),
             hostname: format!("{}.local", client_id),
             screen_width: 2560,
@@ -108,6 +110,7 @@ async fn setup_connected_pair(
                 address,
                 screen_width,
                 screen_height,
+                PeerOs::local(),
                 framed,
                 coord_tx,
             );

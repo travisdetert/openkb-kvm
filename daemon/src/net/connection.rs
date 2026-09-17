@@ -11,6 +11,7 @@ use tokio_util::codec::Framed;
 use tracing::{error, info, warn};
 
 use super::codec::MessageCodec;
+use crate::input::translate::PeerOs;
 use super::protocol::WireMessage;
 
 /// TLS-wrapped stream that can be either a client or server TLS connection.
@@ -69,6 +70,9 @@ pub enum PeerEvent {
         address: String,
         screen_width: u32,
         screen_height: u32,
+        /// The peer's OS, so forwarded shortcuts can be translated to what that
+        /// platform actually means by them (`input::translate`).
+        peer_os: PeerOs,
         /// The peer's self-reported TLS certificate fingerprint (TOFU identity).
         cert_fingerprint: String,
         framed: Framed<PeerStream, MessageCodec>,
@@ -123,6 +127,8 @@ pub struct PeerConnectionHandle {
     pub address: String,
     pub screen_width: u32,
     pub screen_height: u32,
+    /// The peer's OS. Drives keyboard translation on every forwarded keystroke.
+    pub peer_os: PeerOs,
     pub last_heartbeat: Instant,
     /// Send outbound messages to the peer. Prefer `send()`, which routes to the
     /// right lane; this is exposed for tasks that own a clone of the sender.
@@ -171,6 +177,7 @@ impl PeerConnectionHandle {
         address: String,
         screen_width: u32,
         screen_height: u32,
+        peer_os: PeerOs,
         framed: Framed<PeerStream, MessageCodec>,
         coordinator_tx: mpsc::Sender<PeerEvent>,
     ) -> Self {
@@ -242,6 +249,7 @@ impl PeerConnectionHandle {
             address,
             screen_width,
             screen_height,
+            peer_os,
             last_heartbeat: Instant::now(),
             write_tx,
             _reader_task,

@@ -47,6 +47,8 @@ stateDiagram-v2
 | `FocusReclaim` | Receiver -> Sender | Physical input detected, reclaim local control |
 | `LocateCursor` | Controller -> Cursor owner | The user shook the mouse; flash that machine's screen |
 
+Switcher gestures are sent as ordinary `Input` events, already translated to the target's native combination — see [Cross-Platform Shortcut Translation](#cross-platform-shortcut-translation).
+
 ## Edge Detection
 
 The coordinator polls cursor position every 16ms and checks whether the cursor has hit a screen edge adjacent to another machine's screen.
@@ -310,6 +312,75 @@ fn evdev_to_macos(evdev: u16) -> Option<u16>
 | Left Option | 58 | 56 (LEFT_ALT) |
 
 Unmapped keycodes return `None` — the event is silently dropped on the receiving end.
+
+## Cross-Platform Shortcut Translation
+
+Source: `daemon/src/input/translate.rs` (ADR 0005)
+
+The wire protocol carries **positional** keys — a macOS keycode plus
+`shift/control/alt/meta` — and each injector maps those back to physical
+equivalents. Preserving position is the wrong thing to preserve: what a user
+means by a shortcut is *copy* or *switch app*, and those sit on different
+modifiers per platform.
+
+| Pressed on | Naively forwarded as | Would arrive as |
+|---|---|---|
+| macOS `Cmd+C` | meta+C | Windows `Win+C` — not copy |
+| Windows `Ctrl+C` | control+C | macOS `Ctrl+C` — not copy |
+| macOS `Cmd+Tab` | meta+Tab | Windows `Win+Tab` — Task View |
+| Windows `Alt+Tab` | alt+Tab | macOS `Option+Tab` — nothing |
+
+Translation happens on the **controller**, per target, using the peer's OS from
+the handshake (`Hello`/`HelloAck` carry an `os` field; an unknown value disables
+translation rather than guessing).
+
+### Layer 1 — the accelerator swap
+
+macOS puts the primary shortcut modifier on Command; Windows and Linux put it on
+Control. Crossing between those families swaps `meta` and `control`, so `Cmd+C`
+becomes `Ctrl+C` and back. The modifier's own keycode is swapped too, since
+holding Command also arrives as an ordinary KeyDown. **Alt/Option is never
+swapped** — it means the same thing on both families.
+
+### Layer 2 — named gestures
+
+App and window switching does *not* follow the accelerator (Command on macOS,
+**Alt** on Windows/Linux), so the swap alone still gets it wrong. These are
+recognised by meaning and re-emitted as the target's native combination:
+
+| Gesture | macOS | Windows | Linux/X11 |
+|---------|-------|---------|-----------|
+| `SwitchApp` | `Cmd+Tab` | `Alt+Tab` | `Alt+Tab` |
+| `CycleWindow` | ``Cmd+` `` | — (none) | ``Alt+` `` |
+| `Overview` | `Ctrl+Up` (Mission Control) | `Win+Tab` (Task View) | — (none) |
+| `SwitchTab` | `Ctrl+Tab` | `Ctrl+Tab` | `Ctrl+Tab` |
+
+Shift adds reverse cycling. Where a platform has no equivalent the gesture is
+**skipped with a debug log**, never approximated — Windows has no
+same-application window cycling, and X11 has no desktop-agnostic overview
+binding.
+
+### Gestures go to every machine
+
+A switcher gesture is broadcast to **all** connected peers, each in its own
+native combination — one Cmd+Tab switches the whole desk. Each peer receives a
+self-contained burst (stale accelerators released → modifiers down → key down →
+key up → modifiers up) rather than a mirrored held modifier, which could not be
+kept in step across several machines.
+
+```mermaid
+flowchart TD
+    K[Keystroke on controller] --> G{"Named gesture?"}
+    G -->|yes| B["Broadcast to ALL peers,<br/>each in its native combo"]
+    G -->|no| F{Focus remote?}
+    F -->|no| N[Handled locally by the OS]
+    F -->|yes| A["Accelerator swap<br/>for that peer's OS"]
+    A --> S[Forward to the focused peer]
+```
+
+**Known gap:** while focus is remote the controller's own input is grabbed and
+swallowed, so a broadcast switcher reaches every peer but not the controller
+itself.
 
 ## Shake to Locate
 
