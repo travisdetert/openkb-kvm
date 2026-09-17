@@ -1,0 +1,17 @@
+# gitleaks configuration for openkb-kvm.
+#
+# The default ruleset is used as-is; this file only narrows *where* it looks.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Build output and vendored dependencies are not part of this repo"
+paths = [
+  # Cargo build artifacts. Dependency crates bake their own test fixtures into
+  # .rmeta files — the `pem` crate's sample RSA key alone accounts for six
+  # findings — none of which are ours or tracked by git.
+  '''^target/''',
+  '''^daemon/target/''',
+  '''^ui/node_modules/''',
+  '''^node_modules/''',
+]

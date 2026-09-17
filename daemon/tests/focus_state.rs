@@ -129,6 +129,7 @@ async fn test_focus_enter_from_peer() {
     let (mut client, _handle, mut rx) = setup_connected_pair("local-fe", "peer-fe").await;
 
     let mut focus = FocusState::Local;
+    assert_eq!(focus, FocusState::Local, "focus starts local");
 
     // Peer sends FocusEnter.
     client
@@ -176,6 +177,7 @@ async fn test_focus_reclaim() {
     let (mut client, _handle, mut rx) = setup_connected_pair("local-fr", "peer-fr").await;
 
     let mut focus = FocusState::Remote("peer-fr".into());
+    assert_eq!(focus, FocusState::Remote("peer-fr".into()), "focus starts remote");
 
     // Peer sends FocusReclaim.
     client.send(WireMessage::FocusReclaim).await.unwrap();

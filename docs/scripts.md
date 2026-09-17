@@ -87,6 +87,34 @@ bash scripts/package-all.sh
 4. Runs `npm run build` in `ui/` to package the Electron app
 5. Output in `ui/dist/`
 
+## cross-check.sh
+
+Compile-checks the daemon for Linux and Windows from a macOS dev box, so the
+per-OS platform adapters can't silently break between real cross-machine tests.
+
+```bash
+bash scripts/cross-check.sh
+```
+
+### What It Does
+
+1. Writes a `zig cc` shim to `$TMPDIR` that strips the `--target=` flag cc-rs
+   injects (zig rejects the Rust triple and wants `-target x86_64-linux-gnu`)
+2. `cargo check --target x86_64-unknown-linux-gnu --all-targets` using zig as
+   the C compiler, archiver, and linker
+3. `cargo check --target x86_64-pc-windows-gnu --all-targets` using mingw-w64
+
+### Requirements
+
+```bash
+brew install mingw-w64 zig
+rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-gnu
+```
+
+This checks **compilation only**. Input capture and injection are per-OS system
+APIs that still have to be exercised on real hardware — see the
+[manual test plan](manual-test-plan.md).
+
 ## simulate-peer.js
 
 Node.js tool for testing peer handling without a second machine. See [Testing](testing.md#peer-simulation-tool) for details.
