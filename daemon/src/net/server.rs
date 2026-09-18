@@ -1,3 +1,4 @@
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -110,11 +111,11 @@ impl PeerServer {
     /// Run the TCP+TLS listener. Accepted connections perform TLS handshake,
     /// then Hello/HelloAck, then send a HandshakeComplete event to the coordinator.
     pub async fn run(self, coordinator_tx: mpsc::Sender<PeerEvent>) -> Result<()> {
-        let listener = TcpListener::bind(format!("0.0.0.0:{}", self.port)).await?;
-        info!("Peer server listening on port {} (TLS enabled)", self.port);
+        let listener = TcpListener::from_std(bind_peer_listener(self.port)?)?;
 
         loop {
             let (stream, addr) = listener.accept().await?;
+            let addr = normalize_peer_addr(addr);
             stream.set_nodelay(true)?;
             info!("Incoming peer connection from {}", addr);
 
@@ -376,5 +377,111 @@ mod tests {
             key_pem,
         );
         assert!(result.is_err());
+    }
+}
+
+/// Bind the peer listener so it accepts **both** IPv4 and IPv6.
+///
+/// mDNS advertises every address an interface has, so on an IPv6-enabled LAN
+/// peers try to reach us over IPv6 first. A listener bound to `0.0.0.0` refuses
+/// those connections and the two machines never pair — which presents as "peer
+/// discovered but won't connect" and is very easily misread as a firewall
+/// problem. It was: two local instances discovered each other and then failed
+/// every connection attempt, because every address mDNS gave them was IPv6.
+///
+/// `IPV6_V6ONLY` is set explicitly rather than inherited, because its default
+/// differs per platform — Windows defaults it *on* (IPv6 only), Linux and macOS
+/// usually off. Inheriting it would make this work on two of the three targets,
+/// which is the failure mode this project keeps running into.
+///
+/// Falls back to IPv4-only if IPv6 is unavailable, so a host with IPv6 disabled
+/// still listens rather than failing to start.
+fn bind_peer_listener(port: u16) -> Result<std::net::TcpListener> {
+    match bind_dual_stack(port) {
+        Ok(listener) => {
+            info!("Peer server listening on port {} (TLS enabled, IPv4 + IPv6)", port);
+            Ok(listener)
+        }
+        Err(e) => {
+            warn!(
+                "Dual-stack bind on port {} failed ({}); falling back to IPv4-only.                  Peers that reach this machine over IPv6 will not connect.",
+                port, e
+            );
+            let listener = std::net::TcpListener::bind(("0.0.0.0", port))?;
+            listener.set_nonblocking(true)?;
+            info!("Peer server listening on port {} (TLS enabled, IPv4 only)", port);
+            Ok(listener)
+        }
+    }
+}
+
+fn bind_dual_stack(port: u16) -> std::io::Result<std::net::TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_only_v6(false)?;
+    // Allows an immediate restart after the daemon exits, instead of waiting
+    // out TIME_WAIT on a port the user is trying to relaunch on.
+    socket.set_reuse_address(true)?;
+    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+    socket.listen(128)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
+}
+
+/// Report an IPv4 client that reached the dual-stack socket by its plain IPv4
+/// address rather than as `::ffff:a.b.c.d`.
+///
+/// The address is logged, shown in the UI and stored against the peer, so the
+/// mapped form would make the same machine look like two different ones
+/// depending on which socket family it happened to arrive on.
+pub fn normalize_peer_addr(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => SocketAddr::new(IpAddr::V4(v4), v6.port()),
+            None => addr,
+        },
+        v4 => v4,
+    }
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::*;
+
+    #[test]
+    fn ipv4_mapped_addresses_are_reported_as_ipv4() {
+        let mapped: SocketAddr = "[::ffff:192.168.1.5]:29800".parse().unwrap();
+        let normalized = normalize_peer_addr(mapped);
+        assert_eq!(normalized, "192.168.1.5:29800".parse::<SocketAddr>().unwrap());
+        assert!(normalized.is_ipv4(), "the same machine must not look like two peers");
+    }
+
+    #[test]
+    fn real_ipv6_addresses_are_left_alone() {
+        let real: SocketAddr = "[2600:1700:dbd4:10::43]:29800".parse().unwrap();
+        assert_eq!(normalize_peer_addr(real), real);
+    }
+
+    #[test]
+    fn ipv4_addresses_pass_through() {
+        let v4: SocketAddr = "192.168.1.64:29800".parse().unwrap();
+        assert_eq!(normalize_peer_addr(v4), v4);
+    }
+
+    #[test]
+    fn the_listener_accepts_both_families() {
+        // Port 0 lets the OS choose, so this is safe to run in parallel.
+        let listener = bind_dual_stack(0).expect("dual-stack bind");
+        let port = listener.local_addr().unwrap().port();
+
+        for target in [
+            format!("127.0.0.1:{}", port),
+            format!("[::1]:{}", port),
+        ] {
+            let addr: SocketAddr = target.parse().unwrap();
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2))
+                .unwrap_or_else(|e| panic!("connecting to {} failed: {}", target, e));
+        }
     }
 }

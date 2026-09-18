@@ -7,7 +7,7 @@
 # OpenKB-KVM — Charter
 
 **Status:** Building
-**Updated:** 2026-09-16
+**Updated:** 2026-09-17
 
 ## Goal
 A software KVM switch that shares one keyboard and mouse across multiple

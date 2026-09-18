@@ -200,6 +200,28 @@ The connection layer communicates with the coordinator via `PeerEvent`:
 
 ### PID File
 
+### Listener address family
+
+The peer listener binds `[::]` with `IPV6_V6ONLY` explicitly **disabled**, so one
+socket accepts both IPv4 and IPv6 (ADR 0006). This matters because mDNS
+advertises every address an interface has: on an IPv6-enabled LAN peers dial
+IPv6 first, and an IPv4-only listener refuses them — which looks exactly like a
+firewall problem.
+
+The flag is set rather than inherited because its default differs per platform
+(Windows defaults it on, Linux/macOS usually off). If the dual-stack bind fails
+because IPv6 is disabled on the host, the daemon falls back to `0.0.0.0` and
+logs a warning. Check the startup line to see which you got:
+
+```
+Peer server listening on port 29800 (TLS enabled, IPv4 + IPv6)
+Peer server listening on port 29800 (TLS enabled, IPv4 only)     <- fallback
+```
+
+IPv4 peers arriving on the dual-stack socket appear as `::ffff:a.b.c.d`; the
+server unmaps that before logging or storing it, so one machine never looks like
+two peers.
+
 The daemon writes its PID to `<config dir>/daemon.pid` on startup. On each start, `kill_previous_instance()` reads this file, sends `SIGTERM` to the old process, waits 500ms, and sends `SIGKILL` if still alive. The PID file is removed on clean shutdown.
 
 ### Restart

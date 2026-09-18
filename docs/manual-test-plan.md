@@ -258,7 +258,7 @@ machine:
 | Symptom | Likely cause / check |
 |---------|----------------------|
 | UI stuck "connecting to daemon" | Daemon crashed or socket/pipe mismatch — check the unified log for `IPC server listening on …` vs the UI's `Connecting to daemon at …`. |
-| Peer discovered but won't connect | **Check the log for `Connection refused` against an IPv6 address first.** The peer listener binds `0.0.0.0` (IPv4 only) while mDNS advertises IPv6 addresses, so on an IPv6-enabled LAN auto-connect is refused — reproduced locally 2026-09-16, not yet fixed. Otherwise: TCP 29800 blocked by firewall, or one side never accepted the TOFU prompt. |
+| Peer discovered but won't connect | TCP 29800 blocked by firewall; or one side never accepted the TOFU prompt. (An IPv4-only listener used to cause this on IPv6 networks — fixed in ADR 0006; the log line should read `IPv4 + IPv6`.) |
 | Cursor crosses but nothing types/clicks on target | Injection permission/path issue on the **controlled** machine (macOS Accessibility, Linux `/dev/uinput` perms). |
 | Typing/moving from a machine does nothing on others | Capture permission on the **controlling** machine (macOS Input Monitoring; Linux `input` group; Windows: check log for `Windows hooks installed`). |
 | Can't take my own machine back | Focus reclaim — confirm you're touching the *controlled* machine's own input; check log for `FocusReclaim`. |

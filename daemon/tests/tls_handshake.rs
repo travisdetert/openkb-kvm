@@ -526,3 +526,66 @@ async fn test_handshake_identity_is_tls_bound_not_self_reported() {
         other => panic!("Expected HandshakeComplete, got {:?}", other),
     }
 }
+
+/// A peer reaching this machine over IPv6 must complete the full handshake.
+///
+/// This is a regression test for a bug that silently prevented pairing on any
+/// IPv6-enabled LAN: mDNS advertises the interface's IPv6 addresses, peers dial
+/// those first, and the listener was bound to `0.0.0.0`, so every attempt was
+/// refused. It looked exactly like a firewall problem. TCP reachability alone
+/// isn't enough to assert here — the whole TLS + Hello/HelloAck exchange has to
+/// survive the address family.
+#[tokio::test]
+async fn handshake_completes_over_ipv6() {
+    let (port, mut rx, _server) = start_server("ipv6-server").await;
+
+    // Establish whether this host does IPv6 at all, *independently* of our
+    // server. Without this split, the old IPv4-only bind would simply make the
+    // connection fail and the test would skip — passing green on exactly the
+    // bug it exists to catch.
+    if std::net::TcpListener::bind("[::1]:0").is_err() {
+        eprintln!("skipping: IPv6 loopback is unavailable on this host");
+        return;
+    }
+
+    // From here a failure is ours, not the machine's.
+    let stream = TcpStream::connect(format!("[::1]:{}", port))
+        .await
+        .expect("the peer listener must accept IPv6 — mDNS advertises IPv6 addresses");
+    stream.set_nodelay(true).unwrap();
+
+    let connector = make_tls_connector();
+    let server_name = rustls::pki_types::ServerName::try_from("test.local").unwrap();
+    let tls_stream = connector.connect(server_name, stream).await.unwrap();
+    let mut framed = Framed::new(PeerStream::ClientTls(tls_stream), MessageCodec);
+
+    framed
+        .send(WireMessage::Hello {
+            os: PeerOs::local(),
+            machine_id: "ipv6-client".into(),
+            hostname: "client.local".into(),
+            screen_width: 1920,
+            screen_height: 1080,
+            cert_fingerprint: "DD:EE:FF".into(),
+            group_id: None,
+        })
+        .await
+        .unwrap();
+
+    let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("handshake over IPv6 timed out")
+        .expect("channel closed");
+
+    match event {
+        PeerEvent::HandshakeComplete { machine_id, address, .. } => {
+            assert_eq!(machine_id, "ipv6-client");
+            assert!(
+                address.contains("::1") || address.contains("127.0.0.1"),
+                "unexpected peer address: {}",
+                address
+            );
+        }
+        other => panic!("expected HandshakeComplete over IPv6, got {:?}", other),
+    }
+}
