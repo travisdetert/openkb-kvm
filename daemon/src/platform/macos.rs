@@ -17,6 +17,11 @@ pub struct MacOSAdapter {
     capture: MacOSCapture,
     injector: MacOSInjector,
     clipboard: Option<ClipboardSubsystem>,
+    /// Top-left of the whole desktop (every display) in global coordinates. The
+    /// arrangement pins this machine's screen at (0, 0), so positions handed to
+    /// and from the coordinator are offset by it.
+    origin_x: i32,
+    origin_y: i32,
     screen_width: u32,
     screen_height: u32,
 }
@@ -27,14 +32,19 @@ impl MacOSAdapter {
         let grab_state = capture.grab_state();
         let injector = MacOSInjector::with_grab_state(grab_state);
 
-        let (screen_width, screen_height) = injector
-            .screen_size()
-            .unwrap_or((1920, 1080));
+        // Every display, not just the main one: the KVM's edges are the desktop's
+        // outer edges, and the seam between two local displays never crosses.
+        let (origin_x, origin_y, screen_width, screen_height) = crate::input::macos::desktop_bounds();
+        info!("Desktop: {}x{} at ({}, {}) across {} display(s)", screen_width, screen_height,
+            origin_x, origin_y,
+            core_graphics::display::CGDisplay::active_displays().map(|d| d.len()).unwrap_or(1));
 
         Self {
             capture,
             injector,
             clipboard: ClipboardSubsystem::new(),
+            origin_x,
+            origin_y,
             screen_width,
             screen_height,
         }
@@ -130,11 +140,12 @@ impl PlatformAdapter for MacOSAdapter {
     }
 
     fn warp_cursor(&self, x: i32, y: i32) -> Result<()> {
-        self.injector.warp_cursor(x, y)
+        self.injector.warp_cursor(x + self.origin_x, y + self.origin_y)
     }
 
     fn cursor_position(&self) -> Result<(i32, i32)> {
-        self.injector.cursor_position()
+        let (x, y) = self.injector.cursor_position()?;
+        Ok((x - self.origin_x, y - self.origin_y))
     }
 
     fn on_focus_arrived(&self) {

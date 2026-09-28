@@ -20,6 +20,41 @@ use super::types::{InputEvent, Modifiers, MouseButton};
 /// Physical hardware events have userData=0, so we can distinguish them.
 const INJECTED_EVENT_TAG: i64 = 0x4F4B_4B56_4D00; // "OKKVM\0"
 
+/// The desktop as the KVM sees it: the union of every active display, in points.
+///
+/// Returned as `(origin_x, origin_y, width, height)` in global CoreGraphics
+/// coordinates, where the main display's top-left is (0, 0) and a display to its
+/// left or above has negative coordinates.
+///
+/// The KVM used to see only the main display. studio has a second monitor to the
+/// right of its main one, so its "right edge" was the seam between its own two
+/// displays: a slow push crossed to the next machine there, a fast one slid onto
+/// the second monitor, and the real outer edge never crossed at all.
+pub fn desktop_bounds() -> (i32, i32, u32, u32) {
+    let rects: Vec<(f64, f64, f64, f64)> = CGDisplay::active_displays()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|id| {
+            let b = CGDisplay::new(id).bounds();
+            (b.origin.x, b.origin.y, b.size.width, b.size.height)
+        })
+        .collect();
+    if rects.is_empty() {
+        let b = CGDisplay::main().bounds();
+        return (0, 0, b.size.width as u32, b.size.height as u32);
+    }
+    union_bounds(&rects)
+}
+
+/// Bounding box of display rects `(x, y, width, height)`.
+pub fn union_bounds(rects: &[(f64, f64, f64, f64)]) -> (i32, i32, u32, u32) {
+    let min_x = rects.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
+    let min_y = rects.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
+    let max_x = rects.iter().map(|r| r.0 + r.2).fold(f64::NEG_INFINITY, f64::max);
+    let max_y = rects.iter().map(|r| r.1 + r.3).fold(f64::NEG_INFINITY, f64::max);
+    (min_x as i32, min_y as i32, (max_x - min_x) as u32, (max_y - min_y) as u32)
+}
+
 /// A cursor warp made while input is grabbed, not yet seen in an event.
 ///
 /// macOS reports the jump of `CGWarpMouseCursorPosition` in the DELTA fields of
@@ -721,6 +756,28 @@ fn mouse_button_to_cg_up(button: MouseButton) -> (CGEventType, CGMouseButton) {
         MouseButton::Middle | MouseButton::Back | MouseButton::Forward => {
             (CGEventType::OtherMouseUp, CGMouseButton::Center)
         }
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::union_bounds;
+
+    #[test]
+    fn single_display_is_itself() {
+        assert_eq!(union_bounds(&[(0.0, 0.0, 1680.0, 1050.0)]), (0, 0, 1680, 1050));
+    }
+
+    #[test]
+    fn studio_main_plus_monitor_to_the_right() {
+        let r = [(0.0, 0.0, 2048.0, 1152.0), (2048.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(union_bounds(&r), (0, 0, 3968, 1152));
+    }
+
+    #[test]
+    fn display_left_of_main_moves_the_origin() {
+        let r = [(0.0, 0.0, 1440.0, 900.0), (-1920.0, -180.0, 1920.0, 1080.0)];
+        assert_eq!(union_bounds(&r), (-1920, -180, 3360, 1080));
     }
 }
 

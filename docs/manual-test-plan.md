@@ -268,7 +268,7 @@ machine:
 | Input reaches a peer you didn't accept | **Report immediately** — this is a TOFU enforcement failure. |
 | Linux/Wayland machine can be controlled but never hands the cursor off | The input-capture dialog was never answered. The log stops at `Wayland: requesting input capture`. If no dialog is visible, GNOME's portal can be wedged on an earlier, invisible one: `systemctl --user restart xdg-desktop-portal-gnome xdg-desktop-portal`, then restart the daemon. |
 | Peers take minutes to reconnect after a restart | Should not happen any more: each address gets 3 s and the retry sweep re-dials every 10 s. The log line `Connect to … failed:` lists every address tried and why. |
-| Cursor jumps to a peer while still on a *second* monitor | Edge detection only knows the **main** display's size. Arrange peers against edges of the main display that have no second monitor beside them. |
+| Cursor jumps to a peer while still on a *second* monitor, or slides onto a second monitor instead of crossing | On macOS the KVM treats every display as one desktop (the union of their bounds), so only the desktop's outer edges cross — restart the app after adding or removing a display. The startup log line `Desktop: WxH at (x, y) across N display(s)` shows what it sees. |
 
 **Log locations:** macOS `"$TMPDIR/openkb-kvm.log"`, Linux `/tmp/openkb-kvm.log`,
 Windows `%TEMP%\openkb-kvm.log`. Daemon-only logs also print to its stdout (dev:
