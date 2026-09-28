@@ -132,13 +132,20 @@ re-encode.
 graph LR
     A["Machine A<br/>clipboard changes"] -->|"ClipboardBegin + chunks"| B["Machine B"]
     A -->|"ClipboardBegin + chunks"| C["Machine C"]
-    B -.->|"suppressed<br/>(echo)"| C
-    C -.->|"suppressed<br/>(echo)"| B
+    B -->|"writes locally<br/>never forwards"| BC[("B's clipboard")]
+    C -->|"writes locally<br/>never forwards"| CC[("C's clipboard")]
 ```
 
-A machine that receives clipboard content relays it to every peer except the
-sender, so the mesh converges. Echo suppression on each receiver stops the
-relay from looping back.
+The machine where the copy happens sends it to **every** connected peer, and a
+receiver only writes it locally — it **never forwards** it. Peers form a full
+mesh (every daemon auto-connects to every other), so direct delivery reaches
+everyone.
+
+Receivers used to relay content to every peer except the sender, on the belief
+that echo suppression would stop it looping. It could not: suppression guards
+the local clipboard *watcher*, while the relay fired on receipt. With three
+machines the relay was a cycle — a 250 KB screenshot went round about 25 times a
+second, pegging the daemons and stalling cursor forwarding behind it.
 
 ---
 

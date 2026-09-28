@@ -203,18 +203,16 @@ fn send_clipboard(handle: &PeerConnectionHandle, content: &ClipboardContent, str
 ///
 /// The local write is queued, not performed here — PNG decode and the system
 /// clipboard call happen on the clipboard writer thread.
-fn apply_peer_clipboard(
-    platform: &dyn platform::PlatformAdapter,
-    connections: &HashMap<String, PeerConnectionHandle>,
-    from: &str,
-    content: ClipboardContent,
-    stream_id: u64,
-) {
-    for (peer_id, handle) in connections.iter() {
-        if peer_id != from {
-            send_clipboard(handle, &content, stream_id);
-        }
-    }
+/// Write a peer's clipboard content locally. Never forward it.
+///
+/// Peers form a full mesh — every daemon auto-connects to every other — so the
+/// machine where the copy happened already sends to everyone directly. This used
+/// to relay received content to every other peer as well, and with three
+/// machines that is a cycle with nothing to stop it: A→B→C→A→… A 250 KB
+/// screenshot went round about 25 times a second, the daemons pegged four
+/// cores, and cursor forwarding stuttered behind it. Echo suppression could not
+/// help: it guards the local clipboard watcher, and the relay fired on receipt.
+fn apply_peer_clipboard(platform: &dyn platform::PlatformAdapter, content: ClipboardContent) {
     platform.queue_clipboard_write(content);
 }
 
@@ -1251,13 +1249,7 @@ async fn main() -> Result<()> {
                             WireMessage::ClipboardUpdate { content } => {
                                 debug!("ClipboardUpdate from peer {}", machine_id);
                                 clipboard_stream_id += 1;
-                                apply_peer_clipboard(
-                                    &*platform,
-                                    &connections,
-                                    &machine_id,
-                                    content,
-                                    clipboard_stream_id,
-                                );
+                                apply_peer_clipboard(&*platform, content);
                             }
                             WireMessage::ClipboardBegin { id, kind, total_bytes } => {
                                 match ClipboardReassembly::begin(id, kind, total_bytes) {
@@ -1296,13 +1288,7 @@ async fn main() -> Result<()> {
                                         content.byte_len()
                                     );
                                     clipboard_stream_id += 1;
-                                    apply_peer_clipboard(
-                                        &*platform,
-                                        &connections,
-                                        &machine_id,
-                                        content,
-                                        clipboard_stream_id,
-                                    );
+                                    apply_peer_clipboard(&*platform, content);
                                 }
                             }
                             WireMessage::ScreenLayoutUpdate { screens: peer_screens } => {
