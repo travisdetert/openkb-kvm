@@ -138,37 +138,6 @@ fn peer_trusted(
         .unwrap_or(false)
 }
 
-/// Send a switcher gesture to every connected machine, in each one's own native
-/// key combination.
-///
-/// The user asked for one app-switch gesture to act on the whole desk, so this
-/// deliberately goes to *all* peers rather than only the one holding focus.
-/// The routing decision itself lives in `input::translate::gesture_plan`, which
-/// is pure and unit-tested; this is only the sending.
-async fn broadcast_gesture(
-    connections: &HashMap<String, PeerConnectionHandle>,
-    gesture: translate::Gesture,
-) {
-    let peers: Vec<(String, PeerOs)> = connections
-        .iter()
-        .map(|(id, handle)| (id.clone(), handle.peer_os))
-        .collect();
-
-    let plan = translate::gesture_plan(&peers, gesture);
-    for (id, _) in peers.iter().filter(|(id, _)| !plan.iter().any(|(p, _)| p == id)) {
-        debug!("{:?} has no equivalent on that platform ({}); skipping", gesture, id);
-    }
-
-    for (machine_id, events) in plan {
-        let Some(handle) = connections.get(&machine_id) else {
-            continue;
-        };
-        debug!("Sending {:?} to {} as {:?}", gesture, machine_id, handle.peer_os);
-        for event in events {
-            let _ = handle.send(WireMessage::Input(event)).await;
-        }
-    }
-}
 
 /// Queue clipboard content to one peer, chunked when it is large enough to
 /// matter.
@@ -417,7 +386,8 @@ async fn main() -> Result<()> {
     let mut shake = ShakeDetector::new();
     // Keycode of an in-flight switcher gesture, so its KeyUp is swallowed too
     // and never re-broadcast or forwarded as a stray key.
-    let mut gesture_key: Option<u16> = None;
+    // A switcher held open on the machine being driven: (target, gesture).
+    let mut held_gesture: Option<(String, translate::HeldGesture)> = None;
 
     // Macro to set focus and broadcast the change to the UI.
     macro_rules! set_focus {
@@ -1669,29 +1639,55 @@ async fn main() -> Result<()> {
                             }
                         }
 
-                        // Switcher gestures (Cmd+Tab / Alt+Tab and friends) act on
-                        // every connected machine, each in its own native
-                        // combination. Recognised on KeyDown only; the matching
-                        // KeyUp is swallowed so it neither re-fires nor leaks
-                        // through as a stray Tab.
-                        match &input_event {
-                            InputEvent::KeyDown { keycode, modifiers } => {
-                                if let Some(gesture) =
-                                    translate::recognize(*keycode, *modifiers, PeerOs::local())
-                                {
-                                    info!("{:?} — sending to all {} peer(s)", gesture, connections.len());
-                                    gesture_key = Some(*keycode);
-                                    broadcast_gesture(&connections, gesture).await;
-                                    continue;
+                        // Switcher gestures (Cmd+Tab / Alt+Tab and friends) act on the
+                        // machine being driven, and only there (ADR 0011). Locally they
+                        // are not touched at all — the OS handles its own switcher.
+                        // Remotely the switcher is HELD open for as long as the user
+                        // holds the modifier, in the target's native combination.
+                        if let FocusState::Remote(target_id) = &focus {
+                            if let Some(handle) = connections.get(target_id) {
+                                let target_os = handle.peer_os;
+                                let send_all = |events: Vec<InputEvent>| async move {
+                                    for ev in events {
+                                        let _ = handle.send(WireMessage::Input(ev)).await;
+                                    }
+                                };
+                                let held = held_gesture
+                                    .as_ref()
+                                    .filter(|(t, _)| t == target_id)
+                                    .map(|(_, h)| h.clone());
+                                match &input_event {
+                                    InputEvent::KeyDown { keycode, modifiers } => {
+                                        if let Some(h) = held.as_ref().filter(|h| h.source_key == *keycode) {
+                                            send_all(h.step(modifiers.shift)).await;
+                                            continue;
+                                        }
+                                        match translate::route_gesture(*keycode, *modifiers, PeerOs::local(), target_os) {
+                                            Some(translate::GestureRoute::Drop) => continue,
+                                            Some(translate::GestureRoute::Open(h)) => {
+                                                debug!("Opening a held switcher on {}", target_id);
+                                                send_all(h.open(modifiers.shift)).await;
+                                                held_gesture = Some((target_id.clone(), h));
+                                                continue;
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    InputEvent::KeyUp { keycode, .. } => {
+                                        if let Some(h) = held.as_ref() {
+                                            if h.source_key == *keycode {
+                                                continue;
+                                            }
+                                            // Letting go of the modifier commits the switch.
+                                            if translate::is_switcher_modifier(*keycode) {
+                                                send_all(h.close()).await;
+                                                held_gesture = None;
+                                            }
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
-                            InputEvent::KeyUp { keycode, .. } => {
-                                if gesture_key == Some(*keycode) {
-                                    gesture_key = None;
-                                    continue;
-                                }
-                            }
-                            _ => {}
                         }
 
                         match &focus {

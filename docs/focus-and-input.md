@@ -47,7 +47,7 @@ stateDiagram-v2
 | `FocusReclaim` | Receiver -> Sender | Physical input detected, reclaim local control |
 | `LocateCursor` | Controller -> Cursor owner | The user shook the mouse; flash that machine's screen |
 
-Switcher gestures are sent as ordinary `Input` events, already translated to the target's native combination — see [Cross-Platform Shortcut Translation](#cross-platform-shortcut-translation).
+Switcher gestures go only to the machine being driven, held open in the target's native combination for as long as the modifier is held — see [Cross-Platform Shortcut Translation](#cross-platform-shortcut-translation) and ADR 0011.
 
 ## Edge Detection
 
@@ -389,27 +389,33 @@ Shift adds reverse cycling. Where a platform has no equivalent the gesture is
 same-application window cycling, and X11 has no desktop-agnostic overview
 binding.
 
-### Gestures go to every machine
+### The switcher belongs to the machine being driven (ADR 0011)
 
-A switcher gesture is broadcast to **all** connected peers, each in its own
-native combination — one Cmd+Tab switches the whole desk. Each peer receives a
-self-contained burst (stale accelerators released → modifiers down → key down →
-key up → modifiers up) rather than a mirrored held modifier, which could not be
-kept in step across several machines.
+A switcher gesture acts only where the cursor is, and stays **held open** for as
+long as the user holds its modifier — hold Command, tap Tab to walk the list,
+release to pick, exactly as on a single machine.
 
 ```mermaid
 flowchart TD
-    K[Keystroke on controller] --> G{"Named gesture?"}
-    G -->|yes| B["Broadcast to ALL peers,<br/>each in its native combo"]
-    G -->|no| F{Focus remote?}
-    F -->|no| N[Handled locally by the OS]
-    F -->|yes| A["Accelerator swap<br/>for that peer's OS"]
-    A --> S[Forward to the focused peer]
+    K[Keystroke on controller] --> F{Focus remote?}
+    F -->|no| N[Not intercepted —<br/>the local OS runs its switcher]
+    F -->|yes| R{"route_gesture()"}
+    R -->|not a gesture| A["Accelerator swap, forward"]
+    R -->|Forward: target already<br/>holds its native modifier| A
+    R -->|Open: different family| O["HeldGesture.open():<br/>release translated accelerator,<br/>hold native modifier, first step"]
+    O --> T["each further Tab → step()"]
+    T --> C["modifier released → close()"]
+    R -->|Drop: no equivalent| X[Send nothing]
 ```
 
-**Known gap:** while focus is remote the controller's own input is grabbed and
-swallowed, so a broadcast switcher reaches every peer but not the controller
-itself.
+A Mac driving a Mac forwards the keys untouched. A Mac driving Linux or Windows
+lets go of the Control that Command was forwarded as, holds Alt, and turns each
+Tab into one step. Every controller → target pair across the three platforms is
+simulated in `tests/cross_platform_input.rs`.
+
+This replaced a broadcast to every machine as a self-contained burst, which
+opened and closed the switcher on each tap (it looked suppressed; only the most
+recent app was reachable) and switched apps on machines nobody was using.
 
 ## Shake to Locate
 

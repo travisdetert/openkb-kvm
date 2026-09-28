@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 use tokio_util::codec::Framed;
 
-use openkb_kvm_daemon::input::translate::{self, Gesture, PeerOs};
+use openkb_kvm_daemon::input::translate::{self, PeerOs};
 use openkb_kvm_daemon::input::types::{InputEvent, Modifiers};
 use openkb_kvm_daemon::net::codec::MessageCodec;
 use openkb_kvm_daemon::net::connection::{PeerConnectionHandle, PeerEvent, PeerStream};
@@ -180,8 +180,13 @@ async fn cmd_tab_reaches_a_windows_peer_as_alt_tab() {
     let gesture = translate::recognize(KEY_TAB, mods(false, false, false, true), PeerOs::MacOs)
         .expect("Cmd+Tab is a switcher gesture on macOS");
 
-    let plan = translate::gesture_plan(&[("remote-peer".into(), PeerOs::Windows)], gesture);
-    let (_, events) = plan.into_iter().next().expect("Windows can switch apps");
+    let _ = gesture;
+    let Some(translate::GestureRoute::Open(held)) =
+        translate::route_gesture(KEY_TAB, mods(false, false, false, true), PeerOs::MacOs, PeerOs::Windows)
+    else {
+        panic!("a Mac driving Windows must open a held switcher");
+    };
+    let events = held.open(false);
     let sent = events.len();
     for event in events {
         handle.send(WireMessage::Input(event)).await.unwrap();
@@ -204,8 +209,13 @@ async fn alt_tab_reaches_a_macos_peer_as_cmd_tab() {
     let gesture = translate::recognize(KEY_TAB, mods(false, false, true, false), PeerOs::Windows)
         .expect("Alt+Tab is a switcher gesture on Windows");
 
-    let plan = translate::gesture_plan(&[("remote-peer".into(), PeerOs::MacOs)], gesture);
-    let (_, events) = plan.into_iter().next().unwrap();
+    let _ = gesture;
+    let Some(translate::GestureRoute::Open(held)) =
+        translate::route_gesture(KEY_TAB, mods(false, false, true, false), PeerOs::Windows, PeerOs::MacOs)
+    else {
+        panic!("Windows driving a Mac must open a held switcher");
+    };
+    let events = held.open(false);
     let sent = events.len();
     for event in events {
         handle.send(WireMessage::Input(event)).await.unwrap();
@@ -289,54 +299,61 @@ async fn a_held_command_key_is_itself_rewritten() {
 }
 
 // ---------------------------------------------------------------------------
-// Fan-out: one gesture, every machine, each in its own dialect.
+// The switcher belongs to the machine being driven, and stays open while held
+// (ADR 0011 — it used to be fired as a burst at every machine).
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn one_gesture_reaches_every_peer_in_its_own_combo() {
-    let peers = vec![
-        ("mac".to_string(), PeerOs::MacOs),
-        ("win".to_string(), PeerOs::Windows),
-        ("lin".to_string(), PeerOs::Linux),
-    ];
-    let plan = translate::gesture_plan(&peers, Gesture::SwitchApp { reverse: false });
-
-    assert_eq!(plan.len(), 3, "every machine switches apps");
-    for (id, events) in plan {
-        let (key, m) = gesture_key_event(&events);
-        assert_eq!(key, KEY_TAB);
-        match id.as_str() {
-            "mac" => assert!(m.meta && !m.alt, "mac uses Command"),
-            _ => assert!(m.alt && !m.meta, "{} uses Alt", id),
-        }
-    }
+async fn mac_driving_mac_forwards_the_real_keys() {
+    // Command is already held on the target; forwarding Tab as-is keeps the
+    // native switcher open for as long as the user holds Command.
+    assert_eq!(
+        translate::route_gesture(KEY_TAB, mods(false, false, false, true), PeerOs::MacOs, PeerOs::MacOs),
+        Some(translate::GestureRoute::Forward)
+    );
 }
 
 #[tokio::test]
-async fn a_peer_with_no_equivalent_is_skipped_not_approximated() {
-    let peers = vec![
-        ("mac".to_string(), PeerOs::MacOs),
-        ("win".to_string(), PeerOs::Windows),
-    ];
+async fn a_held_switcher_opens_once_steps_on_each_tab_and_commits_on_release() {
+    let Some(translate::GestureRoute::Open(held)) =
+        translate::route_gesture(KEY_TAB, mods(false, false, false, true), PeerOs::MacOs, PeerOs::Linux)
+    else {
+        panic!("a Mac driving Linux opens a held switcher");
+    };
 
+    // Opening: Command (arriving on Linux as Control) is let go, Alt goes DOWN
+    // and stays down, then the first Tab.
+    let open = held.open(false);
+    let alt_down = open.iter().any(|e| matches!(e, InputEvent::KeyDown { keycode: 58, .. }));
+    let alt_up = open.iter().any(|e| matches!(e, InputEvent::KeyUp { keycode: 58, .. }));
+    assert!(alt_down && !alt_up, "Alt must stay held so the switcher stays open");
+    assert!(open.iter().any(|e| matches!(e, InputEvent::KeyUp { keycode: 59, .. })),
+        "the translated Control must be released, or it would be Ctrl+Alt+Tab");
+
+    // Each further Tab is only a step — no modifier churn, so the switcher walks.
+    let step = held.step(false);
+    assert_eq!(step.len(), 2);
+    assert!(step.iter().all(|e| matches!(e,
+        InputEvent::KeyDown { keycode: KEY_TAB, .. } | InputEvent::KeyUp { keycode: KEY_TAB, .. })));
+
+    // Releasing Command commits: Alt comes up.
+    assert!(held.close().iter().any(|e| matches!(e, InputEvent::KeyUp { keycode: 58, .. })));
+}
+
+#[tokio::test]
+async fn a_target_with_no_equivalent_gets_nothing() {
     // Windows has no same-application window cycling.
-    let plan = translate::gesture_plan(&peers, Gesture::CycleWindow { reverse: false });
-    let ids: Vec<&str> = plan.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(ids, vec!["mac"], "Windows must be skipped, not sent a near-miss");
-
-    // X11 has no desktop-agnostic overview binding.
-    let linux_only = vec![("lin".to_string(), PeerOs::Linux)];
-    assert!(
-        translate::gesture_plan(&linux_only, Gesture::Overview).is_empty(),
-        "Linux overview must be skipped"
+    assert_eq!(
+        translate::route_gesture(50, mods(false, false, false, true), PeerOs::MacOs, PeerOs::Windows),
+        Some(translate::GestureRoute::Drop)
     );
 }
 
 #[tokio::test]
 async fn an_unknown_peer_is_never_guessed_at() {
-    let peers = vec![("mystery".to_string(), PeerOs::Unknown)];
-    assert!(
-        translate::gesture_plan(&peers, Gesture::SwitchApp { reverse: false }).is_empty(),
+    assert_eq!(
+        translate::route_gesture(KEY_TAB, mods(false, false, false, true), PeerOs::MacOs, PeerOs::Unknown),
+        Some(translate::GestureRoute::Drop),
         "a peer that did not announce its OS gets nothing rather than a guess"
     );
 
@@ -347,60 +364,83 @@ async fn an_unknown_peer_is_never_guessed_at() {
 }
 
 // ---------------------------------------------------------------------------
-// The burst shape — why it is a burst at all.
+// Every controller -> target pair, simulated end to end. There is no Windows
+// machine in the fleet, so this is what stands in for one.
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
-async fn the_burst_releases_a_held_accelerator_before_switching() {
-    // The controller's Command was already forwarded before Tab arrived. Left
-    // held, a Windows peer would see Ctrl+Alt+Tab instead of Alt+Tab.
-    let events = translate::gesture_burst(Gesture::SwitchApp { reverse: false }, PeerOs::Windows)
-        .expect("Windows switches apps");
-
-    let first_key_down = events
-        .iter()
-        .position(|e| matches!(e, InputEvent::KeyDown { .. }))
-        .expect("burst presses something");
-
-    let released_first: Vec<u16> = events[..first_key_down]
-        .iter()
-        .filter_map(|e| match e {
-            InputEvent::KeyUp { keycode, .. } => Some(*keycode),
-            _ => None,
-        })
-        .collect();
-
-    for accelerator in [55u16, 59, 58] {
-        assert!(
-            released_first.contains(&accelerator),
-            "accelerator {} must be released before the gesture",
-            accelerator
-        );
+/// What a target has physically held after applying `events` to `held`.
+fn apply(held: &mut Vec<u16>, events: &[InputEvent]) {
+    for e in events {
+        match e {
+            InputEvent::KeyDown { keycode, .. } if is_modifier(*keycode) => {
+                if !held.contains(keycode) {
+                    held.push(*keycode);
+                }
+            }
+            InputEvent::KeyUp { keycode, .. } => held.retain(|k| k != keycode),
+            _ => {}
+        }
     }
 }
 
-#[tokio::test]
-async fn the_burst_is_balanced_so_no_modifier_is_left_down() {
-    for target in [PeerOs::MacOs, PeerOs::Windows, PeerOs::Linux] {
-        let Some(events) = translate::gesture_burst(Gesture::SwitchApp { reverse: true }, target)
-        else {
-            continue;
-        };
+fn is_modifier(k: u16) -> bool {
+    matches!(k, 55 | 54 | 59 | 62 | 58 | 61 | 56 | 60)
+}
 
-        let mut held: Vec<u16> = Vec::new();
-        for event in &events {
-            match event {
-                InputEvent::KeyDown { keycode, .. } => held.push(*keycode),
-                InputEvent::KeyUp { keycode, .. } => held.retain(|k| k != keycode),
-                _ => {}
+#[tokio::test]
+async fn every_pair_holds_the_native_switcher_open_and_leaves_nothing_stuck() {
+    use PeerOs::*;
+    let oses = [MacOs, Windows, Linux];
+    for source in oses {
+        for target in oses {
+            // The switcher modifier the user physically holds on the controller.
+            let (src_mod_key, src_mods) = match source {
+                MacOs => (55u16, mods(false, false, false, true)),     // Command
+                _ => (58u16, mods(false, false, true, false)),         // Alt
+            };
+            // What the target must hold while Tab arrives.
+            let native_mod = match target { MacOs => 55u16, _ => 58u16 };
+
+            // 1. The modifier goes down and is forwarded like any key.
+            let mut held = Vec::new();
+            let down = translate::translate_event(
+                InputEvent::KeyDown { keycode: src_mod_key, modifiers: src_mods }, source, target);
+            apply(&mut held, &[down]);
+
+            // 2. Tab, three times — the switcher must stay open across all of them.
+            let route = translate::route_gesture(KEY_TAB, src_mods, source, target)
+                .unwrap_or_else(|| panic!("{:?}->{:?}: Tab with the switcher modifier is a gesture", source, target));
+            let tabs_at: Vec<Vec<u16>> = match &route {
+                translate::GestureRoute::Forward => (0..3).map(|_| held.clone()).collect(),
+                translate::GestureRoute::Open(h) => {
+                    let mut snapshots = Vec::new();
+                    let open = h.open(false);
+                    let tab = open.iter().position(|e| matches!(e, InputEvent::KeyDown { keycode: KEY_TAB, .. })).unwrap();
+                    apply(&mut held, &open[..tab]);
+                    snapshots.push(held.clone());
+                    apply(&mut held, &open[tab..]);
+                    for _ in 0..2 {
+                        snapshots.push(held.clone());
+                        apply(&mut held, &h.step(false));
+                    }
+                    snapshots
+                }
+                translate::GestureRoute::Drop => panic!("{:?}->{:?}: every OS has an app switcher", source, target),
+            };
+            for (i, at) in tabs_at.iter().enumerate() {
+                assert_eq!(at, &vec![native_mod],
+                    "{:?}->{:?}: at Tab #{} the target must hold exactly its switcher modifier ({}), held {:?}",
+                    source, target, i + 1, native_mod, at);
             }
+
+            // 3. Letting go commits and leaves nothing down.
+            let up = translate::translate_event(
+                InputEvent::KeyUp { keycode: src_mod_key, modifiers: Modifiers::default() }, source, target);
+            apply(&mut held, &[up]);
+            if let translate::GestureRoute::Open(h) = &route {
+                apply(&mut held, &h.close());
+            }
+            assert!(held.is_empty(), "{:?}->{:?}: keys left down after the switch: {:?}", source, target, held);
         }
-        assert!(
-            held.is_empty(),
-            "{:?} left keys down after the burst: {:?} — a stuck modifier is worse \
-             than a missed switch",
-            target,
-            held
-        );
     }
 }

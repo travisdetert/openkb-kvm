@@ -4,7 +4,8 @@ Date: 2026-09-16
 
 ## Status
 
-Accepted
+Accepted. Points 3 and 4 (broadcast to every machine; the self-contained
+burst) superseded by [ADR 0011](0011-switcher-held-on-the-driven-machine.md).
 
 ## Context
 

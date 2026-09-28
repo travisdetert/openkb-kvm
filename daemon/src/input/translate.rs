@@ -300,57 +300,124 @@ pub fn modifier_keycodes(mods: Modifiers) -> Vec<u16> {
 const KEY_OPTION_LEFT: u16 = 58;
 const KEY_SHIFT_LEFT: u16 = 56;
 
-/// The full key sequence that performs `gesture` on `target`, as self-contained
-/// wire events.
-///
-/// Self-contained is the point. Mirroring a *held* modifier across several
-/// machines and hoping each one opens, cycles and commits its switcher in step
-/// is not something we can make reliable; pressing and releasing the whole
-/// combination on each machine is. The burst therefore also releases any
-/// accelerator the controller is still physically holding, because that
-/// modifier was already forwarded before the gesture key arrived — without this,
-/// a Mac holding Command turns the peer's `Alt+Tab` into `Ctrl+Alt+Tab`.
-///
-/// Returns `None` when the target has no equivalent for the gesture.
-pub fn gesture_burst(gesture: Gesture, target: PeerOs) -> Option<Vec<super::types::InputEvent>> {
-    use super::types::InputEvent;
+const KEY_OPTION_RIGHT: u16 = 61;
 
-    let (key, mods) = keystroke_for(gesture, target)?;
-    let none = Modifiers::default();
-    let mut events = Vec::new();
-
-    // Clear any accelerator the controller is still holding.
-    for stale in [KEY_COMMAND_LEFT, KEY_CONTROL_LEFT, KEY_OPTION_LEFT] {
-        events.push(InputEvent::KeyUp { keycode: stale, modifiers: none });
+/// Every keycode that carries a modifier we may need to release, both sides.
+fn modifier_keys_both_sides(mods: Modifiers) -> Vec<u16> {
+    let mut keys = Vec::new();
+    if mods.control {
+        keys.extend([KEY_CONTROL_LEFT, KEY_CONTROL_RIGHT]);
     }
-
-    let modifier_keys = modifier_keycodes(mods);
-    for &m in &modifier_keys {
-        events.push(InputEvent::KeyDown { keycode: m, modifiers: mods });
+    if mods.alt {
+        keys.extend([KEY_OPTION_LEFT, KEY_OPTION_RIGHT]);
     }
-    events.push(InputEvent::KeyDown { keycode: key, modifiers: mods });
-    events.push(InputEvent::KeyUp { keycode: key, modifiers: mods });
-    for &m in modifier_keys.iter().rev() {
-        events.push(InputEvent::KeyUp { keycode: m, modifiers: none });
+    if mods.meta {
+        keys.extend([KEY_COMMAND_LEFT, KEY_COMMAND_RIGHT]);
     }
-
-    Some(events)
+    keys
 }
 
+/// Keycodes of the modifiers a switcher is held open with (Shift excluded — it
+/// only picks the direction, and is forwarded as it is).
+pub fn is_switcher_modifier(keycode: u16) -> bool {
+    matches!(
+        keycode,
+        KEY_COMMAND_LEFT | KEY_COMMAND_RIGHT | KEY_CONTROL_LEFT | KEY_CONTROL_RIGHT | KEY_OPTION_LEFT | KEY_OPTION_RIGHT
+    )
+}
 
-/// Work out what each peer should receive for a switcher gesture.
+/// What to do with a keystroke on the machine being driven, if it is a gesture.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GestureRoute {
+    /// Forward the keys as they are: the target's own combination is what it
+    /// will already receive (Mac driving a Mac — Command is held, Tab arrives).
+    Forward,
+    /// The target needs a different modifier held: open a held gesture.
+    Open(HeldGesture),
+    /// The target has no equivalent — send nothing rather than a near miss.
+    Drop,
+}
+
+/// A switcher held open on the machine being driven, for as long as the user
+/// holds the gesture's modifier (ADR 0011).
 ///
-/// Pure on purpose: the interesting behaviour — every peer gets its *own*
-/// native combination, and a peer with no equivalent is skipped rather than
-/// approximated — is then testable without a network.
-pub fn gesture_plan(
-    peers: &[(String, PeerOs)],
-    gesture: Gesture,
-) -> Vec<(String, Vec<super::types::InputEvent>)> {
-    peers
-        .iter()
-        .filter_map(|(id, os)| gesture_burst(gesture, *os).map(|events| (id.clone(), events)))
-        .collect()
+/// A switcher is a held interaction: hold Command, tap Tab to walk the list,
+/// release to pick. Sending each Tab as a self-contained press-and-release of
+/// the whole combination (the old burst) opened and committed the switcher on
+/// every tap, so it flashed and closed — it looked suppressed, and only the
+/// most recent app was ever reachable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldGesture {
+    /// The controller's key whose presses step the switcher (Tab, `).
+    pub source_key: u16,
+    native_key: u16,
+    native_mods: Modifiers,
+    /// Modifiers the target holds from ordinary forwarding that the native
+    /// combination does not want (Command arrives on Linux as Control).
+    release_first: Vec<u16>,
+    /// The native modifier to press and hold (Alt on Linux and Windows).
+    hold: Vec<u16>,
+}
+
+impl HeldGesture {
+    /// Open the switcher: swap to the native modifier, then take the first step.
+    pub fn open(&self, reverse: bool) -> Vec<super::types::InputEvent> {
+        use super::types::InputEvent;
+        let none = Modifiers::default();
+        let mut events: Vec<InputEvent> = self
+            .release_first
+            .iter()
+            .map(|&k| InputEvent::KeyUp { keycode: k, modifiers: none })
+            .collect();
+        events.extend(self.hold.iter().map(|&k| InputEvent::KeyDown { keycode: k, modifiers: self.native_mods }));
+        events.extend(self.step(reverse));
+        events
+    }
+
+    /// One step through the switcher, with the modifier still held.
+    pub fn step(&self, reverse: bool) -> Vec<super::types::InputEvent> {
+        use super::types::InputEvent;
+        let mods = Modifiers { shift: reverse, ..self.native_mods };
+        vec![
+            InputEvent::KeyDown { keycode: self.native_key, modifiers: mods },
+            InputEvent::KeyUp { keycode: self.native_key, modifiers: mods },
+        ]
+    }
+
+    /// Commit: release the native modifier.
+    pub fn close(&self) -> Vec<super::types::InputEvent> {
+        use super::types::InputEvent;
+        let none = Modifiers::default();
+        self.hold.iter().rev().map(|&k| InputEvent::KeyUp { keycode: k, modifiers: none }).collect()
+    }
+}
+
+/// Route a keystroke on the machine being driven. `None` when it is not a
+/// gesture at all — forward it like any other key.
+pub fn route_gesture(keycode: u16, mods: Modifiers, source: PeerOs, target: PeerOs) -> Option<GestureRoute> {
+    let gesture = recognize(keycode, mods, source)?;
+    let Some((native_key, native)) = keystroke_for(gesture, target) else {
+        return Some(GestureRoute::Drop);
+    };
+    let unshifted = |m: Modifiers| Modifiers { shift: false, ..m };
+    let held = unshifted(translate_modifiers(mods, source, target));
+    let native = unshifted(native);
+    if native_key == translate_keycode(keycode, source, target) && held == native {
+        return Some(GestureRoute::Forward);
+    }
+    let not = |m: Modifiers, n: Modifiers| Modifiers {
+        control: m.control && !n.control,
+        alt: m.alt && !n.alt,
+        meta: m.meta && !n.meta,
+        shift: false,
+    };
+    Some(GestureRoute::Open(HeldGesture {
+        source_key: keycode,
+        native_key,
+        native_mods: native,
+        release_first: modifier_keys_both_sides(not(held, native)),
+        hold: modifier_keycodes(not(native, held)),
+    }))
 }
 
 /// Rewrite a forwarded key event so it means on `target` what it meant under
