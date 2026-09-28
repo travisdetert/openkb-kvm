@@ -95,7 +95,7 @@ The entry point is clamped to the target screen bounds so the cursor always land
 
 ### Adjacency Detection
 
-Edge detection uses fuzzy adjacency — it finds the nearest screen in the direction of the edge by comparing screen centers, rather than requiring pixel-perfect alignment. This tolerates small gaps or overlaps between screens in the arrangement.
+Edge detection finds the nearest screen in the direction of the edge by comparing screen centres, rather than requiring pixel-perfect alignment, so small gaps between screens are tolerated. That screen counts **only across the part of the edge it actually faces**: the cursor's position along the edge must fall within the neighbour's extent, give or take `OVERLAP_TOLERANCE_PX` (32 px). Elsewhere the edge is a wall (ADR 0010). The earlier rule let any screen in the direction count along the whole edge, which sent crossings into a neighbour's corner and let two barely-touching screens ping-pong control.
 
 ## Focus Transition Flow
 
@@ -250,7 +250,7 @@ Source: `daemon/src/input/macos.rs`
 - Scroll events use raw FFI (`CGEventCreateScrollWheelEvent`) since the safe API doesn't expose scroll creation
 - `FlagsChanged` events (modifier-only key presses) are converted to `KeyDown`/`KeyUp` based on the modifier state delta
 - `set_receiving_remote(true)` enables physical input detection — any local mouse/keyboard event triggers a reclaim signal
-- **Who decides a crossing:** the machine holding the physical mouse, always. While it drives a peer it tracks a virtual cursor on that peer's screen; when that cursor leaves, `screen::edge::resolve_remote_exit()` asks the same question a local edge hit would (fuzzy adjacency included): back to this machine at the matching point, **on to a third machine** directly, or — where nothing lies beyond — against a wall. A machine being driven never starts a crossing of its own. Before this, every exit returned home whichever edge it left through, and the driven machine's own edge poll raced the controller, ping-ponging focus between them.
+- **Who decides a crossing:** the machine holding the physical mouse, always. While it drives a peer it tracks a virtual cursor on that peer's screen; when that cursor leaves, `screen::edge::resolve_remote_exit()` asks the same question a local edge hit would (the same neighbour rule, ADR 0010): back to this machine at the matching point, **on to a third machine** directly, or — where nothing lies beyond — against a wall. A machine being driven never starts a crossing of its own. Before this, every exit returned home whichever edge it left through, and the driven machine's own edge poll raced the controller, ping-ponging focus between them.
 - **Warp artefact:** macOS reports a `CGWarpMouseCursorPosition` jump in the delta fields of the *next* mouse event. The coordinator warps to the screen centre the moment it grabs, so that jump used to be forwarded as the first move of every crossing — the peer's virtual cursor left its screen at once and control bounced straight back. `warp_cursor()` records any warp made while grabbed, and the capture subtracts it from the first mouse event that actually carries it (`strip_warp()`, unit-tested)
 
 ### Linux Implementation

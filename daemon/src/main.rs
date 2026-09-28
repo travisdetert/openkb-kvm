@@ -438,6 +438,9 @@ async fn main() -> Result<()> {
     // Used to detect when the cursor exits the remote screen so we can reclaim focus.
     let mut remote_cursor_x: i32 = 0;
     let mut remote_cursor_y: i32 = 0;
+    // Logged once per contact when a wall pins the virtual cursor, so a cursor that
+    // "won't leave" a peer shows up in the log instead of being silent.
+    let mut wall_logged = false;
     let mut connecting: HashSet<String> = HashSet::new(); // machine_ids we're currently connecting to
     let mut discovered_addresses: HashMap<String, Vec<String>> = HashMap::new(); // machine_id → addresses, best first
     let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
@@ -1727,7 +1730,7 @@ async fn main() -> Result<()> {
                                     );
                                     let settling = last_edge_transition.elapsed() < Duration::from_millis(250);
                                     match exit {
-                                        None => {}
+                                        None => wall_logged = false,
                                         Some(screen::edge::RemoteExit::Enter { machine_id: next, x, y })
                                             if !settling && next == config.machine_id =>
                                         {
@@ -1766,9 +1769,14 @@ async fn main() -> Result<()> {
                                             last_edge_transition = Instant::now();
                                             continue;
                                         }
-                                        Some(_) => {
+                                        Some(other) => {
                                             // A wall, an untrusted/absent peer, or still settling:
                                             // hold the virtual cursor on the driven screen.
+                                            if !settling && !wall_logged {
+                                                info!("Virtual cursor on {} held at ({}, {}): {:?}",
+                                                    target_id, remote_cursor_x, remote_cursor_y, other);
+                                                wall_logged = true;
+                                            }
                                             if let Some(ts) = arrangement.screens.get(target_id) {
                                                 remote_cursor_x = remote_cursor_x.clamp(0, ts.width as i32 - 1);
                                                 remote_cursor_y = remote_cursor_y.clamp(0, ts.height as i32 - 1);

@@ -2,6 +2,11 @@ use super::arrangement::{ScreenArrangement, ScreenPosition};
 
 const DEADZONE_PX: i32 = 5;
 
+/// How far past a neighbour's extent, along the edge, the cursor may be and still
+/// cross into it. Tolerates a screen dragged a little out of line; beyond it, the
+/// neighbour is not across this part of the edge at all.
+const OVERLAP_TOLERANCE_PX: i32 = 32;
+
 /// The edge of a screen that the cursor hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenEdge {
@@ -98,7 +103,22 @@ pub fn detect_edge_hit(
             }
         };
 
-        if in_direction {
+        // The neighbour must actually be across THIS part of the edge. Without this,
+        // any screen in the edge's direction counted: macbook2019's whole 1050 px
+        // left edge led to framework though they share 48 px, and a crossing there
+        // landed in framework's corner and ping-ponged straight back.
+        let across = match edge {
+            ScreenEdge::Left | ScreenEdge::Right => {
+                cursor_y >= screen.y - OVERLAP_TOLERANCE_PX
+                    && cursor_y < screen.y + screen.height as i32 + OVERLAP_TOLERANCE_PX
+            }
+            ScreenEdge::Top | ScreenEdge::Bottom => {
+                cursor_x >= screen.x - OVERLAP_TOLERANCE_PX
+                    && cursor_x < screen.x + screen.width as i32 + OVERLAP_TOLERANCE_PX
+            }
+        };
+
+        if in_direction && across {
             if best.is_none() || distance < best.unwrap().2 {
                 best = Some((id.as_str(), screen, distance));
             }
@@ -328,11 +348,14 @@ mod tests {
         arr.set_screen("left".into(), 0, 0, 1920, 1080, "left");
         arr.set_screen("right".into(), 1920, 0, 1920, 540, "left");
 
-        // Cursor at y=1000, but target only 540px tall — should clamp
-        let hit = detect_edge_hit(&arr, "left", 1916, 1000).unwrap();
+        // Just past the target's bottom, inside the overlap slack: enters, clamped.
+        let hit = detect_edge_hit(&arr, "left", 1916, 560).unwrap();
         assert_eq!(hit.edge, ScreenEdge::Right);
         assert!(hit.entry_y <= 540 - DEADZONE_PX - 1);
         assert!(hit.entry_y >= DEADZONE_PX + 1);
+
+        // Well below it (ADR 0010): the target is not across that part of the edge.
+        assert!(detect_edge_hit(&arr, "left", 1916, 1000).is_none());
     }
 
     #[test]
@@ -342,11 +365,14 @@ mod tests {
         arr.set_screen("top".into(), 0, 0, 1920, 1080, "top");
         arr.set_screen("bottom".into(), 0, 1080, 960, 1080, "top");
 
-        // Cursor at x=1800, but target only 960px wide — should clamp
-        let hit = detect_edge_hit(&arr, "top", 1800, 1076).unwrap();
+        // Just past the target's right side, inside the overlap slack: enters, clamped.
+        let hit = detect_edge_hit(&arr, "top", 980, 1076).unwrap();
         assert_eq!(hit.edge, ScreenEdge::Bottom);
         assert!(hit.entry_x <= 960 - DEADZONE_PX - 1);
         assert!(hit.entry_x >= DEADZONE_PX + 1);
+
+        // Well past it (ADR 0010): no crossing there.
+        assert!(detect_edge_hit(&arr, "top", 1800, 1076).is_none());
     }
 
     #[test]
@@ -456,5 +482,18 @@ mod tests {
             Some(RemoteExit::Enter { machine_id, .. }) => assert_eq!(machine_id, "mb"),
             other => panic!("expected Enter mb, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn a_neighbour_counts_only_where_it_is_across_the_edge() {
+        // macbook2019 overlaps framework by 48 px along its left edge.
+        let arr = fleet();
+        // In the shared strip (mb's top), leaving left goes to framework...
+        assert!(matches!(
+            resolve_remote_exit(&arr, "mb", -3, 20),
+            Some(RemoteExit::Enter { ref machine_id, .. }) if machine_id == "framework"
+        ));
+        // ...but halfway down, framework is not across that edge: a wall.
+        assert!(matches!(resolve_remote_exit(&arr, "mb", -3, 500), Some(RemoteExit::Wall { .. })));
     }
 }
