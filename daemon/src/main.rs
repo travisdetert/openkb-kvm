@@ -708,6 +708,11 @@ async fn main() -> Result<()> {
                             (r.machine_id.clone(), r.x, r.y, r.width, r.height)
                         }).collect();
                         arrangement.set_screens_from_ui(&batch, &config.machine_id);
+                        // Dragging a connected group in the UI moves this machine's
+                        // screen too; without re-pinning, edge detection compared the
+                        // real cursor (0..width) against a screen 11148 px away and
+                        // never fired again, and the offset was saved to config.
+                        arrangement.pin_local(&config.machine_id);
                         info!("Screen arrangement updated from UI ({} screens, epoch={})",
                             screens.len(), arrangement.edit_epoch_counter);
 
@@ -1356,16 +1361,7 @@ async fn main() -> Result<()> {
 
                                 // Re-pin local screen at origin (0,0) since cursor
                                 // coordinates are relative to local screen origin.
-                                if let Some(ls) = arrangement.screens.get(&config.machine_id).cloned() {
-                                    if ls.x != 0 || ls.y != 0 {
-                                        let dx = ls.x;
-                                        let dy = ls.y;
-                                        for screen in arrangement.screens.values_mut() {
-                                            screen.x -= dx;
-                                            screen.y -= dy;
-                                        }
-                                    }
-                                }
+                                arrangement.pin_local(&config.machine_id);
 
                                 // Log final arrangement after merge + re-pin for debugging.
                                 info!("Arrangement after merge: {:?}",

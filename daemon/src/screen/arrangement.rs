@@ -134,6 +134,23 @@ impl ScreenArrangement {
             .unwrap_or((width, height))
     }
 
+    /// Translate every screen so this machine's screen sits at (0, 0).
+    ///
+    /// Cursor positions are relative to the local screen's top-left, so the
+    /// arrangement must be too. A merge or a UI edit can move the local screen
+    /// (dragging a connected group in the UI moves all of it); this puts it back
+    /// while keeping every screen's position relative to the others.
+    pub fn pin_local(&mut self, local_machine_id: &str) {
+        if let Some((dx, dy)) = self.screens.get(local_machine_id).map(|l| (l.x, l.y)) {
+            if (dx, dy) != (0, 0) {
+                for screen in self.screens.values_mut() {
+                    screen.x -= dx;
+                    screen.y -= dy;
+                }
+            }
+        }
+    }
+
     /// Restore from saved config, preserving CRDT metadata.
     pub fn set_screen_from_saved(&mut self, pos: ScreenPosition) {
         if pos.edit_epoch > self.edit_epoch_counter {
@@ -604,6 +621,22 @@ mod tests {
     }
 
     // --- merge edge cases ---
+
+    #[test]
+    fn dragging_the_whole_group_keeps_local_pinned_and_layout_intact() {
+        let mut arr = ScreenArrangement::new();
+        // The UI moved the whole connected row by (+11148, +34571).
+        arr.set_screens_from_ui(&[
+            ("fw".into(), 9228, 34571, 1920, 1200),
+            ("st".into(), 11148, 34571, 2048, 1152),
+            ("mb".into(), 13196, 34571, 1680, 1050),
+        ], "st");
+        arr.pin_local("st");
+        let at = |id: &str| (arr.screens[id].x, arr.screens[id].y);
+        assert_eq!(at("st"), (0, 0));
+        assert_eq!(at("fw"), (-1920, 0));
+        assert_eq!(at("mb"), (2048, 0));
+    }
 
     #[test]
     fn ui_edit_moves_a_screen_but_keeps_its_measured_size() {
