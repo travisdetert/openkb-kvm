@@ -296,6 +296,15 @@ fn run_event_tap(
         let user_data = event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA);
         let is_injected = user_data == INJECTED_EVENT_TAG;
 
+        // Injected events are a peer's input replayed here, not local input. Let
+        // them through to the system untouched and keep them out of the capture
+        // stream: fed back in, a forwarded wiggle tripped this machine's own shake
+        // detector (both screens flashed) and counted as local activity.
+        if is_injected {
+            std::mem::forget(event);
+            return cg_event;
+        }
+
         let input_event = convert_event(event_type, &event);
 
         // Don't drop the CGEvent - we don't own it.
@@ -303,12 +312,13 @@ fn run_event_tap(
 
         // If we're receiving remote input and this is physical (not injected),
         // signal the main loop to reclaim focus from the remote controller.
-        if !is_injected
-            && input_event.is_some()
-            && state.receiving_remote.load(Ordering::SeqCst)
-        {
+        if input_event.is_some() && state.receiving_remote.load(Ordering::SeqCst) {
             // Fire once - clear the flag to avoid spamming.
             state.receiving_remote.store(false, Ordering::SeqCst);
+            // Name the event that did it: a reclaim nobody meant is otherwise
+            // impossible to tell apart from a real touch.
+            info!("Reclaim triggered by local {:?} (event type {}, userData {:#x})",
+                input_event, event_type_raw, user_data);
             let _ = state.reclaim_tx.try_send(());
         }
 
