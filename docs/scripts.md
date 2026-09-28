@@ -4,7 +4,7 @@ All scripts are in the `scripts/` directory.
 
 ## dev.sh
 
-Development startup script. Kills stale processes, cleans up, builds, and starts the app.
+Development startup script. Stops this project's stale processes, cleans up, builds, and starts the app.
 
 ```bash
 bash scripts/dev.sh
@@ -12,7 +12,7 @@ bash scripts/dev.sh
 
 ### What It Does
 
-1. Kills any running `openkb-kvm-daemon` and Electron processes
+1. Stops any running OpenKB-KVM daemon and this project's Electron/Vite processes (see [Which processes are ours](#which-processes-are-ours))
 2. Cleans up stale socket files (`/tmp/openkb-kvm.sock`) and PID files
 3. Checks if `node_modules/` exists — runs `setup.sh` if not
 4. Builds the daemon with `cargo build --manifest-path daemon/Cargo.toml`
@@ -49,16 +49,16 @@ bash scripts/restart.sh [subcommand]
 | Subcommand | Description |
 |------------|-------------|
 | *(none)* | Full restart: clean everything, rebuild daemon, start app |
-| `clean` | Kill processes, clean sockets/PIDs, free port 29800 |
+| `clean` | Stop our processes, clean sockets/PIDs, report what holds port 29800 |
 | `status` | Show running processes, socket status, port usage |
-| `force` | Force-kill all related processes with `SIGKILL` |
+| `force` | Stop our processes without the grace period (SIGKILL), then start |
 
 ### Cleanup Functions
 
-- `kill_processes()` — sends SIGTERM, waits, then SIGKILL to matching processes
+- `stop_ours()` (from `scripts/lib/ours.sh`) — SIGTERM to our processes, waits, then SIGKILL to whichever of *ours* remain
 - `cleanup_sockets()` — removes socket files from `/tmp` and `/var/folders`
 - `cleanup_pid_files()` — removes `daemon.pid` from config directory
-- `check_ports()` — checks if port 29800 is in use (via `lsof`), kills offending process
+- `check_ports()` — reports what holds port 29800 (via `lsof`). It never signals it: the holder may be anything.
 - `wait_for_processes_to_exit()` — polls with timeout for process termination
 
 ## build-daemon.sh
@@ -123,3 +123,24 @@ Node.js tool for testing peer handling without a second machine. See [Testing](t
 node scripts/simulate-peer.js --count 3
 node scripts/simulate-peer.js --interactive
 ```
+
+## Which processes are ours
+
+`scripts/lib/ours.sh` is the only place the scripts decide what to stop, and it
+selects by **program path**, never by a command-line pattern. A process is ours
+only if:
+
+- its executable is named exactly `openkb-kvm-daemon`, or
+- its executable — or the script `node` is running — lives under
+  `<project>/ui/node_modules/` (this project's Electron, electron-vite, Vite).
+
+The calling shell and its ancestors are always excluded. `restart.sh status`
+prints exactly this selection, so you can see what a `clean` would stop.
+
+🔴 **Why:** the scripts used to use `pgrep -f` patterns (`openkb`,
+`electron.*openkb`, `node.*dev`). A pattern matches the whole command line, and
+unrelated processes on these machines contain "openkb" in theirs: sibling
+Electron apps under `~/Sites/openkb-*`, and **mysqld**, whose
+`--log-error=<host>.openkb.cloud.err` names the machine. A "clean restart" of the
+KVM SIGKILLed mysqld (it recovered cleanly, but it must never happen). Don't add
+a pattern-based kill back.

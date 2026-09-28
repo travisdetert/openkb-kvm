@@ -11,59 +11,10 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 echo "🔄 OpenKB-KVM Restart Script"
 echo "=========================="
 
-# Build the list of our own ancestor PIDs so a broad pattern can never match the
-# shell that invoked this script. This is not hypothetical: the project lives in
-# a path containing "openkb", so `pgrep -f openkb` matches the calling shell's
-# own command line, and this script used to SIGKILL its own caller.
-ancestor_pids() {
-    local pid=$$
-    while [[ -n "$pid" && "$pid" != "0" && "$pid" != "1" ]]; do
-        echo "$pid"
-        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
-    done
-}
-
-# PIDs matching a pattern, excluding ourselves and every ancestor.
-matching_pids() {
-    local pattern="$1"
-    local excluded
-    excluded=$(ancestor_pids | paste -sd'|' -)
-    pgrep -f "$pattern" 2>/dev/null | grep -Ev "^(${excluded})$" || true
-}
-
-# Function to kill processes by name/pattern
-kill_processes() {
-    local pattern="$1"
-    local signal="${2:-TERM}"
-
-    echo "🔍 Looking for processes matching: $pattern"
-
-    # Find PIDs matching the pattern
-    local pids=$(matching_pids "$pattern")
-    
-    if [[ -n "$pids" ]]; then
-        echo "📝 Found PIDs: $pids"
-        for pid in $pids; do
-            echo "💀 Killing PID $pid with SIG$signal"
-            kill "-$signal" "$pid" 2>/dev/null || true
-        done
-        
-        # Wait a bit for graceful shutdown
-        sleep 1
-        
-        # Check if any are still running
-        local remaining=$(matching_pids "$pattern")
-        if [[ -n "$remaining" ]]; then
-            echo "⚠️  Some processes still running, force killing..."
-            for pid in $remaining; do
-                echo "💥 Force killing PID $pid"
-                kill -KILL "$pid" 2>/dev/null || true
-            done
-        fi
-    else
-        echo "✅ No processes found matching: $pattern"
-    fi
-}
+# Process selection lives in one place: scripts/lib/ours.sh. It selects by
+# program path, never by command-line pattern — see that file for why.
+# shellcheck source=lib/ours.sh
+source "$SCRIPT_DIR/lib/ours.sh"
 
 # Function to clean up socket files
 cleanup_sockets() {
@@ -110,44 +61,18 @@ cleanup_pid_files() {
     done
 }
 
-# Function to wait for processes to fully exit
-wait_for_processes_to_exit() {
-    local pattern="$1"
-    local max_wait="${2:-10}"
-    local count=0
-    
-    echo "⏳ Waiting for processes to exit (max ${max_wait}s)..."
-    
-    while [[ $count -lt $max_wait ]]; do
-        local remaining=$(matching_pids "$pattern")
-        if [[ -z "$remaining" ]]; then
-            echo "✅ All processes have exited"
-            return 0
-        fi
-        echo "⏳ Still waiting... ($((count + 1))s)"
-        sleep 1
-        ((count++))
-    done
-    
-    echo "⚠️  Timeout waiting for processes to exit"
-    return 1
-}
-
-# Function to check if ports are free
+# Report what holds the peer port. Never signal it: the port can be held by
+# anything, and only our_pids() may be stopped.
 check_ports() {
     local port=29800
-    
     echo "🔍 Checking if port $port is free..."
-    
     if command -v lsof >/dev/null 2>&1; then
-        local usage=$(lsof -i ":$port" -t 2>/dev/null || true)
+        local usage
+        usage=$(lsof -i ":$port" -t 2>/dev/null || true)
         if [[ -n "$usage" ]]; then
-            echo "⚠️  Port $port is in use by PIDs: $usage"
-            for pid in $usage; do
-                echo "💀 Killing process using port $port: PID $pid"
-                kill -TERM "$pid" 2>/dev/null || true
-            done
-            sleep 2
+            echo "⚠️  Port $port is still in use (not touched):"
+            # shellcheck disable=SC2086
+            describe_pids $usage
         else
             echo "✅ Port $port is free"
         fi
@@ -159,21 +84,8 @@ cleanup_all() {
     echo ""
     echo "🧹 Starting comprehensive cleanup..."
     
-    # Kill all related processes. Every pattern names `openkb-kvm`: sibling
-    # projects (openkb-desktop, …) run Electron and dev servers from paths that
-    # also contain "openkb", and a looser pattern kills them too.
-    kill_processes "electron.*openkb-kvm"
-    kill_processes "openkb-kvm-daemon"
-    kill_processes "vite.*openkb-kvm"
+    stop_ours 5
 
-    # Wait for graceful shutdown
-    wait_for_processes_to_exit "openkb-kvm" 5 || true
-
-    # Force kill any remaining
-    echo "💥 Force killing any remaining processes..."
-    kill_processes "openkb-kvm-daemon" "KILL"
-    kill_processes "electron.*openkb-kvm" "KILL"
-    
     # Clean up resources
     cleanup_sockets
     cleanup_pid_files
@@ -259,15 +171,20 @@ case "${1:-}" in
         echo "🔍 Checking process status..."
         echo ""
         echo "OpenKB-KVM processes:"
-        pgrep -f "openkb-kvm" -l || echo "No OpenKB-KVM processes found"
+        pids=$(our_pids)
+        if [[ -n "$pids" ]]; then
+            # shellcheck disable=SC2086
+            describe_pids $pids
+        else
+            echo "No OpenKB-KVM processes found"
+        fi
         echo ""
         echo "Socket files:"
         find /tmp /var/folders 2>/dev/null -name "*openkb*.sock" || echo "No socket files found"
         ;;
     "force")
         echo "💥 Force restart (skip graceful shutdown)..."
-        kill_processes "openkb-kvm-daemon" "KILL"
-        kill_processes "electron.*openkb-kvm" "KILL"
+        stop_ours 0
         cleanup_sockets
         cleanup_pid_files
         sleep 1

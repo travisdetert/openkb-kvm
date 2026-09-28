@@ -5,23 +5,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_ROOT"
 
-# ── Kill stale processes from previous runs ──────────────────────────
+# ── Stop stale processes from previous runs ──────────────────────────
+# Only processes this project owns, selected by program path — never by
+# command-line pattern (scripts/lib/ours.sh explains why).
 echo "==> Cleaning up stale processes..."
-
-# Kill any running daemon instances.
-pkill -f 'openkb-kvm-daemon' 2>/dev/null && echo "    Killed stale daemon" || true
-
-# Kill this project's Electron UI. The pattern names `openkb-kvm` explicitly:
-# sibling projects (openkb-desktop, …) run Electron from paths that also contain
-# "openkb", and a looser pattern kills them too.
-pkill -f 'electron.*openkb-kvm' 2>/dev/null && echo "    Killed stale electron" || true
-
-# Brief pause to let processes exit.
-sleep 0.5
-
-# Force-kill anything that didn't exit gracefully.
-pkill -9 -f 'openkb-kvm-daemon' 2>/dev/null || true
-pkill -9 -f 'electron.*openkb-kvm' 2>/dev/null || true
+# shellcheck source=lib/ours.sh
+source "$SCRIPT_DIR/lib/ours.sh"
+stop_ours 3
 
 # Clean up stale socket (match daemon's socket path logic).
 if [ -n "$XDG_RUNTIME_DIR" ]; then
