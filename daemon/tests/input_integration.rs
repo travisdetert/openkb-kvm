@@ -63,6 +63,7 @@ fn test_macos_injector_basic_functionality() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "injects real keystrokes into whatever app has focus on this machine; run with --ignored deliberately"]
 fn test_macos_injector_key_injection() {
     let injector = MacOSInjector::new();
     
@@ -94,6 +95,7 @@ fn test_macos_injector_key_injection() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "injects real keystrokes into whatever app has focus on this machine; run with --ignored deliberately"]
 fn test_linux_injector_basic_functionality() {
     let injector = LinuxInjector::new(false);
     
@@ -194,6 +196,7 @@ fn test_critical_key_mappings() {
 
 #[cfg(target_os = "windows")]
 #[test]
+#[ignore = "injects real keystrokes into whatever app has focus on this machine; run with --ignored deliberately"]
 fn test_windows_injector_basic_functionality() {
     let injector = WindowsInjector::new();
     

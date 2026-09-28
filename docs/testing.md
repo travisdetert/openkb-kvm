@@ -231,3 +231,10 @@ matches this project's own directory path — including the shell you typed it i
 - **Platform tests** (macOS/Linux/Windows) are conditionally compiled and test OS-specific injector APIs
 - **Performance tests** verify that input event processing can handle high-frequency streams (1000+ events)
 - **No mocking**: tests use real channels, real sockets, and real serialization — only platform I/O is optionally skipped
+
+## Tests that touch the real machine
+
+`daemon/tests/input_integration.rs` has injector tests that post real keystrokes
+(a Space, a Shift change) to whatever app has focus. They are `#[ignore]`d so a
+plain `cargo test` can't type into your editor; run them deliberately with
+`cargo test --test input_integration -- --ignored`, with nothing important focused.
