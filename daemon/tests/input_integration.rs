@@ -95,7 +95,7 @@ fn test_macos_injector_key_injection() {
 #[cfg(target_os = "linux")]
 #[test]
 fn test_linux_injector_basic_functionality() {
-    let injector = LinuxInjector::new();
+    let injector = LinuxInjector::new(false);
     
     // Test basic key injection (may fail without permissions)
     let events = vec![

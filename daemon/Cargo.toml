@@ -46,6 +46,8 @@ evdev = "0.12"
 input-linux = "0.6"
 # xfixes: event-driven clipboard change notification (no idle polling).
 x11rb = { version = "0.13", features = ["xfixes"] }
+# InputCapture portal: edge barriers + cursor return on Wayland (ADR 0007).
+ashpd = { version = "0.13", default-features = false, features = ["tokio", "input_capture"] }
 
 [dev-dependencies]
 tempfile = "3"

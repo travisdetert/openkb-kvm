@@ -7,6 +7,7 @@ use crate::clipboard::ClipboardSubsystem;
 use crate::input::capture::InputCapture;
 use crate::input::inject::InputInjector;
 use crate::input::linux::{LinuxCapture, LinuxInjector};
+use crate::input::wayland::{self, WaylandPointer};
 use crate::input::types::InputEvent;
 use crate::net::protocol::ClipboardContent;
 
@@ -16,14 +17,21 @@ pub struct LinuxAdapter {
     capture: LinuxCapture,
     injector: LinuxInjector,
     clipboard: Option<ClipboardSubsystem>,
+    /// Present on a Wayland session, where the pointer is found and returned
+    /// through the InputCapture portal instead of X11 (ADR 0007).
+    wayland: Option<WaylandPointer>,
     screen_width: u32,
     screen_height: u32,
 }
 
 impl LinuxAdapter {
     pub fn new() -> Self {
+        let is_wayland = wayland::is_wayland_session();
+        if is_wayland {
+            info!("Wayland session: edges via the InputCapture portal (ADR 0007)");
+        }
         let capture = LinuxCapture::new();
-        let injector = LinuxInjector::new();
+        let injector = LinuxInjector::new(is_wayland);
 
         let (screen_width, screen_height) = injector
             .screen_size()
@@ -33,6 +41,7 @@ impl LinuxAdapter {
             capture,
             injector,
             clipboard: ClipboardSubsystem::new(),
+            wayland: is_wayland.then(WaylandPointer::new),
             screen_width,
             screen_height,
         }
@@ -46,6 +55,9 @@ impl PlatformAdapter for LinuxAdapter {
         let (input_tx, mut input_rx) = mpsc::channel::<InputEvent>(1024);
         if let Err(e) = self.capture.start(input_tx) {
             warn!("Failed to start input capture: {}. Input sharing will not work.", e);
+        }
+        if let Some(ref wayland) = self.wayland {
+            wayland.start();
         }
 
         // Take reclaim_rx so physical input during remote control returns focus.
@@ -97,10 +109,16 @@ impl PlatformAdapter for LinuxAdapter {
     }
 
     fn grab(&mut self) -> Result<()> {
+        if let Some(ref wayland) = self.wayland {
+            wayland.claim();
+        }
         self.capture.grab()
     }
 
     fn release(&mut self) -> Result<()> {
+        if let Some(ref wayland) = self.wayland {
+            wayland.release();
+        }
         self.capture.release()
     }
 
@@ -109,6 +127,9 @@ impl PlatformAdapter for LinuxAdapter {
     }
 
     fn set_receiving_remote(&self, receiving: bool) {
+        if let Some(ref wayland) = self.wayland {
+            wayland.set_receiving_remote(receiving);
+        }
         self.capture.set_receiving_remote(receiving);
     }
 
@@ -117,11 +138,24 @@ impl PlatformAdapter for LinuxAdapter {
     }
 
     fn warp_cursor(&self, x: i32, y: i32) -> Result<()> {
+        // A captured pointer is placed by releasing it; only a free one moves.
+        if let Some(ref wayland) = self.wayland {
+            if wayland.place(x, y) {
+                return Ok(());
+            }
+        }
         self.injector.warp_cursor(x, y)
     }
 
     fn cursor_position(&self) -> Result<(i32, i32)> {
-        self.injector.cursor_position()
+        // Wayland reports the pointer only while it is pinned to a barrier —
+        // which is exactly when the edge poll needs it.
+        match self.wayland {
+            Some(ref wayland) => wayland
+                .position()
+                .ok_or_else(|| anyhow::anyhow!("pointer position unknown on Wayland away from an edge")),
+            None => self.injector.cursor_position(),
+        }
     }
 
     fn on_focus_arrived(&self) {

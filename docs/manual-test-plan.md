@@ -38,8 +38,11 @@ All machines must be on the **same LAN/subnet** with mDNS (UDP 5353) and TCP
 - [ ] **Linux** — `sudo usermod -aG input "$USER"`, install
       `packaging/99-openkb-kvm.rules` to `/etc/udev/rules.d/`,
       `sudo udevadm control --reload-rules && sudo udevadm trigger`, then **log out
-      and back in**. Confirm `ls -l /dev/uinput` is group `input`. Running an X11
-      session (not Wayland).
+      and back in**. Confirm `ls -l /dev/uinput` is group `input`. X11 or
+      Wayland both work; on **Wayland** the desktop asks to **Allow** input
+      capture when the daemon starts — click it on that machine, or the machine
+      can be controlled but cannot hand the cursor off (log:
+      `Wayland: edge barriers armed` once allowed).
 - [ ] **Windows** — no special permission. (If SmartScreen warns on an unsigned
       build, "More info → Run anyway".)
 
@@ -263,6 +266,8 @@ machine:
 | Typing/moving from a machine does nothing on others | Capture permission on the **controlling** machine (macOS Input Monitoring; Linux `input` group; Windows: check log for `Windows hooks installed`). |
 | Can't take my own machine back | Focus reclaim — confirm you're touching the *controlled* machine's own input; check log for `FocusReclaim`. |
 | Input reaches a peer you didn't accept | **Report immediately** — this is a TOFU enforcement failure. |
+| Linux/Wayland machine can be controlled but never hands the cursor off | The input-capture dialog was never answered. The log stops at `Wayland: requesting input capture`. If no dialog is visible, GNOME's portal can be wedged on an earlier, invisible one: `systemctl --user restart xdg-desktop-portal-gnome xdg-desktop-portal`, then restart the daemon. |
+| Cursor jumps to a peer while still on a *second* monitor | Edge detection only knows the **main** display's size. Arrange peers against edges of the main display that have no second monitor beside them. |
 
 **Log locations:** macOS `"$TMPDIR/openkb-kvm.log"`, Linux `/tmp/openkb-kvm.log`,
 Windows `%TEMP%\openkb-kvm.log`. Daemon-only logs also print to its stdout (dev:

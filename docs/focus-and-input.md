@@ -257,6 +257,25 @@ Source: `daemon/src/input/linux.rs`
 
 - Uses `libevdev` for capture and `uinput` for injection
 - Requires `libevdev-dev` headers at build time
+- **X11 session:** the edge poll reads the pointer with `QueryPointer` and places
+  it with `WarpPointer`.
+- **Wayland session** (`XDG_SESSION_TYPE=wayland`), source
+  `daemon/src/input/wayland.rs`, ADR 0007: Wayland exposes no global pointer
+  position and no warp, so the adapter
+  - registers **pointer barriers** on the desktop's outer edges through the
+    InputCapture portal; `cursor_position()` reports the pinned position only
+    while the pointer is held against one, which is exactly when the edge poll
+    needs it, and errors otherwise;
+  - returns the pointer with the portal's `Release(cursor_position)` — at the
+    `warp_cursor()` target the coordinator supplies right after `release()`, or
+    just inside the edge if none arrives within 50 ms;
+  - places an **arriving** cursor with a second uinput device,
+    `OpenKB-KVM Virtual Pointer`, that has absolute axes spanning the desktop;
+  - releases an activation nobody claims within 400 ms (an edge with no peer)
+    and one that fires while a peer is driving us.
+
+  Evdev still reads the physical input that gets forwarded. The portal asks the
+  user to **Allow** capture at every daemon start (portal v1 cannot remember it).
 
 ### Windows Implementation
 

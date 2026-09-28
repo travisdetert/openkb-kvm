@@ -20,6 +20,10 @@ use super::types::{InputEvent, Modifiers, MouseButton};
 /// focus reclaims).
 pub const VIRTUAL_DEVICE_NAME: &str = "OpenKB-KVM Virtual Input";
 
+/// Name of the absolute-axis uinput device used to place the cursor on Wayland,
+/// where there is no warp (ADR 0007). Excluded from capture for the same reason.
+pub const VIRTUAL_POINTER_NAME: &str = "OpenKB-KVM Virtual Pointer";
+
 /// Command sent to reader threads to grab/ungrab on their own fd.
 enum GrabCommand {
     Grab,
@@ -65,7 +69,10 @@ impl InputCapture for LinuxCapture {
                 let has_input =
                     caps.contains(evdev::EventType::KEY) || caps.contains(evdev::EventType::RELATIVE);
                 // Skip our own virtual device so injected events aren't re-captured.
-                let is_virtual = dev.name() == Some(VIRTUAL_DEVICE_NAME);
+                let is_virtual = matches!(
+                    dev.name(),
+                    Some(VIRTUAL_DEVICE_NAME) | Some(VIRTUAL_POINTER_NAME)
+                );
                 has_input && !is_virtual
             })
             .collect::<Vec<_>>();
@@ -311,12 +318,15 @@ fn evdev_key_to_mouse_button(key: Key) -> Option<MouseButton> {
 /// Linux input injection using uinput.
 pub struct LinuxInjector {
     uinput_fd: Option<File>,
+    /// Absolute pointer, present on Wayland only: cursor placement there goes
+    /// through this device because Xwayland's WarpPointer cannot move it.
+    abs_fd: Option<File>,
     x11_conn: Option<x11rb::rust_connection::RustConnection>,
     x11_screen: usize,
 }
 
 impl LinuxInjector {
-    pub fn new() -> Self {
+    pub fn new(wayland: bool) -> Self {
         let uinput_fd = match Self::create_uinput_device() {
             Ok(fd) => Some(fd),
             Err(e) => {
@@ -327,11 +337,72 @@ impl LinuxInjector {
         };
         let (x11_conn, x11_screen) = Self::connect_x11();
 
-        Self {
+        let mut injector = Self {
             uinput_fd,
+            abs_fd: None,
             x11_conn,
             x11_screen,
+        };
+        if wayland {
+            let (w, h) = injector.screen_size().unwrap_or((1920, 1080));
+            injector.abs_fd = match Self::create_abs_pointer(w, h) {
+                Ok(fd) => Some(fd),
+                Err(e) => {
+                    warn!("Failed to create absolute pointer: {}. The cursor will not be \
+                           placed at the entry point when a peer hands it over.", e);
+                    None
+                }
+            };
         }
+        injector
+    }
+
+    /// A uinput device with absolute X/Y axes spanning the desktop. libinput
+    /// treats ABS_X/ABS_Y plus a left button as an absolute pointer (the same
+    /// shape as a VM's USB tablet) and maps it across the whole desktop, so an
+    /// axis value is a desktop coordinate.
+    fn create_abs_pointer(width: u32, height: u32) -> Result<File> {
+        let file = OpenOptions::new()
+            .write(true)
+            .open("/dev/uinput")
+            .context("Failed to open /dev/uinput")?;
+        let fd = file.as_raw_fd();
+        unsafe {
+            uinput_sys::ui_set_evbit(fd, uinput_sys::EV_KEY as u64)
+                .map_err(|e| anyhow::anyhow!("ui_set_evbit(EV_KEY) failed: {}", e))?;
+            uinput_sys::ui_set_evbit(fd, uinput_sys::EV_ABS as u64)
+                .map_err(|e| anyhow::anyhow!("ui_set_evbit(EV_ABS) failed: {}", e))?;
+            uinput_sys::ui_set_evbit(fd, uinput_sys::EV_SYN as u64)
+                .map_err(|e| anyhow::anyhow!("ui_set_evbit(EV_SYN) failed: {}", e))?;
+            uinput_sys::ui_set_keybit(fd, uinput_sys::BTN_LEFT as u64)
+                .map_err(|e| anyhow::anyhow!("ui_set_keybit(BTN_LEFT) failed: {}", e))?;
+            for (axis, max) in [
+                (uinput_sys::ABS_X, width.saturating_sub(1)),
+                (uinput_sys::ABS_Y, height.saturating_sub(1)),
+            ] {
+                uinput_sys::ui_set_absbit(fd, axis as u64)
+                    .map_err(|e| anyhow::anyhow!("ui_set_absbit({}) failed: {}", axis, e))?;
+                let mut abs: uinput_sys::uinput_abs_setup = std::mem::zeroed();
+                abs.code = axis as u16;
+                abs.absinfo.maximum = max as i32;
+                uinput_sys::ui_abs_setup(fd, &abs)
+                    .map_err(|e| anyhow::anyhow!("ui_abs_setup({}) failed: {}", axis, e))?;
+            }
+            let mut setup: uinput_sys::uinput_setup = std::mem::zeroed();
+            setup.id.bustype = uinput_sys::BUS_USB as u16;
+            setup.id.vendor = 0x1234;
+            setup.id.product = 0x5679;
+            for (slot, &b) in setup.name.iter_mut().zip(VIRTUAL_POINTER_NAME.as_bytes()) {
+                *slot = b as i8;
+            }
+            uinput_sys::ui_dev_setup(fd, &setup)
+                .map_err(|e| anyhow::anyhow!("ui_dev_setup failed: {}", e))?;
+            uinput_sys::ui_dev_create(fd)
+                .map_err(|e| anyhow::anyhow!("ui_dev_create failed: {}", e))?;
+        }
+        info!("uinput absolute pointer created: {} ({}x{})", VIRTUAL_POINTER_NAME, width, height);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        Ok(file)
     }
 
     fn create_uinput_device() -> Result<File> {
@@ -419,27 +490,7 @@ impl LinuxInjector {
     fn write_event(&self, type_: u16, code: u16, value: i32) -> Result<()> {
         let fd = self.uinput_fd.as_ref()
             .ok_or_else(|| anyhow::anyhow!("uinput device not available"))?;
-        let ev = input_linux::sys::input_event {
-            time: libc::timeval { tv_sec: 0, tv_usec: 0 },
-            type_,
-            code,
-            value,
-        };
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                &ev as *const _ as *const u8,
-                std::mem::size_of::<input_linux::sys::input_event>(),
-            )
-        };
-        // Write via raw fd — File::write_all needs &mut but inject takes &self.
-        // POSIX write() on a fd is safe to call concurrently.
-        let written = unsafe {
-            libc::write(fd.as_raw_fd(), bytes.as_ptr() as *const _, bytes.len())
-        };
-        if written < 0 {
-            return Err(anyhow::anyhow!("write to uinput failed: {}", std::io::Error::last_os_error()));
-        }
-        Ok(())
+        write_input_event(fd, type_, code, value)
     }
 
     fn syn(&self) -> Result<()> {
@@ -451,6 +502,30 @@ impl LinuxInjector {
         let setup = conn.setup();
         Some(setup.roots[self.x11_screen].root)
     }
+}
+
+fn write_input_event(fd: &File, type_: u16, code: u16, value: i32) -> Result<()> {
+    let ev = input_linux::sys::input_event {
+        time: libc::timeval { tv_sec: 0, tv_usec: 0 },
+        type_,
+        code,
+        value,
+    };
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            &ev as *const _ as *const u8,
+            std::mem::size_of::<input_linux::sys::input_event>(),
+        )
+    };
+    // Write via raw fd — File::write_all needs &mut but inject takes &self.
+    // POSIX write() on a fd is safe to call concurrently.
+    let written = unsafe {
+        libc::write(fd.as_raw_fd(), bytes.as_ptr() as *const _, bytes.len())
+    };
+    if written < 0 {
+        return Err(anyhow::anyhow!("write to uinput failed: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
 }
 
 impl InputInjector for LinuxInjector {
@@ -512,6 +587,11 @@ impl InputInjector for LinuxInjector {
     }
 
     fn warp_cursor(&self, x: i32, y: i32) -> Result<()> {
+        if let Some(fd) = self.abs_fd.as_ref() {
+            write_input_event(fd, uinput_sys::EV_ABS as u16, uinput_sys::ABS_X as u16, x.max(0))?;
+            write_input_event(fd, uinput_sys::EV_ABS as u16, uinput_sys::ABS_Y as u16, y.max(0))?;
+            return write_input_event(fd, uinput_sys::EV_SYN as u16, uinput_sys::SYN_REPORT as u16, 0);
+        }
         use x11rb::protocol::xproto::ConnectionExt;
         let conn = self.x11_conn.as_ref()
             .ok_or_else(|| anyhow::anyhow!("No X11 connection"))?;

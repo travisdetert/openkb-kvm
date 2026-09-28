@@ -1,0 +1,467 @@
+//! Edge detection and cursor return on Wayland, via the InputCapture portal.
+//!
+//! Wayland gives clients no global pointer position and no warp, so the X11
+//! edge poll cannot work there. Instead we register pointer barriers on the
+//! screen edges; when the pointer hits one the compositor pins it there and
+//! tells us where (`Activated`), and `Release` hands it back at a position we
+//! choose. See ADR 0007 for the reasoning and the sequence diagram.
+//!
+//! Only *where the pointer is* comes from the portal. Forwarded input is still
+//! read from evdev by `LinuxCapture`, exactly as on X11.
+//!
+//! The portal session runs on its own tokio task. The adapter talks to it
+//! through [`PointerState`], a small mutex-guarded record of the current
+//! activation, and the task acts on that record every tick. Keeping the
+//! decisions in [`next_release`] — a pure function — makes the rules that stop
+//! the pointer being stranded in a capture unit-testable.
+
+use std::os::fd::OwnedFd;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ashpd::desktop::input_capture::{
+    Barrier, BarrierID, Capabilities, CreateSessionOptions, InputCapture, ReleaseOptions,
+};
+use ashpd::desktop::{ResponseError, Session};
+use futures::StreamExt;
+use tracing::{debug, info, warn};
+
+/// How long an activation may sit unclaimed before we give the pointer back.
+/// Longer than the coordinator's 250 ms transition debounce, so a push that
+/// arrives inside the debounce is released rather than held forever.
+const UNCLAIMED_TIMEOUT: Duration = Duration::from_millis(400);
+
+/// How long `release()` waits for the coordinator's `warp_cursor` to say where
+/// the pointer should reappear before falling back to the edge it left from.
+const RELEASE_GRACE: Duration = Duration::from_millis(50);
+
+const TICK: Duration = Duration::from_millis(10);
+
+/// True when this process is running inside a Wayland session.
+pub fn is_wayland_session() -> bool {
+    std::env::var("XDG_SESSION_TYPE").map(|v| v == "wayland").unwrap_or(false)
+        || std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+/// The pointer's current capture, as the portal reported it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activation {
+    pub id: Option<u32>,
+    /// Where the compositor pinned the pointer, in zone (logical) coordinates.
+    pub x: f64,
+    pub y: f64,
+    pub since: Instant,
+    /// The coordinator grabbed input for this activation (focus went remote).
+    pub claimed: bool,
+    /// `release()` was called at this moment.
+    pub release_requested: Option<Instant>,
+    /// `warp_cursor` supplied where the pointer should reappear.
+    pub release_to: Option<(f64, f64)>,
+}
+
+/// Union of the portal's zones: the desktop the barriers surround.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Bounds {
+    /// Clamp a point onto the desktop, `inset` pixels inside its outer edge.
+    pub fn clamp(&self, x: f64, y: f64, inset: i32) -> (f64, f64) {
+        let lo_x = (self.x + inset) as f64;
+        let hi_x = (self.x + self.width - 1 - inset) as f64;
+        let lo_y = (self.y + inset) as f64;
+        let hi_y = (self.y + self.height - 1 - inset) as f64;
+        (x.clamp(lo_x, hi_x), y.clamp(lo_y, hi_y))
+    }
+}
+
+/// Decide whether the current activation should be released now, and where.
+///
+/// The three rules that keep the pointer from being stranded (ADR 0007):
+/// 1. `release()` always releases — at `warp_cursor`'s target if one arrived,
+///    otherwise just inside the edge once the grace period passes.
+/// 2. An activation while a peer is driving us is released at once.
+/// 3. An activation nobody claims within `UNCLAIMED_TIMEOUT` is released.
+pub fn next_release(
+    act: &Activation,
+    bounds: Bounds,
+    receiving_remote: bool,
+    now: Instant,
+) -> Option<(f64, f64)> {
+    let inside = || bounds.clamp(act.x, act.y, 1);
+    if let Some(to) = act.release_to {
+        return Some(bounds.clamp(to.0, to.1, 0));
+    }
+    if let Some(at) = act.release_requested {
+        return (now.duration_since(at) >= RELEASE_GRACE).then(inside);
+    }
+    if act.claimed {
+        return None;
+    }
+    if receiving_remote || now.duration_since(act.since) >= UNCLAIMED_TIMEOUT {
+        return Some(inside());
+    }
+    None
+}
+
+/// Shared between the adapter (sync calls from the coordinator) and the portal
+/// task.
+#[derive(Default)]
+pub struct PointerState {
+    activation: Option<Activation>,
+    bounds: Option<Bounds>,
+}
+
+/// Wayland pointer tracking for the Linux adapter.
+pub struct WaylandPointer {
+    state: Arc<Mutex<PointerState>>,
+    receiving_remote: Arc<AtomicBool>,
+    /// The portal session is up and its barriers are live.
+    active: Arc<AtomicBool>,
+}
+
+impl Default for WaylandPointer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WaylandPointer {
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(PointerState::default())),
+            receiving_remote: Arc::new(AtomicBool::new(false)),
+            active: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Start the portal session on the current tokio runtime. GNOME shows a
+    /// consent dialog here; until someone answers it, no edge can fire.
+    pub fn start(&self) {
+        let state = self.state.clone();
+        let receiving_remote = self.receiving_remote.clone();
+        let active = self.active.clone();
+        tokio::spawn(async move {
+            info!("Wayland: requesting input capture — GNOME will ask to allow it on this machine");
+            match run_session(state, receiving_remote, active.clone()).await {
+                Ok(()) => info!("Wayland: input capture session ended"),
+                Err(ashpd::Error::Response(ResponseError::Cancelled)) => warn!(
+                    "Wayland: input capture was declined. This machine can still be \
+                     controlled, but cannot hand the cursor to a peer. Restart the \
+                     daemon and click Allow to enable it."
+                ),
+                Err(e) => warn!(
+                    "Wayland: input capture portal unavailable ({}). This machine can \
+                     still be controlled, but cannot hand the cursor to a peer.",
+                    e
+                ),
+            }
+            active.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// The pointer position, when it is known: pinned against a barrier and
+    /// not yet claimed. Everywhere else Wayland does not tell us.
+    pub fn position(&self) -> Option<(i32, i32)> {
+        let st = self.state.lock().ok()?;
+        let act = st.activation.as_ref()?;
+        if act.claimed || act.release_requested.is_some() {
+            return None;
+        }
+        let (x, y) = match st.bounds {
+            Some(b) => b.clamp(act.x, act.y, 0),
+            None => (act.x, act.y),
+        };
+        Some((x as i32, y as i32))
+    }
+
+    /// The coordinator grabbed input: keep the pointer captured.
+    pub fn claim(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(act) = st.activation.as_mut() {
+                act.claimed = true;
+            }
+        }
+    }
+
+    /// The coordinator released input: give the pointer back (see `place`).
+    pub fn release(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(act) = st.activation.as_mut() {
+                if act.release_requested.is_none() {
+                    act.release_requested = Some(Instant::now());
+                }
+            }
+        }
+    }
+
+    /// Route a cursor warp. Returns true if the portal handles it: either the
+    /// pointer is captured (a warp is meaningless until release) or a release
+    /// is pending, in which case this is where it reappears. Returns false
+    /// when nothing is captured, and the caller should move the pointer itself.
+    pub fn place(&self, x: i32, y: i32) -> bool {
+        let Ok(mut st) = self.state.lock() else { return false };
+        let Some(act) = st.activation.as_mut() else { return false };
+        if act.release_requested.is_some() || !act.claimed {
+            act.release_requested.get_or_insert_with(Instant::now);
+            act.release_to = Some((x as f64, y as f64));
+        }
+        true
+    }
+
+    pub fn set_receiving_remote(&self, receiving: bool) {
+        self.receiving_remote.store(receiving, Ordering::SeqCst);
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+}
+
+type Portal = InputCapture;
+
+async fn run_session(
+    state: Arc<Mutex<PointerState>>,
+    receiving_remote: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+) -> ashpd::Result<()> {
+    let portal = InputCapture::new().await?;
+    let (session, caps) = portal
+        .create_session(
+            None,
+            CreateSessionOptions::default()
+                .set_capabilities(Capabilities::Keyboard | Capabilities::Pointer),
+        )
+        .await?;
+    info!("Wayland: input capture allowed (capabilities {:?})", caps);
+
+    let mut activated = portal.receive_activated().await?;
+    let mut deactivated = portal.receive_deactivated().await?;
+    let mut disabled = portal.receive_disabled().await?;
+    let mut zones_changed = portal.receive_zones_changed().await?;
+
+    set_barriers(&portal, &session, &state).await?;
+    // The portal requires an EIS connection before Enable. Forwarded input is
+    // read from evdev, so the socket is only held open, never read (ADR 0007).
+    let _eis: OwnedFd = portal.connect_to_eis(&session, Default::default()).await?;
+    portal.enable(&session, Default::default()).await?;
+    active.store(true, Ordering::SeqCst);
+    info!("Wayland: edge barriers armed");
+
+    // Signals are delivered only to the session's owner, and this process
+    // holds a single session, so every event below is ours.
+    let mut tick = tokio::time::interval(TICK);
+    loop {
+        tokio::select! {
+            Some(ev) = activated.next() => {
+                let (x, y) = ev.cursor_position().unwrap_or((0.0, 0.0));
+                debug!("Wayland: barrier activated at ({}, {}) id={:?}", x, y, ev.activation_id());
+                if let Ok(mut st) = state.lock() {
+                    st.activation = Some(Activation {
+                        id: ev.activation_id(),
+                        x: x as f64,
+                        y: y as f64,
+                        since: Instant::now(),
+                        claimed: false,
+                        release_requested: None,
+                        release_to: None,
+                    });
+                }
+            }
+            Some(ev) = deactivated.next() => {
+                // The compositor ended the capture itself.
+                if let Ok(mut st) = state.lock() {
+                    if st.activation.as_ref().map(|a| a.id) == Some(ev.activation_id()) {
+                        st.activation = None;
+                    }
+                }
+            }
+            Some(_) = disabled.next() => {
+                // Displays changed, or the compositor revoked the barriers:
+                // re-register against the current layout.
+                info!("Wayland: input capture disabled by compositor — re-arming barriers");
+                if let Ok(mut st) = state.lock() {
+                    st.activation = None;
+                }
+                set_barriers(&portal, &session, &state).await?;
+                portal.enable(&session, Default::default()).await?;
+            }
+            Some(_) = zones_changed.next() => {
+                info!("Wayland: display layout changed — re-arming barriers");
+                set_barriers(&portal, &session, &state).await?;
+            }
+            _ = tick.tick() => {
+                let release = {
+                    let Ok(st) = state.lock() else { continue };
+                    match (st.activation.as_ref(), st.bounds) {
+                        (Some(act), Some(bounds)) => next_release(
+                            act,
+                            bounds,
+                            receiving_remote.load(Ordering::SeqCst),
+                            Instant::now(),
+                        )
+                        .map(|pos| (act.id, pos)),
+                        _ => None,
+                    }
+                };
+                if let Some((id, (x, y))) = release {
+                    if let Ok(mut st) = state.lock() {
+                        st.activation = None;
+                    }
+                    debug!("Wayland: releasing pointer at ({}, {})", x, y);
+                    if let Err(e) = portal
+                        .release(
+                            &session,
+                            ReleaseOptions::default()
+                                .set_activation_id(id)
+                                .set_cursor_position((x, y)),
+                        )
+                        .await
+                    {
+                        warn!("Wayland: failed to release pointer: {}", e);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Register a barrier on every edge of every zone. Edges shared between two
+/// monitors are rejected by the compositor, which is what we want — only the
+/// outer edges of the desktop should trigger a crossing.
+async fn set_barriers(
+    portal: &Portal,
+    session: &Session<Portal>,
+    state: &Arc<Mutex<PointerState>>,
+) -> ashpd::Result<()> {
+    let zones = portal.zones(session, Default::default()).await?.response()?;
+    let mut barriers = Vec::new();
+    let mut union: Option<(i32, i32, i32, i32)> = None;
+    for (n, r) in zones.regions().iter().enumerate() {
+        let (x, y, w, h) = (r.x_offset(), r.y_offset(), r.width() as i32, r.height() as i32);
+        union = Some(match union {
+            None => (x, y, x + w, y + h),
+            Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x + w), y1.max(y + h)),
+        });
+        let edges = [
+            (x, y, x, y + h - 1),         // left
+            (x + w, y, x + w, y + h - 1), // right
+            (x, y, x + w - 1, y),         // top
+            (x, y + h, x + w - 1, y + h), // bottom
+        ];
+        for (i, pos) in edges.into_iter().enumerate() {
+            if let Some(id) = BarrierID::new((n * 4 + i + 1) as u32) {
+                barriers.push(Barrier::new(id, pos));
+            }
+        }
+    }
+    if let Some((x0, y0, x1, y1)) = union {
+        if let Ok(mut st) = state.lock() {
+            st.bounds = Some(Bounds { x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
+        }
+    }
+    let resp = portal
+        .set_pointer_barriers(session, &barriers, zones.zone_set(), Default::default())
+        .await?
+        .response()?;
+    info!(
+        "Wayland: {} zone(s), {} barrier(s) set, {} rejected (shared edges)",
+        zones.regions().len(),
+        barriers.len() - resp.failed_barriers().len(),
+        resp.failed_barriers().len()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const B: Bounds = Bounds { x: 0, y: 0, width: 1920, height: 1200 };
+
+    fn act(x: f64, y: f64, since: Instant) -> Activation {
+        Activation {
+            id: Some(1),
+            x,
+            y,
+            since,
+            claimed: false,
+            release_requested: None,
+            release_to: None,
+        }
+    }
+
+    #[test]
+    fn fresh_activation_is_held_for_the_coordinator() {
+        let now = Instant::now();
+        assert_eq!(next_release(&act(1920.0, 500.0, now), B, false, now), None);
+    }
+
+    #[test]
+    fn unclaimed_activation_is_released_just_inside_the_edge() {
+        let t0 = Instant::now();
+        let later = t0 + UNCLAIMED_TIMEOUT;
+        assert_eq!(
+            next_release(&act(1920.0, 500.0, t0), B, false, later),
+            Some((1918.0, 500.0))
+        );
+        assert_eq!(
+            next_release(&act(0.0, 13.0, t0), B, false, later),
+            Some((1.0, 13.0))
+        );
+    }
+
+    #[test]
+    fn claimed_activation_is_held_indefinitely() {
+        let t0 = Instant::now();
+        let mut a = act(1920.0, 500.0, t0);
+        a.claimed = true;
+        assert_eq!(next_release(&a, B, false, t0 + Duration::from_secs(60)), None);
+    }
+
+    #[test]
+    fn activation_while_controlled_by_a_peer_is_released_at_once() {
+        let now = Instant::now();
+        assert_eq!(
+            next_release(&act(0.0, 600.0, now), B, true, now),
+            Some((1.0, 600.0))
+        );
+    }
+
+    #[test]
+    fn release_goes_to_the_warp_target() {
+        let t0 = Instant::now();
+        let mut a = act(1920.0, 500.0, t0);
+        a.claimed = true;
+        a.release_requested = Some(t0);
+        a.release_to = Some((1910.0, 300.0));
+        assert_eq!(next_release(&a, B, false, t0), Some((1910.0, 300.0)));
+    }
+
+    #[test]
+    fn release_without_a_warp_falls_back_after_the_grace_period() {
+        let t0 = Instant::now();
+        let mut a = act(1920.0, 500.0, t0);
+        a.claimed = true;
+        a.release_requested = Some(t0);
+        assert_eq!(next_release(&a, B, false, t0), None);
+        assert_eq!(
+            next_release(&a, B, false, t0 + RELEASE_GRACE),
+            Some((1918.0, 500.0))
+        );
+    }
+
+    #[test]
+    fn warp_target_is_clamped_onto_the_desktop() {
+        let t0 = Instant::now();
+        let mut a = act(1920.0, 500.0, t0);
+        a.release_requested = Some(t0);
+        a.release_to = Some((5000.0, -20.0));
+        assert_eq!(next_release(&a, B, false, t0), Some((1919.0, 0.0)));
+    }
+}

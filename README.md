@@ -21,7 +21,10 @@ All traffic is encrypted over TLS with Trust-On-First-Use (TOFU) authentication:
 | Screen-flash / cursor-enlarge feedback | ✅ | — | — |
 
 Cosmetic focus feedback (screen flash, cursor enlarge) is macOS-only by design.
-Linux targets X11; Wayland is not yet supported.
+Linux works on both X11 and Wayland. On Wayland, edges are detected through the
+desktop's **InputCapture portal** (GNOME 45+, KDE Plasma 6.1+), which asks you to
+**Allow** input capture each time the daemon starts — see
+[ADR 0007](docs/adr/0007-wayland-edges-via-input-capture-portal.md).
 
 ## First-Run Permissions
 
