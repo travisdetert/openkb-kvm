@@ -199,8 +199,8 @@ export function ScreenArrangement() {
 
     if (status) {
       const saved = savedMap.get(status.machine_id);
-      const w = status.screen_width || FALLBACK_W;
-      const h = status.screen_height || FALLBACK_H;
+      const w = status.screen_width || saved?.width || FALLBACK_W;
+      const h = status.screen_height || saved?.height || FALLBACK_H;
       items.push({
         machine_id: status.machine_id,
         hostname: status.hostname,
@@ -218,8 +218,11 @@ export function ScreenArrangement() {
     let nextX = status ? status.screen_width || FALLBACK_W : 0;
     Array.from(peers.values()).forEach((p) => {
       const saved = savedMap.get(p.machine_id);
-      const w = p.screen_width || FALLBACK_W;
-      const h = p.screen_height || FALLBACK_H;
+      // The daemon's arrangement holds each peer's measured size; a peer entry can
+      // exist before its size is known, and a placeholder here was sent back to
+      // the daemon as if it were real.
+      const w = saved?.width || p.screen_width || FALLBACK_W;
+      const h = saved?.height || p.screen_height || FALLBACK_H;
       items.push({
         machine_id: p.machine_id,
         hostname: p.hostname,

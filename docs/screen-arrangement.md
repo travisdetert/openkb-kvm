@@ -116,6 +116,7 @@ This ensures every machine sees the same relative arrangement but with itself as
 - **Convergent**: all replicas converge to the same state given the same set of updates
 - **Relay gating**: updates are only relayed to other peers if the merge actually changed something, preventing broadcast storms
 - **Unmentioned screens preserved**: if the remote update doesn't include a screen that exists locally, the local version is kept (important for peers that haven't seen all machines)
+- **UI edits move screens, never resize them**: `set_screens_from_ui` keeps any size already known for a screen and takes the UI's only for a screen it has never held. The UI once sent a 1920×1080 placeholder for a peer whose status hadn't arrived, which replaced macbook2019's real 1680×1050.
 - **Only placement merges, never size**: when a remote record wins, its `x`/`y` and CRDT metadata are taken but the `width`/`height` already known locally are kept. A screen's size is measured by the machine that owns it (this daemon for its own screen, the peer's `Hello` for a peer), so a copy relayed by anyone else can only be as good or stale. A size is taken from a merge only for a screen seen for the first time. Before this rule, a size saved during a run that measured wrong (1920×1080 on a 1920×1200 panel) outranked the fresh measurement on every restart.
 
 ## Persistence

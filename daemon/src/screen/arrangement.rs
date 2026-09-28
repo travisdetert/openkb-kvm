@@ -75,6 +75,7 @@ impl ScreenArrangement {
         local_machine_id: &str,
     ) {
         self.edit_epoch_counter += 1;
+        let (width, height) = self.known_size(&machine_id, width, height);
         self.screens.insert(
             machine_id.clone(),
             ScreenPosition {
@@ -102,20 +103,35 @@ impl ScreenArrangement {
         let epoch = self.edit_epoch_counter;
         let ts = now_millis();
         for (machine_id, x, y, width, height) in screens {
+            let (width, height) = self.known_size(machine_id, *width, *height);
             self.screens.insert(
                 machine_id.clone(),
                 ScreenPosition {
                     machine_id: machine_id.clone(),
                     x: *x,
                     y: *y,
-                    width: *width,
-                    height: *height,
+                    width,
+                    height,
                     edit_epoch: epoch,
                     writer_id: local_machine_id.to_string(),
                     timestamp: ts,
                 },
             );
         }
+    }
+
+    /// The size to store for a screen being moved by a UI edit.
+    ///
+    /// The UI moves screens; it does not measure them. A size already known here
+    /// came from the owning machine (its own measurement or its Hello), so it wins
+    /// over whatever the UI sends — which, for a peer whose status hadn't arrived
+    /// yet, was a 1920x1080 placeholder that then replaced a real 1680x1050.
+    /// The UI's size is used only for a screen this arrangement has never held.
+    fn known_size(&self, machine_id: &str, width: u32, height: u32) -> (u32, u32) {
+        self.screens
+            .get(machine_id)
+            .map(|s| (s.width, s.height))
+            .unwrap_or((width, height))
     }
 
     /// Restore from saved config, preserving CRDT metadata.
@@ -588,6 +604,16 @@ mod tests {
     }
 
     // --- merge edge cases ---
+
+    #[test]
+    fn ui_edit_moves_a_screen_but_keeps_its_measured_size() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("mb".into(), 2048, 0, 1680, 1050, "studio");
+        arr.set_screens_from_ui(&[("mb".into(), 0, 1152, 1920, 1080)], "studio");
+        let mb = &arr.screens["mb"];
+        assert_eq!((mb.x, mb.y), (0, 1152), "the UI's placement is taken");
+        assert_eq!((mb.width, mb.height), (1680, 1050), "the UI's placeholder size is not");
+    }
 
     #[test]
     fn merge_takes_winning_position_but_keeps_measured_size() {
