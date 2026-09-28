@@ -117,17 +117,19 @@ APIs that still have to be exercised on real hardware — see the
 
 ## build-icon.mjs
 
-Regenerates the app icon from the OpenKB brand geometry (ADR 0008).
+Installs the app icon — `mark-connected` from the brand library at
+`vendor/brand` (ADR 0009). It only copies; the library draws every size.
 
 ```bash
-git submodule update --init vendor/brand   # once per checkout
+git submodule update --init vendor/brand     # once per checkout
+git submodule update --remote vendor/brand   # to take a newer brand
 node scripts/build-icon.mjs
 ```
 
-Writes `ui/build/icon.svg` (32 px and up), `ui/build/icon-small.svg` (16–24 px,
-simplified silhouette), `ui/build/icons/{16…1024}.png`, `icon.png`, `icon.ico`
-and — on macOS — `icon.icns`. The outputs are committed; only regenerating needs
-the submodule, `rsvg-convert` and ImageMagick (`brew install librsvg imagemagick`).
+Writes `ui/build/icon.svg`, `ui/build/icon-small.svg` (the reduced form the
+library uses below its computed detail floor), `ui/build/icons/{16…1024}.png`,
+`icon.png`, `icon.ico` and `icon.icns`. The outputs are committed; running or
+packaging the app needs neither the submodule nor any tools.
 
 ## simulate-peer.js
 

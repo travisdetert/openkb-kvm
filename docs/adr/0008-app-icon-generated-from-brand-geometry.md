@@ -4,7 +4,7 @@ Date: 2026-09-27
 
 ## Status
 
-Accepted — **Implemented 2026-09-27**
+Superseded by [ADR 0009](0009-app-icon-from-brand-library.md) — the composition moved into `openkb-logo` as `mark-connected`. (Was: Accepted — Implemented 2026-09-27.)
 
 ## Context
 

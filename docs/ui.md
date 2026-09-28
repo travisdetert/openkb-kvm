@@ -49,7 +49,8 @@ Source: `ui/src/main/index.ts`
 5. `createTray()` — creates system tray icon
 
 The **app icon** (dock, window, installers) is `ui/build/`, generated from the
-brand geometry by `scripts/build-icon.mjs` (ADR 0008). Packaged builds take it
+`mark-connected` variant of the brand library, installed by
+`scripts/build-icon.mjs` (ADR 0009). Packaged builds take it
 from electron-builder's `build/` resources; running from source, the main
 process sets it on the window and — on macOS — the dock.
 6. Bridge forwards events between daemon and renderer

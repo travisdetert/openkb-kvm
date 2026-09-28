@@ -1,9 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <rect x="40" y="40" width="944" height="944" rx="210" fill="#1a1d21"/>
-  <g transform="translate(512,505) scale(0.7) translate(-512,-490)">
-    <path d="M512,45 L989,548 L682,548 L512,935 L342,548 L35,548 Z" fill="#73C127"/>
-  </g>
-  <circle cx="188.6" cy="536.5" r="78" fill="#73C127" stroke="#1a1d21" stroke-width="40"/>
-  <circle cx="835.4" cy="536.5" r="78" fill="#73C127" stroke="#1a1d21" stroke-width="40"/>
-  <circle cx="512" cy="806.7" r="78" fill="#73C127" stroke="#1a1d21" stroke-width="40"/>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- betteralgorithm mark, connected (reduced — small sizes) — generated. Edit src/geometry.mjs or brand.config.mjs, not this file. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>betteralgorithm — connected</title>
+  <rect id="tile" x="40" y="40" width="944" height="944" rx="210" fill="#1A1D21"/>
+  <g transform="translate(512,505) scale(0.7) translate(-512,-490)"><path id="silhouette" fill="#73C127" d="M512,45 L989,548 L682,548 L512,935 L342,548 L35,548 Z"/></g>
+  <circle id="node-left" cx="188.6" cy="536.5" r="78" fill="#73C127" stroke="#1A1D21" stroke-width="40"/>
+  <circle id="node-right" cx="835.4" cy="536.5" r="78" fill="#73C127" stroke="#1A1D21" stroke-width="40"/>
+  <circle id="node-tail" cx="512" cy="806.7" r="78" fill="#73C127" stroke="#1A1D21" stroke-width="40"/>
 </svg>
