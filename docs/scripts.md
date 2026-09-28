@@ -147,8 +147,10 @@ selects by **program path**, never by a command-line pattern. A process is ours
 only if:
 
 - its executable is named exactly `openkb-kvm-daemon`, or
-- its executable — or the script `node` is running — lives under
-  `<project>/ui/node_modules/` (this project's Electron, electron-vite, Vite).
+- its executable — or the script `node` is running — lives under this project's
+  `node_modules/`, at the repository root or in `ui/` (Electron, electron-vite,
+  Vite). They resolve from the **root** one; matching only `ui/` left every old UI
+  running across restarts.
 
 The calling shell and its ancestors are always excluded. `restart.sh status`
 prints exactly this selection, so you can see what a `clean` would stop.

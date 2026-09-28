@@ -12,9 +12,12 @@
 #
 # A process is ours only if its program is one of ours:
 #   - its executable is named exactly `openkb-kvm-daemon`, or
-#   - its executable, or the script node is running, lives under
-#     "$PROJECT_ROOT/ui/node_modules/" (this project's Electron, electron-vite,
-#     vite).
+#   - its executable, or the script node is running, lives under this project's
+#     node_modules — the repository root's or ui/'s (Electron, electron-vite,
+#     vite). Vite and Electron actually resolve from the ROOT one; matching only
+#     ui/node_modules missed them, so every restart left the old UI running —
+#     framework reached five app instances, each stopping and restarting the
+#     daemon under the others.
 # Match is on the program path, never on arguments, so an editor or shell that
 # merely mentions a project path is not selected. The calling shell and its
 # ancestors are always excluded.
@@ -29,7 +32,7 @@ _ours_ancestors() {
 
 # Print one PID per line for every process this project owns.
 our_pids() {
-    local mods="$PROJECT_ROOT/ui/node_modules/"
+    local root_mods="$PROJECT_ROOT/node_modules/" ui_mods="$PROJECT_ROOT/ui/node_modules/"
     local excluded pid args exe rest arg1
     excluded=" $(_ours_ancestors | tr '\n' ' ') "
     while read -r pid args; do
@@ -39,8 +42,8 @@ our_pids() {
         rest=${rest# }
         arg1=${rest%% *}
         if [[ "${exe##*/}" == "openkb-kvm-daemon" ]] \
-            || [[ "$exe" == "$mods"* ]] \
-            || [[ "${exe##*/}" == "node" && "$arg1" == "$mods"* ]]; then
+            || [[ "$exe" == "$root_mods"* || "$exe" == "$ui_mods"* ]] \
+            || [[ "${exe##*/}" == "node" && ( "$arg1" == "$root_mods"* || "$arg1" == "$ui_mods"* ) ]]; then
             echo "$pid"
         fi
     done < <(ps -axo pid=,args= 2>/dev/null)
