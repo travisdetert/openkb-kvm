@@ -323,6 +323,7 @@ pub struct LinuxInjector {
     abs_fd: Option<File>,
     x11_conn: Option<x11rb::rust_connection::RustConnection>,
     x11_screen: usize,
+    wayland: bool,
 }
 
 impl LinuxInjector {
@@ -342,6 +343,7 @@ impl LinuxInjector {
             abs_fd: None,
             x11_conn,
             x11_screen,
+            wayland,
         };
         if wayland {
             let (w, h) = injector.screen_size().unwrap_or((1920, 1080));
@@ -501,6 +503,13 @@ impl LinuxInjector {
         let conn = self.x11_conn.as_ref()?;
         let setup = conn.setup();
         Some(setup.roots[self.x11_screen].root)
+    }
+
+    /// Whether `warp_cursor` really moves the pointer: through the absolute
+    /// device on Wayland, or X11 WarpPointer on an X11 session. (On Wayland
+    /// without the absolute device, X11 warps reach only Xwayland and do nothing.)
+    pub fn places_absolutely(&self) -> bool {
+        self.abs_fd.is_some() || (self.x11_conn.is_some() && !self.wayland)
     }
 }
 

@@ -277,6 +277,13 @@ Source: `daemon/src/input/linux.rs`
   - releases an activation nobody claims within 400 ms (an edge with no peer)
     and one that fires while a peer is driving us.
 
+  - while a peer drives this machine, applies each forwarded move to its own copy
+    of the pointer and **places it absolutely** (`step_driven()`), rather than
+    injecting relative motion — relative motion went through GNOME's pointer
+    acceleration a second time, so the real pointer drifted from the
+    controller's virtual cursor and crossings fired with the pointer elsewhere.
+    Same on X11, via WarpPointer.
+
   Evdev still reads the physical input that gets forwarded. The portal asks the
   user to **Allow** capture at every daemon start (portal v1 cannot remember it).
 

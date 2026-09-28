@@ -20,8 +20,19 @@ pub struct LinuxAdapter {
     /// Present on a Wayland session, where the pointer is found and returned
     /// through the InputCapture portal instead of X11 (ADR 0007).
     wayland: Option<WaylandPointer>,
+    /// Where this machine's pointer is while a peer drives it, when the pointer
+    /// can be placed absolutely. See `inject`.
+    driven: std::sync::Mutex<Option<(i32, i32)>>,
     screen_width: u32,
     screen_height: u32,
+}
+
+/// Apply a forwarded move to the driven pointer, clamped to the screen.
+pub fn step_driven((x, y): (i32, i32), (dx, dy): (i32, i32), (w, h): (u32, u32)) -> (i32, i32) {
+    (
+        (x + dx).clamp(0, w.saturating_sub(1) as i32),
+        (y + dy).clamp(0, h.saturating_sub(1) as i32),
+    )
 }
 
 impl LinuxAdapter {
@@ -42,6 +53,7 @@ impl LinuxAdapter {
             injector,
             clipboard: ClipboardSubsystem::new(),
             wayland: is_wayland.then(WaylandPointer::new),
+            driven: std::sync::Mutex::new(None),
             screen_width,
             screen_height,
         }
@@ -134,6 +146,20 @@ impl PlatformAdapter for LinuxAdapter {
     }
 
     fn inject(&self, event: &InputEvent) -> Result<()> {
+        // A forwarded move is applied to our own copy of the pointer and placed
+        // absolutely. Injected as relative motion, it went through the desktop's
+        // pointer acceleration (GNOME's adaptive profile) a second time: the real
+        // pointer ran ahead of or behind the controller's virtual cursor, so the
+        // movement felt wrong and crossings fired with the pointer elsewhere.
+        if let InputEvent::MouseMove { dx, dy } = event {
+            if let Ok(mut driven) = self.driven.lock() {
+                if let Some(pos) = *driven {
+                    let next = step_driven(pos, (*dx, *dy), (self.screen_width, self.screen_height));
+                    *driven = Some(next);
+                    return self.injector.warp_cursor(next.0, next.1);
+                }
+            }
+        }
         self.injector.inject(event)
     }
 
@@ -144,7 +170,15 @@ impl PlatformAdapter for LinuxAdapter {
                 return Ok(());
             }
         }
-        self.injector.warp_cursor(x, y)
+        self.injector.warp_cursor(x, y)?;
+        // Remember where the pointer now is, so a peer driving us from here moves
+        // it 1:1 (see `inject`). Only when warps really place the pointer.
+        if self.injector.places_absolutely() {
+            if let Ok(mut driven) = self.driven.lock() {
+                *driven = Some((x, y));
+            }
+        }
+        Ok(())
     }
 
     fn cursor_position(&self) -> Result<(i32, i32)> {
@@ -187,5 +221,20 @@ impl PlatformAdapter for LinuxAdapter {
     fn modifier_release_keycodes(&self) -> Vec<u16> {
         // Same macOS keycodes — wire protocol uses macOS keycodes.
         vec![56, 60, 59, 62, 55, 54, 58, 61]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_driven;
+
+    #[test]
+    fn moves_by_exactly_the_forwarded_delta() {
+        assert_eq!(step_driven((100, 200), (15, -40), (1920, 1200)), (115, 160));
+    }
+
+    #[test]
+    fn clamps_to_the_screen() {
+        assert_eq!(step_driven((1910, 5), (50, -30), (1920, 1200)), (1919, 0));
     }
 }
