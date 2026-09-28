@@ -34,7 +34,7 @@ flowchart TD
     B -->|No| C[Skip]
     B -->|Yes| D{Same as local machine_id?}
     D -->|Yes| C
-    D -->|No| E[Extract first address from service]
+    D -->|No| E[Rank every advertised address<br/>drop link-local / loopback]
     E --> F[Build DiscoveredPeer]
     F --> G[Send DiscoveryEvent::Found]
 ```
@@ -43,7 +43,13 @@ flowchart TD
 
 - Services without a `machine_id` TXT property are ignored
 - Services matching the local `machine_id` are filtered out (no self-discovery)
-- Only the first address from the service's address list is used
+- **Every** advertised address is kept, ranked by `rank_addresses()`: private
+  IPv4, other IPv4, global IPv6, then ULA IPv6. Link-local (`fe80::`, no scope id
+  in mDNS) and loopback are dropped. A peer with no usable address is skipped.
+- Ranking matters because mDNS hands over an unordered set that includes dead
+  addresses — macOS keeps advertising a *deprecated* ULA prefix long after the
+  router stopped routing it. Taking whichever address came out first used to
+  land on it at random and hang the connection.
 
 ## Discovery Events
 
@@ -56,8 +62,7 @@ enum DiscoveryEvent {
 struct DiscoveredPeer {
     machine_id: String,
     hostname: String,
-    address: String,       // "ip:port"
-    port: u16,
+    addresses: Vec<String>, // "ip:port" / "[v6]:port", best first
     group_id: Option<Uuid>,
 }
 ```
@@ -92,9 +97,14 @@ If the same hostname is discovered with a different `machine_id` (e.g., after a 
 
 The coordinator receives `DiscoveryEvent` values on a channel and:
 
-1. **Found**: adds peer to `discovered_addresses` map, triggers auto-connect if not already connected or connecting
+1. **Found**: stores the peer's ranked addresses in `discovered_addresses`, triggers auto-connect if not already connected or connecting
 2. **Lost**: removes from `discovered_addresses`; if the peer is still connected, the connection remains until it naturally drops (heartbeat timeout or error)
 
 Auto-connect only fires if:
 - The peer is not already in the `connections` map
 - The peer is not already in the `connecting` set (handshake in progress)
+
+Every dial goes through `net::client::Dialer`, which reports a failure as
+`PeerEvent::ConnectFailed` so the `connecting` guard is always cleared. A retry
+sweep in the watchdog re-dials any discovered-but-disconnected peer every 10 s,
+so a failed attempt never waits on an mDNS re-announcement.

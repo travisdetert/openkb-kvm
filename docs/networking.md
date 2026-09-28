@@ -127,7 +127,8 @@ stateDiagram-v2
     [*] --> Discovered: mDNS resolved
     Discovered --> Connecting: auto-connect
     Connecting --> Connected: Handshake complete
-    Connecting --> Discovered: Handshake failed (retry via discovery)
+    Connecting --> Discovered: every address failed (ConnectFailed)
+    Discovered --> Connecting: retry sweep (every 10s)
 
     state Connected {
         [*] --> Alive
@@ -143,11 +144,17 @@ stateDiagram-v2
 
 ### Outbound Connection (Client)
 
-1. TCP connect to peer address (with `nodelay`)
+1. TCP connect to each of the peer's ranked addresses in turn, **3 s** per address,
+   first to answer wins (with `nodelay`). A dead address costs 3 s, not the OS's
+   ~2-minute SYN timeout.
 2. TLS handshake using `tokio_rustls::TlsConnector` with `AcceptAnyCertVerifier` (TOFU at app layer)
 3. Send `Hello` message (includes local machine info, fingerprint, optional group ID)
 4. Wait for `HelloAck` response
 5. Emit `PeerEvent::HandshakeComplete` with `is_initiator: true`
+
+Steps 2–4 must finish within **10 s**. Every dial path (auto-connect, reconnect,
+retry sweep, manual `ConnectPeer`) goes through `Dialer::dial`, which emits
+`ConnectFailed` on failure.
 
 Source: `daemon/src/net/client.rs`
 
@@ -192,7 +199,8 @@ The connection layer communicates with the coordinator via `PeerEvent`:
 | Event | Meaning |
 |-------|---------|
 | `HandshakeComplete { ... }` | TLS + Hello/HelloAck succeeded, connection ready |
-| `HandshakeFailed { address }` | Connection or handshake error |
+| `HandshakeFailed { address }` | An **inbound** TLS or protocol handshake failed |
+| `ConnectFailed { machine_id }` | An **outbound** dial failed on every address; clears the `connecting` guard |
 | `Disconnected { machine_id }` | Reader task hit EOF or error |
 | `Message { machine_id, message }` | Decoded `WireMessage` from peer |
 
@@ -242,8 +250,12 @@ Reconnection uses a **fixed 3-second delay** (no exponential backoff). When a pe
 
 1. The coordinator checks if the peer is still in `discovered_addresses` (i.e., mDNS still sees it)
 2. If yes and the peer is not already in the `connecting` set, it schedules a reconnect
-3. After 3 seconds, spawns a new `connect_to_peer` task
-4. If the reconnect fails, no automatic retry — the next mDNS event or heartbeat timeout will trigger another attempt
+3. After 3 seconds, dials the peer's ranked addresses
+4. If that fails, `ConnectFailed` clears the guard and the watchdog's **retry
+   sweep** re-dials every 10 s for as long as mDNS still sees the peer.
+
+Before the sweep existed, a failed reconnect left the `connecting` guard set
+forever — the two machines stayed apart until one was restarted.
 
 ### Shutdown
 
@@ -262,3 +274,6 @@ On Ctrl+C (`tokio::signal::ctrl_c`):
 | Heartbeat interval | 2s | `main.rs` |
 | Peer timeout | 6s | `connection.rs` |
 | Reconnect delay | 3s | `main.rs` |
+| Retry sweep interval | 10s | `main.rs` (`RETRY_SWEEP_TICKS`) |
+| Per-address connect timeout | 3s | `client.rs` |
+| Handshake timeout | 10s | `client.rs` |

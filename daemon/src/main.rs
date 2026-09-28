@@ -342,6 +342,15 @@ async fn main() -> Result<()> {
     // (identity is verified after the handshake via the presented cert fingerprint).
     let client_tls_config =
         std::sync::Arc::new(net::client::build_client_config(&cert_pem, &key_pem)?);
+    let dialer = net::client::Dialer {
+        tls: client_tls_config.clone(),
+        machine_id: config.machine_id.clone(),
+        hostname: hostname.clone(),
+        fingerprint: fingerprint.clone(),
+        screen_width,
+        screen_height,
+        events: peer_event_tx.clone(),
+    };
 
     // Start TLS peer server.
     let server = PeerServer::new(
@@ -430,7 +439,7 @@ async fn main() -> Result<()> {
     let mut remote_cursor_x: i32 = 0;
     let mut remote_cursor_y: i32 = 0;
     let mut connecting: HashSet<String> = HashSet::new(); // machine_ids we're currently connecting to
-    let mut discovered_addresses: HashMap<String, String> = HashMap::new(); // machine_id → address
+    let mut discovered_addresses: HashMap<String, Vec<String>> = HashMap::new(); // machine_id → addresses, best first
     let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
     let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
     // Partially-received chunked clipboard payloads, keyed by sending peer.
@@ -492,6 +501,9 @@ async fn main() -> Result<()> {
     let mut edge_check_interval = tokio::time::interval(Duration::from_millis(16));
     let mut heartbeat_interval = tokio::time::interval(Duration::from_secs(2));
     let mut watchdog_interval = tokio::time::interval(Duration::from_secs(1));
+    // Watchdog ticks between retry sweeps for discovered-but-disconnected peers.
+    const RETRY_SWEEP_TICKS: u64 = 10;
+    let mut watchdog_ticks: u64 = 0;
     let mut last_edge_transition = Instant::now();
 
     info!("Daemon ready, entering coordinator loop");
@@ -503,20 +515,8 @@ async fn main() -> Result<()> {
                 use ipc::protocol::UiRequest;
                 match &request {
                     UiRequest::ConnectPeer { address } => {
-                        let address = address.clone();
-                        let mid = config.machine_id.clone();
-                        let hn = hostname.clone();
-                        let fp = fingerprint.clone();
-                        let cfg = client_tls_config.clone();
-                        let ptx = peer_event_tx.clone();
                         info!("Manual connect to {}", address);
-                        tokio::spawn(async move {
-                            if let Err(e) = net::client::connect_to_peer(
-                                cfg, &address, &mid, &hn, screen_width, screen_height, &fp, ptx,
-                            ).await {
-                                error!("Failed to connect to {}: {}", address, e);
-                            }
-                        });
+                        dialer.dial(None, vec![address.clone()], Duration::ZERO);
                     }
                     UiRequest::DisconnectPeer { machine_id } => {
                         let machine_id = machine_id.clone();
@@ -1045,17 +1045,12 @@ async fn main() -> Result<()> {
                         }
                     }
 
+                    PeerEvent::ConnectFailed { machine_id } => {
+                        // Every address failed. Clear the guard so the retry
+                        // sweep (watchdog) or the next discovery can try again.
+                        connecting.remove(&machine_id);
+                    }
                     PeerEvent::HandshakeFailed { address } => {
-                        // Address may be "mid=<machine_id>|<addr>" from auto-connect failures.
-                        // Extract machine_id to clear the connecting guard so retries can happen.
-                        if let Some(rest) = address.strip_prefix("mid=") {
-                            if let Some(pipe_pos) = rest.find('|') {
-                                let machine_id = &rest[..pipe_pos];
-                                if connecting.remove(machine_id) {
-                                    info!("Cleared connecting guard for {} after connect failure", machine_id);
-                                }
-                            }
-                        }
                         let ip = address.split(':').next().unwrap_or(&address).to_string();
                         let count = failed_handshakes.entry(ip.clone()).or_insert(0);
                         *count += 1;
@@ -1122,25 +1117,10 @@ async fn main() -> Result<()> {
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id: machine_id.clone() }).await;
 
                             // Try reconnect if peer is still discovered.
-                            if discovered_addresses.contains_key(&machine_id) {
-                                let addr = discovered_addresses[&machine_id].clone();
-                                let mid = config.machine_id.clone();
-                                let hn = hostname.clone();
-                                let fp = fingerprint.clone();
-                                let cfg = client_tls_config.clone();
-                                let ptx = peer_event_tx.clone();
-                                let reconnect_mid = machine_id.clone();
-                                if !connecting.contains(&reconnect_mid) {
-                                    connecting.insert(reconnect_mid);
-                                    info!("Will try to reconnect to {} at {} in 3s", machine_id, addr);
-                                    tokio::spawn(async move {
-                                        tokio::time::sleep(Duration::from_secs(3)).await;
-                                        if let Err(e) = net::client::connect_to_peer(
-                                            cfg, &addr, &mid, &hn, screen_width, screen_height, &fp, ptx,
-                                        ).await {
-                                            warn!("Reconnect to {} failed: {}", addr, e);
-                                        }
-                                    });
+                            if let Some(addrs) = discovered_addresses.get(&machine_id) {
+                                if connecting.insert(machine_id.clone()) {
+                                    info!("Will try to reconnect to {} at {} in 3s", machine_id, addrs.join(", "));
+                                    dialer.dial(Some(machine_id.clone()), addrs.clone(), Duration::from_secs(3));
                                 }
                             }
                         }
@@ -1605,12 +1585,12 @@ async fn main() -> Result<()> {
             } => {
                 match event {
                     DiscoveryEvent::Found(peer) => {
-                        info!("Peer discovered via mDNS: {} at {}:{}", peer.hostname, peer.address, peer.port);
+                        info!("Peer discovered via mDNS: {} at {}", peer.hostname, peer.addresses.join(", "));
                         recorder.record_once(
                             kinds::FIRST_PEER_DISCOVERED,
-                            Some(format!("{} @ {}:{}", peer.hostname, peer.address, peer.port)),
+                            Some(format!("{} @ {}", peer.hostname, peer.address())),
                         );
-                        let address = format!("{}:{}", peer.address, peer.port);
+                        let address = peer.address().to_string();
                         let peer_info = PeerInfo {
                             machine_id: peer.machine_id.clone(),
                             hostname: peer.hostname.clone(),
@@ -1639,7 +1619,7 @@ async fn main() -> Result<()> {
                             }
                             peers_guard.insert(peer.machine_id.clone(), peer_info.clone());
                         }
-                        discovered_addresses.insert(peer.machine_id.clone(), address.clone());
+                        discovered_addresses.insert(peer.machine_id.clone(), peer.addresses.clone());
                         let _ = broadcast_tx.send(DaemonEvent::PeerDiscovered(peer_info)).await;
 
                         // Auto-connect to discovered peers.
@@ -1648,29 +1628,12 @@ async fn main() -> Result<()> {
                             && peer.machine_id != config.machine_id
                         {
                             connecting.insert(peer.machine_id.clone());
-                            let mid = config.machine_id.clone();
-                            let peer_mid = peer.machine_id.clone();
-                            let hn = hostname.clone();
-                            let fp = fingerprint.clone();
-                            let cfg = client_tls_config.clone();
-                            let ptx = peer_event_tx.clone();
-                            info!("Auto-connecting to discovered peer {} at {}", peer.hostname, address);
+                            info!("Auto-connecting to discovered peer {} at {}", peer.hostname, peer.addresses.join(", "));
                             recorder.record_once(
                                 kinds::FIRST_PEER_CONNECT_ATTEMPT,
                                 Some(format!("{} @ {}", peer.hostname, address)),
                             );
-                            tokio::spawn(async move {
-                                if let Err(e) = net::client::connect_to_peer(
-                                    cfg, &address, &mid, &hn, screen_width, screen_height, &fp, ptx.clone(),
-                                ).await {
-                                    warn!("Auto-connect to {} failed: {}", address, e);
-                                    // Signal coordinator so it clears the connecting guard
-                                    // and can retry on next mDNS discovery.
-                                    let _ = ptx.send(net::connection::PeerEvent::HandshakeFailed {
-                                        address: format!("mid={}|{}", peer_mid, address),
-                                    }).await;
-                                }
-                            });
+                            dialer.dial(Some(peer.machine_id.clone()), peer.addresses.clone(), Duration::ZERO);
                         }
                     }
                     DiscoveryEvent::Lost(fullname) => {
@@ -1988,6 +1951,20 @@ async fn main() -> Result<()> {
 
             // Watchdog: check for timed-out peers and grab safety.
             _ = watchdog_interval.tick() => {
+                // Retry sweep: any peer mDNS still sees that we are neither
+                // connected to nor dialling gets another attempt. Without this a
+                // failed reconnect waited for an mDNS re-announcement that may
+                // never come, and the pair stayed apart until a restart.
+                watchdog_ticks += 1;
+                if watchdog_ticks % RETRY_SWEEP_TICKS == 0 {
+                    for (machine_id, addrs) in &discovered_addresses {
+                        if !connections.contains_key(machine_id) && connecting.insert(machine_id.clone()) {
+                            info!("Retrying connection to {} at {}", machine_id, addrs.join(", "));
+                            dialer.dial(Some(machine_id.clone()), addrs.clone(), Duration::ZERO);
+                        }
+                    }
+                }
+
                 // Safety: detect if the escape hotkey force-released the grab while
                 // we still think focus is remote. Sync coordinator state.
                 if let FocusState::Remote(ref _target_id) = focus {
@@ -2044,24 +2021,10 @@ async fn main() -> Result<()> {
                             .await;
 
                         // Try reconnect if still discovered.
-                        if discovered_addresses.contains_key(&machine_id) {
-                            let addr = discovered_addresses[&machine_id].clone();
-                            let mid = config.machine_id.clone();
-                            let hn = hostname.clone();
-                            let fp = fingerprint.clone();
-                            let cfg = client_tls_config.clone();
-                            let ptx = peer_event_tx.clone();
-                            if !connecting.contains(&machine_id) {
-                                connecting.insert(machine_id.clone());
-                                info!("Will try to reconnect to {} at {} in 3s", machine_id, addr);
-                                tokio::spawn(async move {
-                                    tokio::time::sleep(Duration::from_secs(3)).await;
-                                    if let Err(e) = net::client::connect_to_peer(
-                                        cfg, &addr, &mid, &hn, screen_width, screen_height, &fp, ptx,
-                                    ).await {
-                                        warn!("Reconnect to {} failed: {}", addr, e);
-                                    }
-                                });
+                        if let Some(addrs) = discovered_addresses.get(&machine_id) {
+                            if connecting.insert(machine_id.clone()) {
+                                info!("Will try to reconnect to {} at {} in 3s", machine_id, addrs.join(", "));
+                                dialer.dial(Some(machine_id.clone()), addrs.clone(), Duration::from_secs(3));
                             }
                         }
 

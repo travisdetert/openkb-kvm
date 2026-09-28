@@ -81,6 +81,11 @@ pub enum PeerEvent {
     },
     /// An inbound handshake failed (TLS or protocol error).
     HandshakeFailed { address: String },
+    /// An outbound attempt to reach a known peer failed on every address. The
+    /// coordinator clears its `connecting` guard so the next attempt can run.
+    /// Distinct from `HandshakeFailed`: an unreachable address is a network
+    /// fact, not evidence of a TLS or version problem.
+    ConnectFailed { machine_id: String },
     /// A peer has disconnected.
     Disconnected { machine_id: String },
     /// A message was received from a peer.
@@ -106,6 +111,9 @@ impl std::fmt::Debug for PeerEvent {
             }
             PeerEvent::HandshakeFailed { address } => {
                 f.debug_struct("HandshakeFailed").field("address", address).finish()
+            }
+            PeerEvent::ConnectFailed { machine_id } => {
+                f.debug_struct("ConnectFailed").field("machine_id", machine_id).finish()
             }
             PeerEvent::Disconnected { machine_id } => {
                 f.debug_struct("Disconnected").field("machine_id", machine_id).finish()

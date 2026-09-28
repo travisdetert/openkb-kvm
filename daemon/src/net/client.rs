@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use futures::{SinkExt, StreamExt};
@@ -76,12 +77,83 @@ pub fn build_client_config(cert_pem: &str, key_pem: &str) -> Result<rustls::Clie
     Ok(config)
 }
 
-/// Connect to a peer, perform TLS + Hello/HelloAck handshake, and send
-/// a HandshakeComplete event to the coordinator.
+/// How long one address gets to accept a TCP connection. mDNS advertises
+/// addresses that silently drop packets (a deprecated ULA prefix), and without
+/// a bound the OS waits ~2 minutes on each before giving up.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long the TLS handshake plus Hello/HelloAck may take once TCP is up.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Try each address in order and return the first TCP connection that opens.
+async fn connect_first(addresses: &[String]) -> Result<(TcpStream, String)> {
+    let mut errors = Vec::new();
+    for address in addresses {
+        info!("Connecting to peer at {}", address);
+        match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address.as_str())).await {
+            Ok(Ok(stream)) => return Ok((stream, address.clone())),
+            Ok(Err(e)) => errors.push(format!("{}: {}", address, e)),
+            Err(_) => errors.push(format!("{}: no answer in {}s", address, CONNECT_TIMEOUT.as_secs())),
+        }
+    }
+    if errors.is_empty() {
+        anyhow::bail!("no address to connect to");
+    }
+    anyhow::bail!("{}", errors.join("; "))
+}
+
+/// Everything an outbound connection attempt needs, so every dial path — mDNS
+/// auto-connect, reconnect after a drop, the periodic retry sweep, a manual
+/// connect from the UI — goes through one place that always reports failure.
+#[derive(Clone)]
+pub struct Dialer {
+    pub tls: Arc<rustls::ClientConfig>,
+    pub machine_id: String,
+    pub hostname: String,
+    pub fingerprint: String,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub events: mpsc::Sender<PeerEvent>,
+}
+
+impl Dialer {
+    /// Dial `addresses` in order after `delay`, on a background task. When
+    /// `peer` names a known machine, failure is reported as `ConnectFailed` so
+    /// the coordinator can clear its in-flight guard for that peer.
+    pub fn dial(&self, peer: Option<String>, addresses: Vec<String>, delay: Duration) {
+        let d = self.clone();
+        tokio::spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let result = connect_to_peer(
+                d.tls,
+                &addresses,
+                &d.machine_id,
+                &d.hostname,
+                d.screen_width,
+                d.screen_height,
+                &d.fingerprint,
+                d.events.clone(),
+            )
+            .await;
+            if let Err(e) = result {
+                warn!("Connect to {} failed: {}", peer.as_deref().unwrap_or("peer"), e);
+                if let Some(machine_id) = peer {
+                    let _ = d.events.send(PeerEvent::ConnectFailed { machine_id }).await;
+                }
+            }
+        });
+    }
+}
+
+/// Connect to a peer at the first of `addresses` that answers, perform TLS +
+/// Hello/HelloAck handshake, and send a HandshakeComplete event to the
+/// coordinator.
 #[allow(clippy::too_many_arguments)]
 pub async fn connect_to_peer(
     tls_config: Arc<rustls::ClientConfig>,
-    address: &str,
+    addresses: &[String],
     local_machine_id: &str,
     local_hostname: &str,
     local_screen_width: u32,
@@ -89,11 +161,39 @@ pub async fn connect_to_peer(
     local_fingerprint: &str,
     coordinator_tx: mpsc::Sender<PeerEvent>,
 ) -> Result<()> {
-    info!("Connecting to peer at {}", address);
-    let stream = TcpStream::connect(address).await?;
+    let (stream, address) = connect_first(addresses).await?;
+    let address = address.as_str();
     stream.set_nodelay(true)?;
     info!("TCP connected to peer at {}", address);
 
+    let handshake = handshake(
+        tls_config,
+        stream,
+        address,
+        local_machine_id,
+        local_hostname,
+        local_screen_width,
+        local_screen_height,
+        local_fingerprint,
+    );
+    let event = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
+        .await
+        .map_err(|_| anyhow::anyhow!("handshake with {} timed out", address))??;
+    let _ = coordinator_tx.send(event).await;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handshake(
+    tls_config: Arc<rustls::ClientConfig>,
+    stream: TcpStream,
+    address: &str,
+    local_machine_id: &str,
+    local_hostname: &str,
+    local_screen_width: u32,
+    local_screen_height: u32,
+    local_fingerprint: &str,
+) -> Result<PeerEvent> {
     // TLS handshake.
     let connector = TlsConnector::from(tls_config);
     let server_name = ServerName::try_from("openkb-kvm.local")?;
@@ -156,20 +256,15 @@ pub async fn connect_to_peer(
         }
     };
 
-    // Send the completed handshake to the coordinator.
-    let _ = coordinator_tx
-        .send(PeerEvent::HandshakeComplete {
-            machine_id: peer_machine_id,
-            hostname: peer_hostname,
-            address: address.to_string(),
-            screen_width: peer_sw,
-            screen_height: peer_sh,
-            peer_os,
-            cert_fingerprint: peer_fingerprint,
-            framed,
-            is_initiator: true,
-        })
-        .await;
-
-    Ok(())
+    Ok(PeerEvent::HandshakeComplete {
+        machine_id: peer_machine_id,
+        hostname: peer_hostname,
+        address: address.to_string(),
+        screen_width: peer_sw,
+        screen_height: peer_sh,
+        peer_os,
+        cert_fingerprint: peer_fingerprint,
+        framed,
+        is_initiator: true,
+    })
 }

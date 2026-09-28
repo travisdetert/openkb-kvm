@@ -267,6 +267,7 @@ machine:
 | Can't take my own machine back | Focus reclaim — confirm you're touching the *controlled* machine's own input; check log for `FocusReclaim`. |
 | Input reaches a peer you didn't accept | **Report immediately** — this is a TOFU enforcement failure. |
 | Linux/Wayland machine can be controlled but never hands the cursor off | The input-capture dialog was never answered. The log stops at `Wayland: requesting input capture`. If no dialog is visible, GNOME's portal can be wedged on an earlier, invisible one: `systemctl --user restart xdg-desktop-portal-gnome xdg-desktop-portal`, then restart the daemon. |
+| Peers take minutes to reconnect after a restart | Should not happen any more: each address gets 3 s and the retry sweep re-dials every 10 s. The log line `Connect to … failed:` lists every address tried and why. |
 | Cursor jumps to a peer while still on a *second* monitor | Edge detection only knows the **main** display's size. Arrange peers against edges of the main display that have no second monitor beside them. |
 
 **Log locations:** macOS `"$TMPDIR/openkb-kvm.log"`, Linux `/tmp/openkb-kvm.log`,

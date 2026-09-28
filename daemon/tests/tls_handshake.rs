@@ -426,7 +426,7 @@ async fn test_connect_to_peer_function() {
         Arc::new(openkb_kvm_daemon::net::client::build_client_config(&cert, &key).unwrap());
     openkb_kvm_daemon::net::client::connect_to_peer(
         client_config,
-        &format!("127.0.0.1:{}", port),
+        &[format!("127.0.0.1:{}", port)],
         "client-ctpf",
         "client-host.local",
         2560,
@@ -474,6 +474,42 @@ async fn test_connect_to_peer_function() {
     }
 }
 
+/// mDNS advertises every address a peer has, and some are dead (a deprecated
+/// ULA prefix, a refused port). Dialling must fall through to the next address
+/// instead of failing — or hanging — on the first.
+#[tokio::test]
+async fn test_connect_falls_through_dead_addresses() {
+    let (port, _rx, _handle) = start_server("server-fallthrough").await;
+    let (coord_tx, mut coord_rx) = mpsc::channel(64);
+
+    // A port nothing listens on: bind, note the port, drop the listener.
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_addr = dead.local_addr().unwrap().to_string();
+    drop(dead);
+    let good_addr = format!("127.0.0.1:{}", port);
+
+    let (cert, key) = generate_test_certs();
+    let client_config =
+        Arc::new(openkb_kvm_daemon::net::client::build_client_config(&cert, &key).unwrap());
+    openkb_kvm_daemon::net::client::connect_to_peer(
+        client_config,
+        &[dead_addr, good_addr.clone()],
+        "client-fallthrough",
+        "client-host.local",
+        2560,
+        1440,
+        "AA:BB:CC",
+        coord_tx,
+    )
+    .await
+    .expect("should connect via the second address");
+
+    match tokio::time::timeout(Duration::from_secs(2), coord_rx.recv()).await.unwrap().unwrap() {
+        PeerEvent::HandshakeComplete { address, .. } => assert_eq!(address, good_addr),
+        other => panic!("Expected HandshakeComplete, got {:?}", other),
+    }
+}
+
 /// Security regression: the peer identity fingerprint reported to the coordinator
 /// must be derived from the certificate presented during the TLS handshake — NOT
 /// from the self-reported `cert_fingerprint` field in the Hello message (which a
@@ -495,7 +531,7 @@ async fn test_handshake_identity_is_tls_bound_not_self_reported() {
     let bogus_claim = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
     openkb_kvm_daemon::net::client::connect_to_peer(
         client_config,
-        &format!("127.0.0.1:{}", port),
+        &[format!("127.0.0.1:{}", port)],
         "impersonator",
         "impersonator.local",
         2560,
