@@ -159,19 +159,20 @@ cleanup_all() {
     echo ""
     echo "🧹 Starting comprehensive cleanup..."
     
-    # Kill all related processes
-    kill_processes "electron.*openkb"
+    # Kill all related processes. Every pattern names `openkb-kvm`: sibling
+    # projects (openkb-desktop, …) run Electron and dev servers from paths that
+    # also contain "openkb", and a looser pattern kills them too.
+    kill_processes "electron.*openkb-kvm"
     kill_processes "openkb-kvm-daemon"
-    kill_processes "vite.*openkb"
-    kill_processes "node.*dev"
-    
+    kill_processes "vite.*openkb-kvm"
+
     # Wait for graceful shutdown
-    wait_for_processes_to_exit "openkb|electron" 5 || true
-    
+    wait_for_processes_to_exit "openkb-kvm" 5 || true
+
     # Force kill any remaining
     echo "💥 Force killing any remaining processes..."
     kill_processes "openkb-kvm-daemon" "KILL"
-    kill_processes "electron.*vite" "KILL"
+    kill_processes "electron.*openkb-kvm" "KILL"
     
     # Clean up resources
     cleanup_sockets
@@ -258,10 +259,7 @@ case "${1:-}" in
         echo "🔍 Checking process status..."
         echo ""
         echo "OpenKB-KVM processes:"
-        pgrep -f "openkb" -l || echo "No OpenKB processes found"
-        echo ""
-        echo "Electron processes:"
-        pgrep -f "electron" -l || echo "No Electron processes found"
+        pgrep -f "openkb-kvm" -l || echo "No OpenKB-KVM processes found"
         echo ""
         echo "Socket files:"
         find /tmp /var/folders 2>/dev/null -name "*openkb*.sock" || echo "No socket files found"
@@ -269,7 +267,7 @@ case "${1:-}" in
     "force")
         echo "💥 Force restart (skip graceful shutdown)..."
         kill_processes "openkb-kvm-daemon" "KILL"
-        kill_processes "electron.*openkb" "KILL"
+        kill_processes "electron.*openkb-kvm" "KILL"
         cleanup_sockets
         cleanup_pid_files
         sleep 1
