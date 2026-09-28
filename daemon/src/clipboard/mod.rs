@@ -41,29 +41,74 @@ const RECENT_SUPPRESS_SLOTS: usize = 16;
 /// around the mesh forever.
 #[derive(Default)]
 pub struct EchoSuppressor {
-    recent: Mutex<VecDeque<u64>>,
+    recent: Mutex<VecDeque<Written>>,
 }
+
+/// One write we made on a peer's behalf.
+struct Written {
+    hash: u64,
+    /// Image dimensions, for recognising an image echo whose bytes changed.
+    dims: Option<(u32, u32)>,
+    at: std::time::Instant,
+}
+
+/// How long after our own image write a same-sized image counts as its echo.
+///
+/// An image does not survive the system clipboard byte for byte: macOS hands it
+/// back colour-converted, so the re-encoded PNG — and its hash — differ from what
+/// we wrote. Matching on hash alone let a copied screenshot circle the mesh about
+/// 25 times a second, each lap a full PNG decode and encode on every machine: the
+/// daemons pegged four cores and cursor forwarding stuttered behind them.
+const IMAGE_ECHO_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl EchoSuppressor {
     /// Record content we are about to write locally. Hashing large payloads is
     /// not cheap, so this is only ever called from the clipboard writer thread.
     pub fn remember(&self, content: &ClipboardContent) {
         let hash = hash_content(content);
+        let dims = match content {
+            ClipboardContent::Image { width, height, .. } => Some((*width, *height)),
+            ClipboardContent::Text(_) => None,
+        };
         let mut recent = self.recent.lock().unwrap();
-        if recent.contains(&hash) {
+        if let Some(w) = recent.iter_mut().find(|w| w.hash == hash) {
+            w.at = std::time::Instant::now();
             return;
         }
         if recent.len() == RECENT_SUPPRESS_SLOTS {
             recent.pop_front();
         }
-        recent.push_back(hash);
+        recent.push_back(Written { hash, dims, at: std::time::Instant::now() });
+    }
+
+    /// Is `content` (hashing to `hash`) an echo of our own write? Exact match
+    /// first; for an image, also a same-sized image within `IMAGE_ECHO_WINDOW`
+    /// of writing one, since the clipboard round-trip changes its bytes.
+    fn take_echo(&self, content: &ClipboardContent, hash: u64) -> bool {
+        if self.take(hash) {
+            return true;
+        }
+        let ClipboardContent::Image { width, height, .. } = content else {
+            return false;
+        };
+        let mut recent = self.recent.lock().unwrap();
+        match recent
+            .iter()
+            .position(|w| w.dims == Some((*width, *height)) && w.at.elapsed() <= IMAGE_ECHO_WINDOW)
+        {
+            Some(pos) => {
+                recent.remove(pos);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Consume a suppression entry, if present. Returns true when this content
     /// is an echo of our own write and should not be re-broadcast.
     fn take(&self, hash: u64) -> bool {
         let mut recent = self.recent.lock().unwrap();
-        match recent.iter().position(|h| *h == hash) {
+        match recent.iter().position(|w| w.hash == hash) {
             Some(pos) => {
                 recent.remove(pos);
                 true
@@ -385,7 +430,7 @@ impl WatchState {
         }
         self.last_hash = content_hash;
 
-        if self.suppressor.take(content_hash) {
+        if self.suppressor.take_echo(&content, content_hash) {
             // We wrote this ourselves on a peer's behalf. Cache it so a new
             // peer still gets the right content, but do not echo it back.
             *self.last.lock().unwrap() = Some(content);
@@ -640,6 +685,37 @@ mod tests {
     }
 
     // -- Echo suppression --
+
+    fn sized_image(bytes: &[u8], w: u32, h: u32) -> ClipboardContent {
+        ClipboardContent::Image { png_data: bytes.to_vec(), width: w, height: h }
+    }
+
+    #[test]
+    fn an_image_echo_is_caught_even_when_its_bytes_changed() {
+        // What we wrote vs what the clipboard hands back after colour conversion.
+        let s = EchoSuppressor::default();
+        s.remember(&sized_image(b"written-png", 2880, 1800));
+        let back = sized_image(b"reencoded-png-differs", 2880, 1800);
+        assert!(s.take_echo(&back, hash_content(&back)));
+        // Consumed: a second copy is a genuine new copy.
+        assert!(!s.take_echo(&back, hash_content(&back)));
+    }
+
+    #[test]
+    fn a_different_sized_image_is_not_an_echo() {
+        let s = EchoSuppressor::default();
+        s.remember(&sized_image(b"a", 2880, 1800));
+        let other = sized_image(b"b", 1024, 768);
+        assert!(!s.take_echo(&other, hash_content(&other)));
+    }
+
+    #[test]
+    fn text_still_needs_an_exact_match() {
+        let s = EchoSuppressor::default();
+        s.remember(&text("peer wrote this"));
+        let edited = text("peer wrote this!");
+        assert!(!s.take_echo(&edited, hash_content(&edited)));
+    }
 
     #[test]
     fn suppressor_starts_empty() {

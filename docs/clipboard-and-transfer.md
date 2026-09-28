@@ -90,6 +90,15 @@ the echo it was recording arrives, and the update then ping-pongs around the
 mesh indefinitely. Entries are consumed on match, so a user genuinely
 re-copying the same content is still broadcast.
 
+**Images don't survive the clipboard byte for byte.** macOS hands a written image
+back colour-converted, so the re-encoded PNG — and its hash — differ from what was
+written. Hash matching alone let a copied screenshot circle the mesh about 25 times
+a second, every lap a full PNG decode and encode on each machine; the daemons
+pegged several cores and cursor forwarding stuttered behind them. So an image is
+also treated as an echo when it has the **same dimensions** as an image this
+machine wrote within the last **2 seconds** (`IMAGE_ECHO_WINDOW`). Text still
+needs an exact match — it round-trips unchanged.
+
 ### Platform change detection
 
 | Platform | Signal | Idle cost |
