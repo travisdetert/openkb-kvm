@@ -132,16 +132,28 @@ impl ScreenArrangement {
 
     /// Per-screen LWW merge. For each remote screen, accept if it wins.
     /// Returns true if any local screen was updated.
+    ///
+    /// Only the *placement* is merged. A screen's size is a measurement made by
+    /// the machine that owns it — this daemon for its own screen, a peer's
+    /// Hello for the peer's — so a copy relayed by someone else never
+    /// overrides a size we already know. Letting it did: a size saved during a
+    /// run that measured wrong (1920x1080 on a 1920x1200 panel) outranked the
+    /// fresh measurement on every restart, because the stale copy carried a
+    /// newer timestamp.
     pub fn merge(&mut self, remote_screens: &[ScreenPosition]) -> bool {
         let mut changed = false;
         for remote in remote_screens {
-            let dominated = match self.screens.get(&remote.machine_id) {
-                Some(local) => remote_wins(local, remote),
-                None => true, // new screen we don't have
+            let merged = match self.screens.get(&remote.machine_id) {
+                Some(local) if remote_wins(local, remote) => Some(ScreenPosition {
+                    width: local.width,
+                    height: local.height,
+                    ..remote.clone()
+                }),
+                Some(_) => None,
+                None => Some(remote.clone()), // new screen we don't have
             };
-            if dominated {
-                self.screens
-                    .insert(remote.machine_id.clone(), remote.clone());
+            if let Some(pos) = merged {
+                self.screens.insert(remote.machine_id.clone(), pos);
                 changed = true;
             }
             if remote.edit_epoch > self.edit_epoch_counter {
@@ -576,6 +588,34 @@ mod tests {
     }
 
     // --- merge edge cases ---
+
+    #[test]
+    fn merge_takes_winning_position_but_keeps_measured_size() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen_from_saved(ScreenPosition {
+            machine_id: "fw".into(), x: 0, y: 0, width: 1920, height: 1200,
+            edit_epoch: 5, writer_id: "fw".into(), timestamp: 100,
+        });
+        // A peer relays a newer placement carrying a stale size.
+        let changed = arr.merge(&[ScreenPosition {
+            machine_id: "fw".into(), x: -1920, y: 40, width: 1920, height: 1080,
+            edit_epoch: 5, writer_id: "studio".into(), timestamp: 200,
+        }]);
+        assert!(changed);
+        let fw = &arr.screens["fw"];
+        assert_eq!((fw.x, fw.y), (-1920, 40), "placement merges");
+        assert_eq!((fw.width, fw.height), (1920, 1200), "size is not overridden");
+    }
+
+    #[test]
+    fn merge_takes_size_for_a_screen_we_have_never_seen() {
+        let mut arr = ScreenArrangement::new();
+        arr.merge(&[ScreenPosition {
+            machine_id: "new".into(), x: 10, y: 0, width: 2560, height: 1440,
+            edit_epoch: 1, writer_id: "w".into(), timestamp: 1,
+        }]);
+        assert_eq!((arr.screens["new"].width, arr.screens["new"].height), (2560, 1440));
+    }
 
     #[test]
     fn merge_empty_remote_no_change() {
