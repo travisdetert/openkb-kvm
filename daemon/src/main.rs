@@ -1719,45 +1719,60 @@ async fn main() -> Result<()> {
                                     remote_cursor_x += dx;
                                     remote_cursor_y += dy;
 
-                                    // Check if cursor has exited the remote screen bounds.
-                                    // Use the remote screen's dimensions from the arrangement.
-                                    let target_screen = arrangement.screens.get(target_id);
-                                    if let Some(ts) = target_screen {
-                                        let exited = remote_cursor_x < 0
-                                            || remote_cursor_x >= ts.width as i32
-                                            || remote_cursor_y < 0
-                                            || remote_cursor_y >= ts.height as i32;
-
-                                        if exited && last_edge_transition.elapsed() >= Duration::from_millis(250) {
-                                            info!("Remote cursor exited peer screen at ({}, {}) — reclaiming focus from {}",
-                                                remote_cursor_x, remote_cursor_y, target_id);
-
-                                            // Compute where cursor should appear on local screen.
-                                            // Reverse edge: if cursor went past right edge of remote, enter from left of local; etc.
-                                            let local_screen = arrangement.screens.get(&config.machine_id);
-                                            if let Some(ls) = local_screen {
-                                                let (warp_x, warp_y) = if remote_cursor_x < 0 {
-                                                    // Exited left of remote → enter right of local
-                                                    (ls.width as i32 - 10, remote_cursor_y.max(0).min(ls.height as i32 - 1))
-                                                } else if remote_cursor_x >= ts.width as i32 {
-                                                    // Exited right of remote → enter left of local
-                                                    (10, remote_cursor_y.max(0).min(ls.height as i32 - 1))
-                                                } else if remote_cursor_y < 0 {
-                                                    // Exited top of remote → enter bottom of local
-                                                    (remote_cursor_x.max(0).min(ls.width as i32 - 1), ls.height as i32 - 10)
-                                                } else {
-                                                    // Exited bottom of remote → enter top of local
-                                                    (remote_cursor_x.max(0).min(ls.width as i32 - 1), 10)
-                                                };
-
-                                                set_focus!(focus, FocusState::Local, broadcast_tx);
-                                                let _ = platform.release();
-                                                let _ = platform.warp_cursor(warp_x, warp_y);
-                                                last_edge_transition = Instant::now();
-                                                platform.on_focus_arrived();
-                                                info!("Focus returned to local (cursor exited remote screen)");
-                                            }
+                                    // The machine holding the physical mouse decides every
+                                    // crossing (screen::edge::resolve_remote_exit): back home,
+                                    // on to a third machine, or against a wall.
+                                    let exit = screen::edge::resolve_remote_exit(
+                                        &arrangement, target_id, remote_cursor_x, remote_cursor_y,
+                                    );
+                                    let settling = last_edge_transition.elapsed() < Duration::from_millis(250);
+                                    match exit {
+                                        None => {}
+                                        Some(screen::edge::RemoteExit::Enter { machine_id: next, x, y })
+                                            if !settling && next == config.machine_id =>
+                                        {
+                                            info!("Remote cursor left {} at ({}, {}) — focus returns here at ({}, {})",
+                                                target_id, remote_cursor_x, remote_cursor_y, x, y);
+                                            set_focus!(focus, FocusState::Local, broadcast_tx);
+                                            let _ = platform.release();
+                                            let _ = platform.warp_cursor(x, y);
+                                            last_edge_transition = Instant::now();
+                                            platform.on_focus_arrived();
+                                            info!("Focus returned to local (cursor exited remote screen)");
                                             continue;
+                                        }
+                                        Some(screen::edge::RemoteExit::Enter { machine_id: next, x, y })
+                                            if !settling
+                                                && connections.contains_key(&next)
+                                                && peer_trusted(&known_peers, &peer_fingerprints, &next) =>
+                                        {
+                                            info!("Remote cursor left {} at ({}, {}) — handing focus on to {} at ({}, {})",
+                                                target_id, remote_cursor_x, remote_cursor_y, next, x, y);
+                                            // Release modifiers on the machine being left so none stick there.
+                                            if let Some(old) = connections.get(target_id) {
+                                                let mods = input::types::Modifiers::default();
+                                                for keycode in platform.modifier_release_keycodes() {
+                                                    let _ = old.send(WireMessage::Input(
+                                                        InputEvent::KeyUp { keycode, modifiers: mods }
+                                                    )).await;
+                                                }
+                                            }
+                                            if let Some(handle) = connections.get(&next) {
+                                                let _ = handle.send(WireMessage::FocusEnter { x, y }).await;
+                                            }
+                                            set_focus!(focus, FocusState::Remote(next.clone()), broadcast_tx);
+                                            remote_cursor_x = x;
+                                            remote_cursor_y = y;
+                                            last_edge_transition = Instant::now();
+                                            continue;
+                                        }
+                                        Some(_) => {
+                                            // A wall, an untrusted/absent peer, or still settling:
+                                            // hold the virtual cursor on the driven screen.
+                                            if let Some(ts) = arrangement.screens.get(target_id) {
+                                                remote_cursor_x = remote_cursor_x.clamp(0, ts.width as i32 - 1);
+                                                remote_cursor_y = remote_cursor_y.clamp(0, ts.height as i32 - 1);
+                                            }
                                         }
                                     }
                                 }
@@ -1820,6 +1835,13 @@ async fn main() -> Result<()> {
 
                 if let FocusState::Local = &focus {
                     if connections.is_empty() {
+                        continue;
+                    }
+
+                    // A machine being driven by a peer never starts a crossing: the
+                    // controller tracks the cursor and decides (resolve_remote_exit).
+                    // Both deciding is what ping-ponged focus between machines.
+                    if controlled_by.is_some() {
                         continue;
                     }
 

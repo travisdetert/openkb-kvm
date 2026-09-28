@@ -139,6 +139,50 @@ fn compute_entry_point(
     }
 }
 
+/// Where a controller's virtual cursor goes when it leaves the screen it is driving.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteExit {
+    /// Onto another screen — the controller's own or another peer's — at that
+    /// screen's local coordinates.
+    Enter { machine_id: String, x: i32, y: i32 },
+    /// Nothing lies beyond that edge: the cursor stops against it, at these
+    /// driven-screen coordinates.
+    Wall { x: i32, y: i32 },
+}
+
+/// Resolve a virtual cursor at `(rx, ry)` — in the driven screen's local
+/// coordinates — that has left that screen.
+///
+/// The machine that owns the physical mouse decides every crossing. This asks the
+/// same question an edge hit on the driven screen would (`detect_edge_hit`, fuzzy
+/// adjacency and all), so leaving a remote screen means exactly what hitting a local
+/// edge means — including onto a third machine. Before this, any exit returned
+/// control home whichever edge it left through, and hops to a third machine were
+/// attempted by the driven machine's own edge poll, racing the controller.
+pub fn resolve_remote_exit(
+    arrangement: &ScreenArrangement,
+    driven_id: &str,
+    rx: i32,
+    ry: i32,
+) -> Option<RemoteExit> {
+    let ts = arrangement.screens.get(driven_id)?;
+    let (w, h) = (ts.width as i32, ts.height as i32);
+    let out_x = rx < 0 || rx >= w;
+    let out_y = ry < 0 || ry >= h;
+    if !out_x && !out_y {
+        return None;
+    }
+    // Put the probe ON the edge it left through, and keep the other axis clear of
+    // the deadzone so a bottom exit near a corner is not read as a left one.
+    let inner = |v: i32, len: i32| v.clamp(DEADZONE_PX + 1, (len - DEADZONE_PX - 2).max(DEADZONE_PX + 1));
+    let px = if out_x { rx.clamp(0, w - 1) } else { inner(rx, w) };
+    let py = if out_y { ry.clamp(0, h - 1) } else { inner(ry, h) };
+    Some(match detect_edge_hit(arrangement, driven_id, ts.x + px, ts.y + py) {
+        Some(hit) => RemoteExit::Enter { machine_id: hit.target_machine_id, x: hit.entry_x, y: hit.entry_y },
+        None => RemoteExit::Wall { x: rx.clamp(0, w - 1), y: ry.clamp(0, h - 1) },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,5 +394,67 @@ mod tests {
         let hit = detect_edge_hit(&arr, "local", 4, 500).unwrap();
         assert_eq!(hit.edge, ScreenEdge::Left);
         assert_eq!(hit.target_machine_id, "left");
+    }
+
+    // --- resolve_remote_exit: the controller decides every crossing ---
+
+    /// macbook below studio, framework left of studio (the fleet's layout).
+    fn fleet() -> ScreenArrangement {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("studio".into(), 0, 0, 2048, 1152, "studio");
+        arr.set_screen("framework".into(), -1920, 0, 1920, 1200, "studio");
+        arr.set_screen("mb".into(), 0, 1152, 1680, 1050, "studio");
+        arr
+    }
+
+    #[test]
+    fn remote_exit_inside_is_none() {
+        assert_eq!(resolve_remote_exit(&fleet(), "studio", 100, 100), None);
+    }
+
+    #[test]
+    fn remote_exit_back_to_the_controller() {
+        // Driving studio from macbook: leaving studio's bottom lands on macbook's top.
+        match resolve_remote_exit(&fleet(), "studio", 700, 1160) {
+            Some(RemoteExit::Enter { machine_id, x, y }) => {
+                assert_eq!(machine_id, "mb");
+                assert_eq!(x, 700);
+                assert!(y <= DEADZONE_PX + 1);
+            }
+            other => panic!("expected Enter mb, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn remote_exit_hops_to_a_third_machine() {
+        // Driving studio from macbook: leaving studio's left edge goes to framework,
+        // not back to macbook.
+        match resolve_remote_exit(&fleet(), "studio", -3, 400) {
+            Some(RemoteExit::Enter { machine_id, x, y }) => {
+                assert_eq!(machine_id, "framework");
+                assert_eq!(y, 400);
+                assert!(x >= 1920 - DEADZONE_PX - 1);
+            }
+            other => panic!("expected Enter framework, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn remote_exit_with_nothing_beyond_is_a_wall() {
+        // Studio's top has no neighbour: the cursor stops there instead of teleporting home.
+        assert_eq!(
+            resolve_remote_exit(&fleet(), "studio", 900, -40),
+            Some(RemoteExit::Wall { x: 900, y: 0 })
+        );
+    }
+
+    #[test]
+    fn remote_exit_near_a_corner_uses_the_edge_it_left() {
+        // Leaving studio's bottom 2 px from its left edge must still go down to macbook,
+        // not left to framework.
+        match resolve_remote_exit(&fleet(), "studio", 2, 1170) {
+            Some(RemoteExit::Enter { machine_id, .. }) => assert_eq!(machine_id, "mb"),
+            other => panic!("expected Enter mb, got {:?}", other),
+        }
     }
 }
