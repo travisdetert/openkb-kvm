@@ -372,15 +372,17 @@ export function ScreenArrangement() {
       }
       mouseDownPos.current = null;
 
-      setLocalScreens((prev) => {
-        const snapped = snapGroupToEdges(prev, dragging, dragGroup.current);
-        sendArrangement(snapped);
-        return snapped;
-      });
+      // Snap once, outside any state updater. Sending from inside a
+      // setLocalScreens updater updated the store mid-render (React warns) and,
+      // because React runs updaters twice in development, broadcast every drag
+      // to the mesh twice.
+      const snapped = snapGroupToEdges(screens, dragging, dragGroup.current);
       dragGroup.current = null;
+      setLocalScreens(snapped);
+      sendArrangement(snapped);
       setDragging(null);
     }
-  }, [dragging, sendArrangement, setSelectedDevice]);
+  }, [dragging, screens, sendArrangement, setSelectedDevice]);
 
   const handleDragOver = useCallback(
     (e: React.DragEvent) => {
