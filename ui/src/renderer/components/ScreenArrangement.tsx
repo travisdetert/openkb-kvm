@@ -24,8 +24,12 @@ interface EdgeIndicator {
   y2: number;
 }
 
-const UNIFORM_W = 1920; // All screens rendered at same size in layout
-const UNIFORM_H = 1080;
+// Screens are drawn and snapped at their REAL size. The positions sent to the
+// daemon are real desktop coordinates, so the drawing must use real geometry:
+// snapping uniform 1920-wide boxes and then sending real widths put a screen
+// next to a 2048-wide one 128 px inside it, and the edge never crossed.
+const FALLBACK_W = 1920;
+const FALLBACK_H = 1080;
 // Font sizes in logical (screen) pixels — they scale with the viewBox automatically.
 const FONT_LABEL = 90;
 const FONT_DIMS = 60;
@@ -195,13 +199,15 @@ export function ScreenArrangement() {
 
     if (status) {
       const saved = savedMap.get(status.machine_id);
+      const w = status.screen_width || FALLBACK_W;
+      const h = status.screen_height || FALLBACK_H;
       items.push({
         machine_id: status.machine_id,
         hostname: status.hostname,
-        width: UNIFORM_W,
-        height: UNIFORM_H,
-        realWidth: status.screen_width || 1920,
-        realHeight: status.screen_height || 1080,
+        width: w,
+        height: h,
+        realWidth: w,
+        realHeight: h,
         isLocal: true,
         connected: true,
         x: saved?.x ?? 0,
@@ -209,23 +215,25 @@ export function ScreenArrangement() {
       });
     }
 
-    let nextX = status ? UNIFORM_W : 0;
+    let nextX = status ? status.screen_width || FALLBACK_W : 0;
     Array.from(peers.values()).forEach((p) => {
       const saved = savedMap.get(p.machine_id);
+      const w = p.screen_width || FALLBACK_W;
+      const h = p.screen_height || FALLBACK_H;
       items.push({
         machine_id: p.machine_id,
         hostname: p.hostname,
-        width: UNIFORM_W,
-        height: UNIFORM_H,
-        realWidth: p.screen_width || 1920,
-        realHeight: p.screen_height || 1080,
+        width: w,
+        height: h,
+        realWidth: w,
+        realHeight: h,
         isLocal: false,
         connected: p.connected,
         x: saved?.x ?? nextX,
         y: saved?.y ?? 0,
       });
       if (!saved) {
-        nextX += UNIFORM_W;
+        nextX += w;
       }
     });
 

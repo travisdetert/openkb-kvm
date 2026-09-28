@@ -242,7 +242,7 @@ SVG canvas for arranging screens with drag-and-drop.
 
 **Rendering:**
 - Fixed-scale viewport: `FIXED_SCALE = 7.5` logical units per CSS pixel
-- All screens render at a uniform `1920x1080` logical size regardless of actual resolution
+- Screens render and snap at their **real** resolution. Positions are real desktop coordinates, so the drawing has to use real geometry — an earlier uniform `1920x1080` rendering snapped a screen flush against a 1920-wide box and then sent real widths, which overlapped any screen that wasn't exactly 1920 wide (a 2048-wide studio overlapped its neighbour by 128 px and the edge never crossed)
 - Actual resolution (`realWidth x realHeight`) is displayed as a label
 - Local screen labeled with hostname, remote screens with peer hostname
 
