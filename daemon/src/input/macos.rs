@@ -31,19 +31,64 @@ const INJECTED_EVENT_TAG: i64 = 0x4F4B_4B56_4D00; // "OKKVM\0"
 /// displays: a slow push crossed to the next machine there, a fast one slid onto
 /// the second monitor, and the real outer edge never crossed at all.
 pub fn desktop_bounds() -> (i32, i32, u32, u32) {
-    let rects: Vec<(f64, f64, f64, f64)> = CGDisplay::active_displays()
+    let rects = display_rects();
+    if rects.is_empty() {
+        let b = CGDisplay::main().bounds();
+        return (0, 0, b.size.width as u32, b.size.height as u32);
+    }
+    union_bounds(&rects)
+}
+
+/// Every active display's rect `(x, y, width, height)` in global points.
+pub fn display_rects() -> Vec<(f64, f64, f64, f64)> {
+    CGDisplay::active_displays()
         .unwrap_or_default()
         .into_iter()
         .map(|id| {
             let b = CGDisplay::new(id).bounds();
             (b.origin.x, b.origin.y, b.size.width, b.size.height)
         })
-        .collect();
-    if rects.is_empty() {
-        let b = CGDisplay::main().bounds();
-        return (0, 0, b.size.width as u32, b.size.height as u32);
+        .collect()
+}
+
+/// How close to a display's edge the cursor counts as on it. Matches the edge
+/// detector's deadzone (screen::edge::DEADZONE_PX).
+const OUTER_EDGE_PX: i32 = 5;
+
+/// Move a cursor that sits against an OUTER edge of its display onto the matching
+/// edge of the desktop's bounding box.
+///
+/// The desktop is the bounding box of every display, and edge detection looks at
+/// that box's edges. When displays differ in size the box has corners no display
+/// covers: studio's 1080-tall monitor beside its 1152-tall main one can never put
+/// the cursor on the box's bottom edge, so a machine placed below that monitor was
+/// unreachable. An edge is outer when no other display continues past it at that
+/// point; an edge shared with another local display is left alone, so it still
+/// never crosses. `rects` and `p` are desktop-local (box top-left at 0, 0).
+pub fn project_to_desktop_edge(
+    rects: &[(i32, i32, i32, i32)],
+    (px, py): (i32, i32),
+    (w, h): (i32, i32),
+) -> (i32, i32) {
+    let covered = |x: i32, y: i32| rects.iter().any(|&(rx, ry, rw, rh)| x >= rx && x < rx + rw && y >= ry && y < ry + rh);
+    let Some(&(rx, ry, rw, rh)) = rects
+        .iter()
+        .find(|&&(rx, ry, rw, rh)| px >= rx && px < rx + rw && py >= ry && py < ry + rh)
+    else {
+        return (px, py);
+    };
+    let (mut x, mut y) = (px, py);
+    if py >= ry + rh - OUTER_EDGE_PX && !covered(px, ry + rh) {
+        y = h - 1;
+    } else if py <= ry + OUTER_EDGE_PX && !covered(px, ry - 1) {
+        y = 0;
     }
-    union_bounds(&rects)
+    if px >= rx + rw - OUTER_EDGE_PX && !covered(rx + rw, py) {
+        x = w - 1;
+    } else if px <= rx + OUTER_EDGE_PX && !covered(rx - 1, py) {
+        x = 0;
+    }
+    (x, y)
 }
 
 /// Bounding box of display rects `(x, y, width, height)`.
@@ -761,7 +806,34 @@ fn mouse_button_to_cg_up(button: MouseButton) -> (CGEventType, CGMouseButton) {
 
 #[cfg(test)]
 mod desktop_tests {
-    use super::union_bounds;
+    use super::{project_to_desktop_edge, union_bounds};
+
+    /// studio: 2048x1152 main, 1920x1080 monitor to its right.
+    const STUDIO: [(i32, i32, i32, i32); 2] = [(0, 0, 2048, 1152), (2048, 0, 1920, 1080)];
+    const BOX: (i32, i32) = (3968, 1152);
+
+    #[test]
+    fn bottom_of_the_shorter_monitor_reaches_the_desktop_bottom() {
+        // The cursor can never go below y=1079 there; it must still read as the bottom edge.
+        assert_eq!(project_to_desktop_edge(&STUDIO, (2180, 1079), BOX), (2180, 1151));
+    }
+
+    #[test]
+    fn the_seam_between_local_displays_stays_interior() {
+        // Right edge of the main display, where the monitor continues: not an edge.
+        assert_eq!(project_to_desktop_edge(&STUDIO, (2046, 500), BOX), (2046, 500));
+    }
+
+    #[test]
+    fn middle_of_a_display_is_untouched() {
+        assert_eq!(project_to_desktop_edge(&STUDIO, (3000, 500), BOX), (3000, 500));
+    }
+
+    #[test]
+    fn a_true_outer_edge_is_already_the_box_edge() {
+        assert_eq!(project_to_desktop_edge(&STUDIO, (3966, 500), BOX), (3967, 500));
+        assert_eq!(project_to_desktop_edge(&STUDIO, (900, 1150), BOX), (900, 1151));
+    }
 
     #[test]
     fn single_display_is_itself() {

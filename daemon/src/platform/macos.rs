@@ -22,6 +22,8 @@ pub struct MacOSAdapter {
     /// and from the coordinator are offset by it.
     origin_x: i32,
     origin_y: i32,
+    /// Each display's rect, relative to the desktop's top-left.
+    displays: Vec<(i32, i32, i32, i32)>,
     screen_width: u32,
     screen_height: u32,
 }
@@ -35,6 +37,10 @@ impl MacOSAdapter {
         // Every display, not just the main one: the KVM's edges are the desktop's
         // outer edges, and the seam between two local displays never crosses.
         let (origin_x, origin_y, screen_width, screen_height) = crate::input::macos::desktop_bounds();
+        let displays = crate::input::macos::display_rects()
+            .into_iter()
+            .map(|(x, y, w, h)| (x as i32 - origin_x, y as i32 - origin_y, w as i32, h as i32))
+            .collect();
         info!("Desktop: {}x{} at ({}, {}) across {} display(s)", screen_width, screen_height,
             origin_x, origin_y,
             core_graphics::display::CGDisplay::active_displays().map(|d| d.len()).unwrap_or(1));
@@ -45,6 +51,7 @@ impl MacOSAdapter {
             clipboard: ClipboardSubsystem::new(),
             origin_x,
             origin_y,
+            displays,
             screen_width,
             screen_height,
         }
@@ -145,7 +152,13 @@ impl PlatformAdapter for MacOSAdapter {
 
     fn cursor_position(&self) -> Result<(i32, i32)> {
         let (x, y) = self.injector.cursor_position()?;
-        Ok((x - self.origin_x, y - self.origin_y))
+        // Against an outer edge of a display smaller than the desktop's bounding
+        // box, report the box's edge, so the edge detector can see it.
+        Ok(crate::input::macos::project_to_desktop_edge(
+            &self.displays,
+            (x - self.origin_x, y - self.origin_y),
+            (self.screen_width as i32, self.screen_height as i32),
+        ))
     }
 
     fn on_focus_arrived(&self) {
