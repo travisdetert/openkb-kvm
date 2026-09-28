@@ -7,8 +7,8 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::display::{CGDisplay, CGPoint};
 use foreign_types_shared::ForeignType;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info};
 
@@ -19,6 +19,34 @@ use super::types::{InputEvent, Modifiers, MouseButton};
 /// Magic value set on CGEventSourceUserData for injected (forwarded) events.
 /// Physical hardware events have userData=0, so we can distinguish them.
 const INJECTED_EVENT_TAG: i64 = 0x4F4B_4B56_4D00; // "OKKVM\0"
+
+/// A cursor warp made while input is grabbed, not yet seen in an event.
+///
+/// macOS reports the jump of `CGWarpMouseCursorPosition` in the DELTA fields of
+/// the next mouse event, as if the user had flung the mouse. The coordinator warps
+/// to the screen centre the moment it grabs, so that artefact arrived as the very
+/// first forwarded move: a crossing at the bottom-left edge sent (+1014, -574),
+/// the peer's virtual cursor left its screen at once, and control bounced
+/// straight back. The capture strips it (SDL handles the same quirk this way).
+static PENDING_WARP: Mutex<Option<(i32, i32, Instant)>> = Mutex::new(None);
+
+/// A pending warp older than this is stale — no mouse event carried it.
+const WARP_ARTEFACT_WINDOW: Duration = Duration::from_millis(500);
+
+/// Remove a warp's jump from the delta of the first event after it.
+///
+/// Only strips when the event actually carries the jump: each warped axis must
+/// point the same way and cover at least half the warp. An event that doesn't
+/// (the OS already absorbed it) passes through untouched rather than being
+/// pushed the opposite way.
+pub fn strip_warp(dx: i32, dy: i32, wx: i32, wy: i32) -> (i32, i32) {
+    let carries = |d: i32, w: i32| w == 0 || (d.signum() == w.signum() && d.abs() * 2 >= w.abs());
+    if (wx, wy) != (0, 0) && carries(dx, wx) && carries(dy, wy) {
+        (dx - wx, dy - wy)
+    } else {
+        (dx, dy)
+    }
+}
 
 /// macOS input capture using CGEventTap.
 pub struct MacOSCapture {
@@ -389,8 +417,19 @@ fn convert_event(
         | CGEventType::LeftMouseDragged
         | CGEventType::RightMouseDragged
         | CGEventType::OtherMouseDragged => {
-            let dx = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_X) as i32;
-            let dy = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y) as i32;
+            let mut dx = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_X) as i32;
+            let mut dy = event.get_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y) as i32;
+
+            // First move after a grabbed warp: take the warp's jump back out.
+            if let Some((wx, wy, at)) = PENDING_WARP.lock().ok().and_then(|mut p| p.take()) {
+                if at.elapsed() <= WARP_ARTEFACT_WINDOW {
+                    let (sx, sy) = strip_warp(dx, dy, wx, wy);
+                    if (sx, sy) != (dx, dy) {
+                        debug!("Stripped warp artefact ({}, {}) from move ({}, {})", wx, wy, dx, dy);
+                    }
+                    (dx, dy) = (sx, sy);
+                }
+            }
 
             if dx == 0 && dy == 0 {
                 return None;
@@ -596,6 +635,15 @@ impl InputInjector for MacOSInjector {
 
     fn warp_cursor(&self, x: i32, y: i32) -> Result<()> {
         debug!("Warping cursor to ({}, {})", x, y);
+        // While grabbed, the next event will report this jump as motion; record it
+        // so the capture can take it back out (see PENDING_WARP).
+        if self.grabbing.load(Ordering::SeqCst) {
+            if let Ok((cx, cy)) = self.cursor_position() {
+                if let Ok(mut p) = PENDING_WARP.lock() {
+                    *p = Some((x - cx, y - cy, Instant::now()));
+                }
+            }
+        }
         let point = CGPoint::new(x as f64, y as f64);
         let result = unsafe {
             ffi::CGWarpMouseCursorPosition(point)
@@ -663,5 +711,34 @@ fn mouse_button_to_cg_up(button: MouseButton) -> (CGEventType, CGMouseButton) {
         MouseButton::Middle | MouseButton::Back | MouseButton::Forward => {
             (CGEventType::OtherMouseUp, CGMouseButton::Center)
         }
+    }
+}
+
+#[cfg(test)]
+mod warp_tests {
+    use super::strip_warp;
+
+    #[test]
+    fn strips_the_jump_the_event_carries() {
+        // Grabbed at the bottom-left, warped to centre: the next event carried the jump.
+        assert_eq!(strip_warp(1020, -570, 1014, -574), (6, 4));
+    }
+
+    #[test]
+    fn leaves_an_event_that_does_not_carry_it() {
+        // The OS already absorbed the warp: a small genuine move must pass through.
+        assert_eq!(strip_warp(3, 2, 1014, -574), (3, 2));
+        // Opposite direction on an axis: not the artefact.
+        assert_eq!(strip_warp(-900, -570, 1014, -574), (-900, -570));
+    }
+
+    #[test]
+    fn single_axis_warp_checks_only_that_axis() {
+        assert_eq!(strip_warp(1030, 5, 1024, 0), (6, 5));
+    }
+
+    #[test]
+    fn no_warp_is_a_no_op() {
+        assert_eq!(strip_warp(7, -3, 0, 0), (7, -3));
     }
 }

@@ -250,6 +250,7 @@ Source: `daemon/src/input/macos.rs`
 - Scroll events use raw FFI (`CGEventCreateScrollWheelEvent`) since the safe API doesn't expose scroll creation
 - `FlagsChanged` events (modifier-only key presses) are converted to `KeyDown`/`KeyUp` based on the modifier state delta
 - `set_receiving_remote(true)` enables physical input detection — any local mouse/keyboard event triggers a reclaim signal
+- **Warp artefact:** macOS reports a `CGWarpMouseCursorPosition` jump in the delta fields of the *next* mouse event. The coordinator warps to the screen centre the moment it grabs, so that jump used to be forwarded as the first move of every crossing — the peer's virtual cursor left its screen at once and control bounced straight back. `warp_cursor()` records any warp made while grabbed, and the capture subtracts it from the first mouse event that actually carries it (`strip_warp()`, unit-tested)
 
 ### Linux Implementation
 
