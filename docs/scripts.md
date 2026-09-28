@@ -115,6 +115,20 @@ This checks **compilation only**. Input capture and injection are per-OS system
 APIs that still have to be exercised on real hardware — see the
 [manual test plan](manual-test-plan.md).
 
+## build-icon.mjs
+
+Regenerates the app icon from the OpenKB brand geometry (ADR 0008).
+
+```bash
+git submodule update --init vendor/brand   # once per checkout
+node scripts/build-icon.mjs
+```
+
+Writes `ui/build/icon.svg` (32 px and up), `ui/build/icon-small.svg` (16–24 px,
+simplified silhouette), `ui/build/icons/{16…1024}.png`, `icon.png`, `icon.ico`
+and — on macOS — `icon.icns`. The outputs are committed; only regenerating needs
+the submodule, `rsvg-convert` and ImageMagick (`brew install librsvg imagemagick`).
+
 ## simulate-peer.js
 
 Node.js tool for testing peer handling without a second machine. See [Testing](testing.md#peer-simulation-tool) for details.

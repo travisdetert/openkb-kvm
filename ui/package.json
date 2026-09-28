@@ -38,6 +38,7 @@
       "entitlementsInherit": "build/entitlements.mac.plist"
     },
     "linux": {
+      "icon": "build/icons",
       "target": ["AppImage", "deb"],
       "category": "Utility"
     },
