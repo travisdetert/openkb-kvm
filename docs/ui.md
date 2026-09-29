@@ -48,6 +48,15 @@ Source: `ui/src/main/index.ts`
 4. `IpcBridge` connects to daemon Unix socket
 5. `createTray()` — creates system tray icon
 
+**Tray-first (ADR 0012).** Closing the window hides it on every platform; only
+the tray's **Quit** exits. On macOS the Dock icon shows only while the window is
+open (`LSUIElement` in the packaged app). A second launch focuses the running
+copy (single-instance lock) instead of starting another daemon. The tray menu's
+**Start at Login** checkbox reads and writes the OS setting directly
+(`login-item.ts`: a macOS Login Item, or `~/.config/autostart/openkb-kvm.desktop`
+on Linux) and is disabled in a dev build. A login launch (`--hidden`, or
+`wasOpenedAtLogin` on macOS) starts in the tray with no window.
+
 The **app icon** (dock, window, installers) is `ui/build/`, generated from the
 `mark-connected` variant of the brand library, installed by
 `scripts/build-icon.mjs` (ADR 0009). Packaged builds take it

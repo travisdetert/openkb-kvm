@@ -115,6 +115,33 @@ This checks **compilation only**. Input capture and injection are per-OS system
 APIs that still have to be exercised on real hardware — see the
 [manual test plan](manual-test-plan.md).
 
+## install-app.sh
+
+Builds the app from this checkout and installs it as the machine's OpenKB-KVM
+(ADR 0012). Updating a machine is `git pull` followed by this script.
+
+```bash
+bash scripts/install-app.sh
+```
+
+1. Builds the release daemon and stages it into the app bundle.
+2. Packages the app with electron-builder (unpacked, into `ui/release/`).
+3. Stops the dev build (`stop_ours`) and any installed copy (macOS: a Quit;
+   Linux: the app found by its install path).
+4. Installs — macOS: `/Applications/OpenKB-KVM.app`, re-signed ad hoc; Linux:
+   `~/.local/share/openkb-kvm/app` plus a desktop entry, and an existing
+   Start-at-Login entry is pointed at the new path.
+5. Launches it. Run over SSH on Linux, it borrows the desktop session's
+   environment so the app reaches the display and the portal.
+
+Turn on starting at login from the tray menu, or from the command line:
+`open -n -a OpenKB-KVM --args --login-item=on` (macOS — `-n` so the flag
+reaches the running copy) or `~/.local/share/openkb-kvm/app/<exe> --login-item=on` (Linux).
+
+🔴 **macOS asks for Accessibility and Input Monitoring again after every
+install** — the app is ad-hoc signed, and macOS ties those grants to the
+signature, which changes with each build.
+
 ## build-icon.mjs
 
 Installs the app icon — `mark-connected` from the brand library at
