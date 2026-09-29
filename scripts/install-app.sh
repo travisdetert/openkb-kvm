@@ -45,10 +45,9 @@ npx tsc --noEmit
 npx vite build --logLevel warn
 # --dir: an unpacked app is all a local install needs (no DMG/AppImage), and it
 # skips the signing an identity-less machine cannot do.
-# Electron is installed in the repository root's node_modules, where
-# electron-builder does not look; tell it the version that is installed.
-ELECTRON_VERSION="$(node -p "require('electron/package.json').version")"
-CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --dir -c.electronVersion="$ELECTRON_VERSION" 2>&1 \
+# (ui/package.json pins Electron exactly: electron-builder reads the version
+# from there, since Electron is installed in the workspace root, not ui/.)
+CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --dir 2>&1 \
     | grep -E "packaging|building|⨯|[Ee]rror" || true
 cd "$PROJECT_ROOT"
 
@@ -90,7 +89,7 @@ else
 Type=Application
 Name=OpenKB-KVM
 Comment=Share one keyboard and mouse across machines
-Exec="$LINUX_HOME/app/$EXE_NAME"
+Exec="$LINUX_HOME/app/$EXE_NAME" --no-sandbox
 Icon=$LINUX_HOME/icon.png
 Categories=Utility;
 Terminal=false
@@ -98,7 +97,7 @@ EOF
     # A Start-at-Login entry from an earlier install must follow the new path.
     AUTOSTART="$HOME/.config/autostart/openkb-kvm.desktop"
     if [[ -f "$AUTOSTART" ]]; then
-        sed -i "s#^Exec=.*#Exec=\"$LINUX_HOME/app/$EXE_NAME\" --hidden#" "$AUTOSTART"
+        sed -i "s#^Exec=.*#Exec=\"$LINUX_HOME/app/$EXE_NAME\" --no-sandbox --hidden#" "$AUTOSTART"
     fi
     echo "    $LINUX_HOME/app/$EXE_NAME"
 fi
@@ -107,6 +106,9 @@ step 5 "Launching"
 if [[ "$OS" == "Darwin" ]]; then
     open -a /Applications/OpenKB-KVM.app
 else
-    setsid nohup "$LINUX_HOME/app/$EXE_NAME" >/dev/null 2>&1 < /dev/null &
+    # --no-sandbox: Chromium's sandbox needs a root-owned setuid helper (sudo on
+    # every install) or unprivileged user namespaces, which Ubuntu's AppArmor
+    # blocks. The app only ever shows its own bundled page (ADR 0012).
+    setsid nohup "$LINUX_HOME/app/$EXE_NAME" --no-sandbox >/dev/null 2>&1 < /dev/null &
 fi
 echo "Done. Turn on \"Start at Login\" from the tray menu."

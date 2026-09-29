@@ -43,7 +43,8 @@ export function setLoginItemEnabled(enabled: boolean): void {
           'Type=Application',
           'Name=OpenKB-KVM',
           'Comment=Share one keyboard and mouse across machines',
-          `Exec="${exe}" ${HIDDEN_ARG}`,
+          // --no-sandbox: see ADR 0012 (Chromium's sandbox needs root on Ubuntu).
+          `Exec="${exe}" --no-sandbox ${HIDDEN_ARG}`,
           'X-GNOME-Autostart-enabled=true',
           'Terminal=false',
           '',

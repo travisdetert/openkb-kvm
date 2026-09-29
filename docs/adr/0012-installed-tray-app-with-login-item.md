@@ -79,6 +79,12 @@ flowchart TD
   re-granted. A stable signing identity would remove this; it is a follow-up.
 - **Accepted cost — Allow at every login on framework** (ADR 0007): GNOME's
   InputCapture portal cannot yet remember the grant.
+- **Accepted cost — no Chromium sandbox on Linux.** The installed app starts
+  with `--no-sandbox`: Chromium's sandbox needs either a root-owned setuid
+  `chrome-sandbox` (sudo on every install) or unprivileged user namespaces,
+  which Ubuntu's AppArmor blocks, and without either the app aborts at launch.
+  The renderer only ever loads the app's own bundled page — no remote content —
+  so the sandbox guards little here. The dev build always ran this way.
 - **Dev and installed builds conflict** — same config directory, socket and
   port. Stop one before starting the other (`scripts/restart.sh clean` stops
   only the dev build).
