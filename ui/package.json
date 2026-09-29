@@ -18,6 +18,7 @@
   "build": {
     "appId": "com.openkb.kvm",
     "productName": "OpenKB-KVM",
+    "npmRebuild": false,
     "afterPack": "build/after-pack.cjs",
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "directories": {
