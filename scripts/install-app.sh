@@ -70,9 +70,19 @@ step 4 "Installing"
 if [[ "$OS" == "Darwin" ]]; then
     APP="$(first_existing ui/release/mac*/OpenKB-KVM.app)"
     [[ -n "$APP" ]] || { echo "error: electron-builder produced no OpenKB-KVM.app" >&2; exit 1; }
-    # electron-builder edits the bundle, which breaks Electron's own signature;
-    # Apple Silicon will not run an unsigned app, so re-sign it ad hoc.
-    codesign --force --deep --sign - "$APP"
+    # electron-builder edits the bundle, which breaks Electron's own signature,
+    # and Apple Silicon will not run an unsigned app. Sign with this Mac's local
+    # identity when it has one (scripts/setup-signing.sh, ADR 0013): its identity
+    # is stable, so macOS keeps Accessibility and Input Monitoring across
+    # updates. Ad hoc otherwise — which works, but loses those grants each time.
+    IDENTITY="OpenKB-KVM Local Signing"
+    if security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then
+        codesign --force --deep --sign "$IDENTITY" "$APP"
+        echo "    signed with \"$IDENTITY\" — permissions carry over"
+    else
+        codesign --force --deep --sign - "$APP"
+        echo "    signed ad hoc — run scripts/setup-signing.sh once to keep permissions across updates"
+    fi
     rm -rf /Applications/OpenKB-KVM.app
     ditto "$APP" /Applications/OpenKB-KVM.app
     echo "    /Applications/OpenKB-KVM.app"

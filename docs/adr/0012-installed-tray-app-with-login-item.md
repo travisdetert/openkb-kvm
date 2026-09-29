@@ -76,7 +76,7 @@ flowchart TD
 - **Accepted cost — permissions on every rebuild (macOS).** The app is ad-hoc
   signed, and macOS ties Accessibility and Input Monitoring grants to the
   signature, which changes with every build. Each reinstall needs those two
-  re-granted. A stable signing identity would remove this; it is a follow-up.
+  re-granted. A stable signing identity would remove this — done in ADR 0013.
 - **Accepted cost — Allow at every login on framework** (ADR 0007): GNOME's
   InputCapture portal cannot yet remember the grant.
 - **Accepted cost — no Chromium sandbox on Linux.** The installed app starts

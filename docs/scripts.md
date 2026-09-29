@@ -138,9 +138,17 @@ Turn on starting at login from the tray menu, or from the command line:
 `open -n -a OpenKB-KVM --args --login-item=on` (macOS — `-n` so the flag
 reaches the running copy) or `~/.local/share/openkb-kvm/app/<exe> --login-item=on` (Linux).
 
-🔴 **macOS asks for Accessibility and Input Monitoring again after every
-install** — the app is ad-hoc signed, and macOS ties those grants to the
-signature, which changes with each build.
+On macOS the app is signed with this Mac's local identity when it has one, so
+Accessibility and Input Monitoring survive updates; without one it is signed ad
+hoc and **both grants are lost on every install**. Create the identity once per
+Mac with `scripts/setup-signing.sh` (ADR 0013).
+
+## setup-signing.sh
+
+One-time, per Mac: creates a self-signed code-signing certificate, "OpenKB-KVM
+Local Signing", in the login keychain, so `install-app.sh` can give the app an
+identity that stays the same across builds (ADR 0013). It is not added to any
+trust store and never leaves the machine. Safe to re-run.
 
 ## build-icon.mjs
 
