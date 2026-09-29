@@ -51,4 +51,11 @@ openssl pkcs12 -export -inkey "$WORK/key.pem" -in "$WORK/cert.pem" \
 echo "==> [2/2] Importing it into the login keychain (codesign may use it)"
 security import "$WORK/id.p12" -k "$KEYCHAIN" -P "$PASS" -T /usr/bin/codesign >/dev/null
 
-echo "Done. The first signing will ask to let codesign use the key — choose Always Allow."
+# Permission records made for an ad-hoc build hold that build's code hash, and
+# re-adding the app in System Settings does not replace all of them (tccd keeps
+# the stale PostEvent requirement). Clear this app's records so the next grant
+# binds to the new, stable identity.
+tccutil reset All com.openkb.kvm >/dev/null 2>&1 || true
+
+echo "Done. The first signing may ask to let codesign use the key — choose Always Allow."
+echo "Then install (scripts/install-app.sh) and grant Accessibility + Input Monitoring once."

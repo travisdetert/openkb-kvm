@@ -53,5 +53,11 @@ the app to this Mac. It never leaves the machine.
   install, and survive every update after.
 - **Accepted cost:** one more grant on each Mac, when moving from the ad-hoc
   build to the first signed one (a different identity to macOS).
+- **Gotcha — clear the ad-hoc records first.** Re-adding the app in System
+  Settings did not replace every stored record: tccd kept the ad-hoc build's
+  code-hash requirement for `kTCCServicePostEvent` and logged *"Failed to match
+  existing code requirement"*, so the tap still failed. Run
+  `tccutil reset All com.openkb.kvm` once, then grant — the new records bind to
+  the certificate and survive updates. `setup-signing.sh` now does the reset.
 - **Note:** the certificate expires in ten years; `setup-signing.sh` would need
   re-running, followed by one re-grant.
