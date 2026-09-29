@@ -133,6 +133,14 @@ bash scripts/install-app.sh
    Start-at-Login entry is pointed at the new path.
 5. Launches it. Run over SSH on Linux, it borrows the desktop session's
    environment so the app reaches the display and the portal.
+6. **Checks input permission (macOS).** The app itself asks macOS for
+   Accessibility and Input Monitoring on launch (so the system prompt appears
+   and the app is already listed) and keeps retrying until they are on — no
+   restart. The script waits, opens the right System Settings pane if the
+   permission is missing, and finishes with ✓ once input works. On an update
+   where the permission is already held it just confirms and moves on. On the
+   first install it also creates the Mac's signing identity (`setup-signing.sh`)
+   so the grant is never needed again.
 
 Turn on starting at login from the tray menu, or from the command line:
 `open -n -a OpenKB-KVM --args --login-item=on` (macOS — `-n` so the flag

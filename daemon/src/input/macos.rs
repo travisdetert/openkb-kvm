@@ -318,6 +318,33 @@ struct TapState {
     tap: core_foundation::mach_port::CFMachPortRef,
 }
 
+/// How often to retry the event tap while permission is missing.
+const TAP_RETRY: Duration = Duration::from_secs(2);
+
+/// Request the permissions the event tap needs, if not already held.
+///
+/// These are the official entry points (macOS 10.15+): each shows the system's
+/// prompt the first time and adds the app to its list in System Settings, so the
+/// user only has to turn a switch on. Attributed to the app that launched us.
+fn request_input_access() {
+    extern "C" {
+        fn CGPreflightPostEventAccess() -> bool;
+        fn CGRequestPostEventAccess() -> bool;
+        fn CGPreflightListenEventAccess() -> bool;
+        fn CGRequestListenEventAccess() -> bool;
+    }
+    unsafe {
+        if !CGPreflightPostEventAccess() {
+            info!("Requesting Accessibility (post events) permission");
+            CGRequestPostEventAccess();
+        }
+        if !CGPreflightListenEventAccess() {
+            info!("Requesting Input Monitoring (listen events) permission");
+            CGRequestListenEventAccess();
+        }
+    }
+}
+
 fn run_event_tap(
     tx: mpsc::Sender<InputEvent>,
     running: Arc<AtomicBool>,
@@ -446,23 +473,44 @@ fn run_event_tap(
         cg_event
     }
 
-    unsafe {
-        let tap = ffi::CGEventTapCreate(
-            CGEventTapLocation::Session as u32,
-            0, // kCGHeadInsertEventTap
-            0, // kCGEventTapOptionDefault
-            event_mask,
-            callback,
-            state_ptr as *mut std::ffi::c_void,
-        );
+    // Ask macOS for the two permissions the tap needs, so the user gets the
+    // system's own prompt ("Open System Settings") and finds the app already
+    // listed — rather than hunting for the pane and adding it by hand.
+    request_input_access();
 
-        if tap.is_null() {
-            error!(
-                "Failed to create CGEventTap. Make sure Accessibility permission is granted \
-                 in System Settings > Privacy & Security > Accessibility."
+    unsafe {
+        // Keep trying until the permissions are granted. The tap used to be
+        // attempted once at startup, so granting access meant quitting and
+        // reopening the app; now it starts working the moment the switch flips.
+        let mut waited = false;
+        let tap = loop {
+            let tap = ffi::CGEventTapCreate(
+                CGEventTapLocation::Session as u32,
+                0, // kCGHeadInsertEventTap
+                0, // kCGEventTapOptionDefault
+                event_mask,
+                callback,
+                state_ptr as *mut std::ffi::c_void,
             );
-            let _ = Box::from_raw(state_ptr);
-            return;
+            if !tap.is_null() {
+                break tap;
+            }
+            if !waited {
+                error!(
+                    "Failed to create CGEventTap — waiting for permission. Grant OpenKB-KVM \
+                     Accessibility and Input Monitoring in System Settings > Privacy & Security; \
+                     input starts as soon as they are on."
+                );
+                waited = true;
+            }
+            if !running.load(Ordering::SeqCst) {
+                let _ = Box::from_raw(state_ptr);
+                return;
+            }
+            std::thread::sleep(TAP_RETRY);
+        };
+        if waited {
+            info!("Input permission granted");
         }
 
         info!("CGEventTap created successfully");

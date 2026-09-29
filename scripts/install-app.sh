@@ -17,7 +17,7 @@ cd "$PROJECT_ROOT"
 
 OS="$(uname)"
 LINUX_HOME="$HOME/.local/share/openkb-kvm"
-step() { echo "==> [$1/5] $2"; }
+step() { echo "==> [$1/6] $2"; }
 # First of the given paths (globs allowed) that exists; empty if none.
 first_existing() { local p; for p in "$@"; do [[ -e "$p" ]] && { echo "$p"; return; }; done; }
 
@@ -76,6 +76,12 @@ if [[ "$OS" == "Darwin" ]]; then
     # is stable, so macOS keeps Accessibility and Input Monitoring across
     # updates. Ad hoc otherwise — which works, but loses those grants each time.
     IDENTITY="OpenKB-KVM Local Signing"
+    # First install on this Mac: create the identity. It needs the login
+    # keychain, which a non-interactive session (SSH) cannot write — then fall
+    # back to ad hoc and say so.
+    if ! security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then
+        bash "$SCRIPT_DIR/setup-signing.sh" || echo "    (could not create the signing identity from this session)"
+    fi
     if security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then
         codesign --force --deep --sign "$IDENTITY" "$APP"
         echo "    signed with \"$IDENTITY\" — permissions carry over"
@@ -113,6 +119,7 @@ EOF
 fi
 
 step 5 "Launching"
+LOG_MARK="$(date -u +%Y-%m-%dT%H:%M:%S)"
 if [[ "$OS" == "Darwin" ]]; then
     open -a /Applications/OpenKB-KVM.app
 else
@@ -121,4 +128,38 @@ else
     # blocks. The app only ever shows its own bundled page (ADR 0012).
     setsid nohup "$LINUX_HOME/app/$EXE_NAME" --no-sandbox >/dev/null 2>&1 < /dev/null &
 fi
+step 6 "Checking input permission"
+# The app asks macOS for what it needs and keeps retrying, so all that is left is
+# a switch for the user to flip. Wait for it, and show them where.
+if [[ "$OS" == "Darwin" ]]; then
+    LOG="${TMPDIR:-/tmp}/openkb-kvm.log"
+    since() { sed -E 's/\x1b\[[0-9;]*m//g; s/^\[daemon\] //' "$LOG" 2>/dev/null | awk -v t="$LOG_MARK" '$1 > t'; }
+    granted() { since | grep -q "CGEventTap created successfully"; }
+    for _ in $(seq 20); do granted && break; sleep 1; done
+    if granted; then
+        echo "    ✓ input permission already granted"
+    else
+        echo "    macOS needs you to allow OpenKB-KVM to use the keyboard and mouse:"
+        echo "      1. Accessibility     — turn OpenKB-KVM on"
+        echo "      2. Input Monitoring  — turn OpenKB-KVM on"
+        echo "    (It starts working the moment both are on — no restart.)"
+        open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" || true
+        for i in $(seq 300); do
+            granted && break
+            # Once Accessibility is sorted, move them on to Input Monitoring.
+            if (( i == 45 )); then
+                open "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent" || true
+            fi
+            sleep 2
+        done
+        if granted; then
+            echo "    ✓ input permission granted"
+        else
+            echo "    ! still waiting — the app keeps retrying; grant it whenever you are ready"
+        fi
+    fi
+elif [[ "${XDG_SESSION_TYPE:-}" == "wayland" ]]; then
+    echo "    GNOME will ask to allow input capture — click Allow on this screen (every login)."
+fi
+
 echo "Done. Turn on \"Start at Login\" from the tray menu."
