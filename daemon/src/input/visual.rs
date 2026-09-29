@@ -28,6 +28,7 @@ extern "C" {
         synchronous: i32,
     ) -> CGError;
     fn CGReleaseDisplayFadeReservation(token: CGDisplayFadeReservationToken) -> CGError;
+    fn CGCursorIsVisible() -> u32;
 }
 
 // CGSSetCursorScale lives in the private SkyLight framework — load via dlopen.
@@ -70,6 +71,7 @@ pub fn flash_screen() {
                 warn!("Failed to acquire display fade reservation: {}", err);
                 return;
             }
+            crate::timing::mark("flash_start", format_args!(""));
 
             // Fade in: transparent → translucent white
             let err = CGDisplayFade(token, 0.1, 0.0, 0.15, 1.0, 1.0, 1.0, 1);
@@ -141,5 +143,34 @@ pub fn locate_flash() {
         }
 
         CGReleaseDisplayFadeReservation(token);
+    });
+}
+
+/// Timing only: poll until the window server shows the cursor at (x, y) —
+/// global display coordinates — and log `cursor_visible`, or give up after a
+/// second and log that it never became visible there.
+pub fn watch_cursor_arrival(x: i32, y: i32) {
+    use core_graphics::event::CGEvent;
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let mut polls = 0u32;
+        while start.elapsed() < Duration::from_secs(1) {
+            polls += 1;
+            let visible = unsafe { CGCursorIsVisible() } != 0;
+            let at = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+                .ok()
+                .and_then(|s| CGEvent::new(s).ok())
+                .map(|e| e.location());
+            if let Some(p) = at {
+                // The pointer may already have moved on from the entry point.
+                if visible && ((p.x as i32 - x).abs() < 200 && (p.y as i32 - y).abs() < 200) {
+                    crate::timing::mark("cursor_visible", format_args!("polls={}", polls));
+                    return;
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        crate::timing::mark("cursor_visible", format_args!("never_within_ms=1000 polls={}", polls));
     });
 }

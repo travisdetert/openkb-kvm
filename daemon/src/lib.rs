@@ -9,4 +9,5 @@ pub mod onboarding;
 pub mod platform;
 pub mod screen;
 pub mod security;
+pub mod timing;
 pub mod transfer;

@@ -11,6 +11,7 @@ mod onboarding;
 mod platform;
 mod screen;
 mod security;
+mod timing;
 mod transfer;
 
 use std::collections::{HashMap, HashSet};
@@ -156,6 +157,9 @@ fn send_clipboard(handle: &PeerConnectionHandle, content: &ClipboardContent, str
         );
         return;
     };
+    crate::timing::mark("clipboard_queued", format_args!(
+        "to={} bytes={} frames={}", handle.machine_id, content.byte_len(), messages.len(),
+    ));
     for message in messages {
         if handle.write_tx.try_send_bulk(message).is_err() {
             debug!(
@@ -412,6 +416,8 @@ async fn main() -> Result<()> {
     let mut connecting: HashSet<String> = HashSet::new(); // machine_ids we're currently connecting to
     let mut discovered_addresses: HashMap<String, Vec<String>> = HashMap::new(); // machine_id → addresses, best first
     let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
+    // Per-peer clock offset, so handoff timing marks can be merged across machines.
+    let mut clocks: HashMap<String, timing::ClockEstimate> = HashMap::new();
     let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
     // Partially-received chunked clipboard payloads, keyed by sending peer.
     let mut clipboard_streams: HashMap<String, ClipboardReassembly> = HashMap::new();
@@ -1105,6 +1111,7 @@ async fn main() -> Result<()> {
                     PeerEvent::Message { machine_id, message } => {
                         match message {
                             WireMessage::Ping(ts) => {
+                                clocks.entry(machine_id.clone()).or_default().on_ping(ts);
                                 if let Some(handle) = connections.get_mut(&machine_id) {
                                     handle.update_heartbeat();
                                     let _ = handle.send(WireMessage::Pong(ts)).await;
@@ -1121,6 +1128,7 @@ async fn main() -> Result<()> {
                                         now.saturating_sub(ts)
                                     };
                                     last_rtt.insert(machine_id.clone(), rtt);
+                                    clocks.entry(machine_id.clone()).or_default().on_rtt(rtt);
                                     debug!("Pong from {} (RTT: {}ms)", machine_id, rtt);
                                 }
                             }
@@ -1165,6 +1173,12 @@ async fn main() -> Result<()> {
                                     continue;
                                 }
                                 info!("FocusEnter from {} at ({}, {})", machine_id, x, y);
+                                timing::mark("enter_handled", format_args!(
+                                    "from={} peer_clock_offset_ms={}",
+                                    machine_id,
+                                    clocks.get(&machine_id).and_then(|c| c.offset_ms())
+                                        .map_or("unknown".to_string(), |o| o.to_string()),
+                                ));
                                 // No clipboard work here by design — the clipboard is already
                                 // in sync, and this is the most latency-sensitive moment in
                                 // the app.
@@ -1176,6 +1190,8 @@ async fn main() -> Result<()> {
                                 // reclaim if receiving_remote were already set.
                                 let _ = platform.warp_cursor(x, y);
                                 let _ = platform.release();
+                                timing::mark("cursor_placed", format_args!("x={} y={}", x, y));
+                                platform.watch_cursor_arrival(x, y);
                                 last_edge_transition = Instant::now();
                                 // Delay to let warp + release mouse events drain through
                                 // the event tap before arming reclaim detection.
@@ -1218,6 +1234,7 @@ async fn main() -> Result<()> {
                             }
                             WireMessage::ClipboardUpdate { content } => {
                                 debug!("ClipboardUpdate from peer {}", machine_id);
+                                timing::mark("clipboard_received", format_args!("from={} bytes={}", machine_id, content.byte_len()));
                                 clipboard_stream_id += 1;
                                 apply_peer_clipboard(&*platform, content);
                             }
@@ -1252,6 +1269,7 @@ async fn main() -> Result<()> {
                                 };
                                 if let Some(content) = finished {
                                     clipboard_streams.remove(&machine_id);
+                                    timing::mark("clipboard_received", format_args!("from={} bytes={}", machine_id, content.byte_len()));
                                     debug!(
                                         "Clipboard stream from {} complete ({} bytes)",
                                         machine_id,
@@ -1712,11 +1730,14 @@ async fn main() -> Result<()> {
                                         Some(screen::edge::RemoteExit::Enter { machine_id: next, x, y })
                                             if !settling && next == config.machine_id =>
                                         {
+                                            timing::mark("remote_exit", format_args!("from={} to=local", target_id));
                                             info!("Remote cursor left {} at ({}, {}) — focus returns here at ({}, {})",
                                                 target_id, remote_cursor_x, remote_cursor_y, x, y);
                                             set_focus!(focus, FocusState::Local, broadcast_tx);
                                             let _ = platform.release();
                                             let _ = platform.warp_cursor(x, y);
+                                            timing::mark("cursor_placed", format_args!("x={} y={}", x, y));
+                                            platform.watch_cursor_arrival(x, y);
                                             last_edge_transition = Instant::now();
                                             platform.on_focus_arrived();
                                             info!("Focus returned to local (cursor exited remote screen)");
@@ -1727,6 +1748,7 @@ async fn main() -> Result<()> {
                                                 && connections.contains_key(&next)
                                                 && peer_trusted(&known_peers, &peer_fingerprints, &next) =>
                                         {
+                                            timing::mark("remote_exit", format_args!("from={} to={}", target_id, next));
                                             info!("Remote cursor left {} at ({}, {}) — handing focus on to {} at ({}, {})",
                                                 target_id, remote_cursor_x, remote_cursor_y, next, x, y);
                                             // Release modifiers on the machine being left so none stick there.
@@ -1740,6 +1762,7 @@ async fn main() -> Result<()> {
                                             }
                                             if let Some(handle) = connections.get(&next) {
                                                 let _ = handle.send(WireMessage::FocusEnter { x, y }).await;
+                                                timing::mark("enter_queued", format_args!("to={}", next));
                                             }
                                             set_focus!(focus, FocusState::Remote(next.clone()), broadcast_tx);
                                             remote_cursor_x = x;
@@ -1876,6 +1899,7 @@ async fn main() -> Result<()> {
                             if connections.contains_key(&hit.target_machine_id)
                                 && peer_trusted(&known_peers, &peer_fingerprints, &hit.target_machine_id)
                             {
+                                timing::mark("edge_hit", format_args!("to={}", hit.target_machine_id));
                                 info!(
                                     "Edge hit! {} edge → peer {} at ({}, {})",
                                     format!("{:?}", hit.edge),
@@ -1922,7 +1946,10 @@ async fn main() -> Result<()> {
                                         x: hit.entry_x,
                                         y: hit.entry_y,
                                     }).await {
-                                        Ok(_) => info!("FocusEnter sent successfully to {}", hit.target_machine_id),
+                                        Ok(_) => {
+                                            timing::mark("enter_queued", format_args!("to={}", hit.target_machine_id));
+                                            info!("FocusEnter sent successfully to {}", hit.target_machine_id)
+                                        }
                                         Err(e) => error!("Failed to send FocusEnter to {}: {}", hit.target_machine_id, e),
                                     }
                                 } else {

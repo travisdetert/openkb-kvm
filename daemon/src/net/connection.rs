@@ -205,6 +205,13 @@ impl PeerConnectionHandle {
             while let Some(result) = stream.next().await {
                 match result {
                     Ok(msg) => {
+                        if matches!(msg, WireMessage::FocusEnter { .. }) {
+                            crate::timing::mark("enter_read", format_args!(
+                                "from={} coordinator_backlog={}",
+                                reader_machine_id,
+                                reader_coord_tx.max_capacity() - reader_coord_tx.capacity(),
+                            ));
+                        }
                         if reader_coord_tx
                             .send(PeerEvent::Message {
                                 machine_id: reader_machine_id.clone(),
@@ -243,9 +250,15 @@ impl PeerConnectionHandle {
                     Some(msg) = bulk_rx.recv() => msg,
                     else => break,
                 };
+                let is_enter = matches!(msg, WireMessage::FocusEnter { .. });
                 if let Err(e) = sink.send(msg).await {
                     error!("Error writing to peer {}: {}", writer_machine_id, e);
                     break;
+                }
+                if is_enter {
+                    crate::timing::mark("enter_written", format_args!(
+                        "to={} bulk_waiting={}", writer_machine_id, bulk_rx.len(),
+                    ));
                 }
             }
             info!("Writer task ended for peer {}", writer_machine_id);
