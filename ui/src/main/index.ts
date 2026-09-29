@@ -3,7 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import { IpcBridge } from './ipc-bridge';
 import { startDaemon, stopDaemon, stopDaemonSync } from './daemon-lifecycle';
-import { createTray, destroyTray } from './tray';
+import { createTray, destroyTray, refreshTrayMenu, showWindow } from './tray';
+import { launchedAtLogin, loginItemSupported, setLoginItemEnabled } from './login-item';
 import { initFileLogging, attachRendererConsole } from './logger';
 
 // Tee all main/daemon/renderer logs to a single tail-able file as early as possible.
@@ -25,8 +26,16 @@ function createWindow() {
     app.dock?.setIcon(appIcon);
   }
 
+  // Started by the OS at login: live in the tray, no window (ADR 0012).
+  const startHidden = launchedAtLogin();
+  if (startHidden) {
+    console.log('Launched at login — starting in the tray');
+    app.dock?.hide();
+  }
+
   mainWindow = new BrowserWindow({
     icon: appIcon,
+    show: !startHidden,
     width: 1024,
     height: 768,
     minWidth: 800,
@@ -46,18 +55,22 @@ function createWindow() {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
     mainWindow.webContents.openDevTools();
   } else {
-    mainWindow.loadFile(path.join(__dirname, '../../index.html'));
+    // The BUILT page (vite build → dist/). ui/index.html is the Vite source,
+    // whose script points at /src — loading it gave the packaged app a blank window.
+    mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
   }
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 
-  // On macOS, minimize to tray instead of closing (unless actually quitting).
+  // Closing the window hides it on every platform; only Quit exits (ADR 0012).
+  // The Dock icon shows only while the window is up.
   mainWindow.on('close', (event) => {
-    if (process.platform === 'darwin' && !isQuitting) {
+    if (!isQuitting) {
       event.preventDefault();
       mainWindow?.hide();
+      app.dock?.hide();
     }
   });
 
@@ -99,7 +112,16 @@ ipcMain.handle('daemon-status', () => {
   return { connected: ipcBridge?.isConnected() ?? false };
 });
 
+// A second launch focuses the running instance instead of starting another —
+// two copies would fight over the daemon, the socket and the port.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
+  applyLoginItemArg(process.argv);
   try {
     await startDaemon();
   } catch (err) {
@@ -109,14 +131,41 @@ app.whenReady().then(async () => {
   createWindow();
 });
 
+// The window is only ever hidden, never closed, so this fires only as the app
+// quits. Staying alive here is what keeps a tray utility in the OS.
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    ipcBridge?.disconnect();
-    stopDaemon().finally(() => app.quit());
-  } else {
-    // On macOS, hide window but keep app running in tray
-    mainWindow?.hide();
+  // Intentionally empty: Quit (tray) is the only way out.
+});
+
+// macOS: clicking the app again (Finder, Spotlight) brings the window back.
+app.on('activate', () => {
+  if (mainWindow) showWindow(mainWindow);
+});
+
+/**
+ * `--login-item=on|off` sets Start at Login from the command line — the same OS
+ * setting as the tray checkbox, for setting up a machine without clicking
+ * (`open -a OpenKB-KVM --args --login-item=on`). Handled on first launch and
+ * when a second launch hands its arguments to the running instance.
+ */
+function applyLoginItemArg(argv: string[]): boolean {
+  const arg = argv.find((a) => a.startsWith('--login-item='));
+  if (!arg) return false;
+  if (!loginItemSupported()) {
+    console.log('--login-item ignored: only the installed app can register at login');
+    return true;
   }
+  const on = arg.endsWith('=on');
+  setLoginItemEnabled(on);
+  refreshTrayMenu();
+  console.log(`Start at Login ${on ? 'enabled' : 'disabled'} from the command line`);
+  return true;
+}
+
+app.on('second-instance', (_event, argv) => {
+  // Setting the login item needs no window; anything else is "show me the app".
+  if (applyLoginItemArg(argv)) return;
+  if (mainWindow) showWindow(mainWindow);
 });
 
 app.on('before-quit', async () => {

@@ -1,4 +1,5 @@
 import { Tray, Menu, nativeImage, app, BrowserWindow } from 'electron';
+import { isLoginItemEnabled, loginItemSupported, setLoginItemEnabled } from './login-item';
 
 let tray: Tray | null = null;
 
@@ -78,35 +79,51 @@ function createTrayIcon(): Electron.NativeImage {
   return img;
 }
 
-export function createTray(mainWindow: BrowserWindow): Tray {
-  const icon = createTrayIcon();
-  tray = new Tray(icon);
+/** Show the config window (and, on macOS, the Dock icon while it is up). */
+export function showWindow(mainWindow: BrowserWindow): void {
+  app.dock?.show();
+  mainWindow.show();
+  mainWindow.focus();
+}
 
-  const contextMenu = Menu.buildFromTemplate([
+/**
+ * The tray menu. Rebuilt whenever the login-item setting changes, reading the
+ * state back from the OS each time (ADR 0012) so it cannot drift.
+ */
+function buildMenu(mainWindow: BrowserWindow): Menu {
+  const supported = loginItemSupported();
+  return Menu.buildFromTemplate([
+    { label: 'Show Config', click: () => showWindow(mainWindow) },
+    { type: 'separator' },
     {
-      label: 'Show Config',
+      label: supported ? 'Start at Login' : 'Start at Login (installed app only)',
+      type: 'checkbox',
+      enabled: supported,
+      checked: supported && isLoginItemEnabled(),
       click: () => {
-        mainWindow.show();
-        mainWindow.focus();
+        setLoginItemEnabled(!isLoginItemEnabled());
+        tray?.setContextMenu(buildMenu(mainWindow));
       },
     },
     { type: 'separator' },
-    {
-      label: 'Quit',
-      click: () => {
-        app.quit();
-      },
-    },
+    { label: 'Quit', click: () => app.quit() },
   ]);
+}
 
+let trayWindow: BrowserWindow | null = null;
+
+/** Re-read the login-item state from the OS into the tray menu. */
+export function refreshTrayMenu(): void {
+  if (tray && trayWindow) tray.setContextMenu(buildMenu(trayWindow));
+}
+
+export function createTray(mainWindow: BrowserWindow): Tray {
+  trayWindow = mainWindow;
+  const icon = createTrayIcon();
+  tray = new Tray(icon);
   tray.setToolTip('OpenKB-KVM');
-  tray.setContextMenu(contextMenu);
-
-  tray.on('click', () => {
-    mainWindow.show();
-    mainWindow.focus();
-  });
-
+  tray.setContextMenu(buildMenu(mainWindow));
+  tray.on('click', () => showWindow(mainWindow));
   return tray;
 }
 

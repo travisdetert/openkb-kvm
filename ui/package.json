@@ -18,6 +18,9 @@
   "build": {
     "appId": "com.openkb.kvm",
     "productName": "OpenKB-KVM",
+    "directories": {
+      "output": "release"
+    },
     "extraResources": [
       {
         "from": "build/bin/",
@@ -35,7 +38,12 @@
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
-      "entitlementsInherit": "build/entitlements.mac.plist"
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "LSUIElement": true,
+        "NSLocalNetworkUsageDescription": "OpenKB-KVM connects to your other computers on the local network to share one keyboard and mouse between them.",
+        "NSBonjourServices": ["_openkb-kvm._tcp"]
+      }
     },
     "linux": {
       "icon": "build/icons",
