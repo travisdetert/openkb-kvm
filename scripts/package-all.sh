@@ -21,4 +21,4 @@ echo "==> Building and packaging UI..."
 cd "$PROJECT_ROOT/ui"
 npm run build
 
-echo "==> Done. Packaged application is in ui/dist/"
+echo "==> Done. Packaged application is in ui/release/"

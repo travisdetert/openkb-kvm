@@ -1,0 +1,13 @@
+# OpenKB-KVM — let the person logged in at the seat use /dev/uinput, through
+# which the daemon types and moves the pointer on this machine.
+#
+# Installed by the .deb (packaging/linux/after-install.sh). `uaccess` grants
+# the active local session an ACL on the device — no group membership, no
+# logout, and nobody logged in remotely gets it. It must be applied before
+# systemd's 73-seat-late.rules, hence the 70- prefix.
+#
+# Capture on X11 reads the physical keyboards and mice as well; that is NOT
+# granted here (it would let any program of the logged-in user read every
+# keystroke). See packaging/99-openkb-kvm.rules for that opt-in. Wayland
+# captures through the desktop portal and needs neither.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

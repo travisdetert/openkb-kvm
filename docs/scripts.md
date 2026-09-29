@@ -85,7 +85,7 @@ bash scripts/package-all.sh
 2. Copies the daemon binary to `ui/build/bin/openkb-kvm-daemon`
 3. Makes the binary executable
 4. Runs `npm run build` in `ui/` to package the Electron app
-5. Output in `ui/dist/`
+5. Output in `ui/release/` (installers named `OpenKB-KVM-<version>-<os>-<arch>.<ext>`; release builds: [releasing.md](releasing.md))
 
 ## cross-check.sh
 

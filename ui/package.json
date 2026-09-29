@@ -18,6 +18,8 @@
   "build": {
     "appId": "com.openkb.kvm",
     "productName": "OpenKB-KVM",
+    "afterPack": "build/after-pack.cjs",
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "directories": {
       "output": "release"
     },
@@ -30,6 +32,10 @@
       {
         "from": "../packaging/99-openkb-kvm.rules",
         "to": "99-openkb-kvm.rules"
+      },
+      {
+        "from": "../packaging/70-openkb-kvm-uinput.rules",
+        "to": "70-openkb-kvm-uinput.rules"
       }
     ],
     "mac": {
@@ -53,6 +59,11 @@
     },
     "win": {
       "target": "nsis"
+    },
+    "deb": {
+      "packageName": "openkb-kvm",
+      "afterInstall": "../packaging/linux/after-install.sh",
+      "afterRemove": "../packaging/linux/after-remove.sh"
     }
   },
   "devDependencies": {
@@ -66,5 +77,8 @@
     "vite-plugin-electron": "^0.28.0",
     "vite-plugin-electron-renderer": "^0.14.0",
     "vitest": "^2.1.0"
-  }
+  },
+  "description": "Configuration and tray app for the OpenKB-KVM daemon",
+  "author": "Travis Detert <travis.detert@gmail.com>",
+  "homepage": "https://github.com/travisdetert/openkb-kvm"
 }

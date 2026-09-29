@@ -249,7 +249,7 @@ machine:
       (no "binary not found").
 - [ ] **Windows** NSIS `.exe`: installs, launches, daemon starts, UI connects over
       the named pipe.
-- [ ] **Linux** `.AppImage` and `.deb`: run on a machine with the udev rule +
+- [ ] **Linux** `.deb`: installs the uinput rule (`/etc/udev/rules.d/70-openkb-kvm-uinput.rules`) and injection works with no group change; `.AppImage`: run on a machine with the udev rule +
       `input` group; capture/inject work.
 - [ ] Run one full §3 pass using only installed builds (no dev servers) to confirm
       the bundled daemon path + permissions all work in the shipped form.

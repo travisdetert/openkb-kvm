@@ -30,9 +30,10 @@ desktop's **InputCapture portal** (GNOME 45+, KDE Plasma 6.1+), which asks you t
 
 - **macOS** — grant the app **Accessibility** and **Input Monitoring** in
   *System Settings → Privacy & Security* (required to capture and inject input).
-- **Linux** — add your user to the `input` group and install the udev rule (see
-  `packaging/99-openkb-kvm.rules`); `scripts/setup.sh` does this for you. Log out
-  and back in for group membership to apply.
+- **Linux** — the `.deb` grants the logged-in user `/dev/uinput` for injection.
+  Wayland captures through the desktop portal (click **Allow**); X11 capture also
+  needs the `input` group and `packaging/99-openkb-kvm.rules`, which
+  `scripts/setup.sh` installs. Log out and back in for group membership to apply.
 - **Windows** — no special permissions; the low-level input hooks run without
   administrator rights.
 
@@ -52,6 +53,7 @@ desktop's **InputCapture portal** (GNOME 45+, KDE Plasma 6.1+), which asks you t
 | [Configuration](docs/configuration.md) | Config file format, saved screens, paths, defaults, groups (partially implemented) |
 | [UI](docs/ui.md) | Electron main process, daemon lifecycle, IPC bridge, system tray, Zustand store, React components |
 | [Testing](docs/testing.md) | 500+ daemon unit + integration tests, UI store tests (Vitest), simulation tool, test strategy |
+| [Releasing and installing](docs/releasing.md) | Standalone installers, GitHub Releases, signing secrets |
 | [Scripts](docs/scripts.md) | dev.sh, setup.sh, restart.sh, build, packaging |
 
 ## Architecture
@@ -96,20 +98,29 @@ cargo test --manifest-path daemon/Cargo.toml --test '*'
 npm test --workspace ui
 ```
 
+## Installing
+
+Download the installer for each machine from the GitHub Release — no repo, Rust
+or Node needed. See [Releasing and installing](docs/releasing.md) for the files,
+the per-OS steps, and how a release is cut.
+
 ## Building Installers
 
 ```bash
-# Local: produces a per-OS installer in ui/dist/
+# Install this checkout as the machine's app (development fleet)
+bash scripts/install-app.sh
+
+# Local: produces a per-OS installer in ui/release/
 npm run package
 ```
 
 CI builds and tests the daemon and UI on macOS, Linux, and Windows for every push
-(`.github/workflows/ci.yml`). Tagging a release (`vX.Y.Z`) runs
-`.github/workflows/release.yml`, which packages all three OSes (macOS `.dmg`/`.zip`,
-Windows NSIS installer, Linux `.AppImage`/`.deb`) and attaches them to a GitHub
-Release. Artifacts are **code-signed and notarized when signing secrets are
-configured**, and built unsigned otherwise — see the workflow for the secret names
-(`MAC_CSC_LINK`, `WIN_CSC_LINK`, `APPLE_ID`, …).
+(`.github/workflows/ci.yml`). Pushing a `vX.Y.Z` tag to the GitHub mirror runs
+`.github/workflows/release.yml`, which packages macOS arm64 and x64 (`.dmg`/`.zip`),
+Linux (`.deb`/`.AppImage`) and Windows (NSIS `.exe`) and attaches them to a GitHub
+Release. The Mac builds are Developer ID-signed and notarised when the signing
+secrets are set — see [docs/releasing.md](docs/releasing.md) and
+[ADR 0014](docs/adr/0014-standalone-installers-from-github-releases.md).
 
 ## Project Structure
 

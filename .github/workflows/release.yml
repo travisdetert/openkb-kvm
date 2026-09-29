@@ -1,5 +1,17 @@
 name: Release
 
+# Standalone installers — no repo, Rust or Node needed on the target machine
+# (ADR 0014). A `v*` tag builds every platform and attaches the installers to a
+# GitHub Release; a manual run builds them as workflow artifacts only, which is
+# how to check packaging without cutting a release.
+#
+# macOS signing and notarisation turn on when these repository secrets exist
+# (Settings → Secrets and variables → Actions); without them the Mac build is
+# ad-hoc signed and Gatekeeper will refuse it on other machines:
+#   MAC_CSC_LINK          base64 of a "Developer ID Application" .p12
+#   MAC_CSC_KEY_PASSWORD  that .p12's password
+#   APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID   for notarytool
+
 on:
   push:
     tags: ['v*']
@@ -10,23 +22,32 @@ permissions:
 
 jobs:
   package:
-    name: Package — ${{ matrix.os }}
+    name: Package — ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        include:
+          # Both Macs build on Apple Silicon; the Intel daemon is cross-compiled.
+          - { name: macOS arm64, os: macos-latest, target: aarch64-apple-darwin, builder: --mac --arm64 }
+          - { name: macOS x64, os: macos-latest, target: x86_64-apple-darwin, builder: --mac --x64 }
+          # The oldest supported Ubuntu runner, so the daemon's glibc floor stays low.
+          - { name: Linux x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, builder: --linux --x64 }
+          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, builder: --win --x64 }
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: daemon
+          key: ${{ matrix.target }}
 
+      # arboard (clipboard) links against xcb on Linux.
       - name: Install Linux build deps
         if: runner.os == 'Linux'
         run: |
@@ -41,59 +62,91 @@ jobs:
           cache-dependency-path: package-lock.json
 
       - name: Build daemon (release)
-        run: cargo build --manifest-path daemon/Cargo.toml --release
+        run: cargo build --manifest-path daemon/Cargo.toml --release --target ${{ matrix.target }}
 
       - name: Stage daemon binary
         shell: bash
         run: |
           mkdir -p ui/build/bin
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp target/release/openkb-kvm-daemon.exe ui/build/bin/
+            cp target/${{ matrix.target }}/release/openkb-kvm-daemon.exe ui/build/bin/
           else
-            cp target/release/openkb-kvm-daemon ui/build/bin/
+            cp target/${{ matrix.target }}/release/openkb-kvm-daemon ui/build/bin/
             chmod +x ui/build/bin/openkb-kvm-daemon
           fi
 
       - name: Install deps
         run: npm ci
 
-      - name: Build & package
+      # The tag is the version: v0.2.0 → 0.2.0 in the app and its file names.
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: npm pkg set version="${GITHUB_REF_NAME#v}" --workspace ui
+
+      - name: Typecheck and bundle
         working-directory: ui
-        run: npm run build
+        run: npx tsc && npx vite build
+
+      - name: Package
+        working-directory: ui
+        shell: bash
+        run: |
+          # No certificate → don't search the runner's keychain for one.
+          if [ -z "$CSC_LINK" ]; then export CSC_IDENTITY_AUTO_DISCOVERY=false; fi
+          npx electron-builder ${{ matrix.builder }} --publish never
         env:
-          # Code-signing certs (optional — builds are unsigned when these are unset).
-          # macOS: a Developer ID Application .p12 (base64) + password.
-          # Windows: an Authenticode .pfx (base64) + password.
-          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || (runner.os == 'Windows' && secrets.WIN_CSC_LINK || '') }}
-          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || (runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '') }}
-          # macOS notarization (optional). Set NOTARIZE=true plus these to enable.
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          # electron-builder notarises (and staples) when all three are set.
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+
+      # Prove the Mac bundle is what we meant to ship: the daemon is inside it
+      # and built for this arch, and — when signed — Gatekeeper accepts it.
+      - name: Verify macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app=$(ls -d ui/release/mac*/OpenKB-KVM.app | head -1)
+          lipo -archs "$app/Contents/Resources/bin/openkb-kvm-daemon"
+          lipo -archs "$app/Contents/MacOS/OpenKB-KVM"
+          codesign --verify --deep --strict "$app"
+          codesign -d -r- "$app" 2>&1 | grep designated
+          if [ "$SIGNED" = "true" ]; then
+            spctl --assess --type execute --verbose "$app"
+          else
+            echo "::warning::unsigned build (MAC_CSC_LINK not set) — it will not open on other Macs without a right-click → Open"
+          fi
+        env:
+          SIGNED: ${{ secrets.MAC_CSC_LINK != '' }}
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: openkb-kvm-${{ matrix.os }}
+          name: openkb-kvm-${{ matrix.target }}
           path: |
-            ui/dist/*.dmg
-            ui/dist/*.zip
-            ui/dist/*.AppImage
-            ui/dist/*.deb
-            ui/dist/*.exe
-          if-no-files-found: warn
+            ui/release/*.dmg
+            ui/release/*.zip
+            ui/release/*.AppImage
+            ui/release/*.deb
+            ui/release/*.exe
+          if-no-files-found: error
 
   release:
     name: Attach to GitHub Release
     needs: package
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          merge-multiple: true
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/**/*
-          fail_on_unmatched_files: false
+          files: artifacts/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
