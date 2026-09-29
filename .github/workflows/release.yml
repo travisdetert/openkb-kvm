@@ -92,8 +92,13 @@ jobs:
         working-directory: ui
         shell: bash
         run: |
+          # An unset secret still arrives as an empty variable, and electron-builder
+          # reads an empty CSC_LINK as a certificate path. Unset the empty ones.
+          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!v}" ] || unset "$v"
+          done
           # No certificate → don't search the runner's keychain for one.
-          if [ -z "$CSC_LINK" ]; then export CSC_IDENTITY_AUTO_DISCOVERY=false; fi
+          if [ -z "${CSC_LINK:-}" ]; then export CSC_IDENTITY_AUTO_DISCOVERY=false; fi
           npx electron-builder ${{ matrix.builder }} --publish never
         env:
           CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
