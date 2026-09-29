@@ -37,6 +37,9 @@ cp target/release/openkb-kvm-daemon ui/build/bin/
 chmod +x ui/build/bin/openkb-kvm-daemon
 
 step 2 "Building and packaging the app"
+# Dependencies may have changed with the pull. They are an npm workspace, so they
+# install at the repository root from the root lockfile.
+npm install --no-audit --no-fund --loglevel error
 cd ui
 npx tsc --noEmit
 npx vite build --logLevel warn
