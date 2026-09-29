@@ -100,6 +100,30 @@ pub fn union_bounds(rects: &[(f64, f64, f64, f64)]) -> (i32, i32, u32, u32) {
     (min_x as i32, min_y as i32, (max_x - min_x) as u32, (max_y - min_y) as u32)
 }
 
+/// When reclaim detection was last armed (control arrived from a peer).
+static RECLAIM_ARMED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long after control arrives pointer movement is not taken as the local user
+/// returning. Placing the arriving cursor is a warp, and macOS reports the jump as
+/// an untagged mouse move — on macbook2019 about 250 ms later, after the 100 ms the
+/// coordinator already waits — so control bounced straight back to the sender.
+/// Clicks and keys still reclaim at once, and a person taking over moves for
+/// longer than this.
+const RECLAIM_MOVE_GRACE: Duration = Duration::from_millis(500);
+
+/// Does this local event mean the local user is taking the machine back?
+pub fn reclaims(event: &InputEvent, since_armed: Duration) -> bool {
+    !(matches!(event, InputEvent::MouseMove { .. }) && since_armed < RECLAIM_MOVE_GRACE)
+}
+
+fn arm_reclaim(receiving: bool) {
+    if receiving {
+        if let Ok(mut at) = RECLAIM_ARMED_AT.lock() {
+            *at = Some(Instant::now());
+        }
+    }
+}
+
 /// A cursor warp made while input is grabbed, not yet seen in an event.
 ///
 /// macOS reports the jump of `CGWarpMouseCursorPosition` in the DELTA fields of
@@ -154,6 +178,7 @@ impl MacOSCapture {
 
     /// Mark that a remote peer is now forwarding input to us.
     pub fn set_receiving_remote(&self, receiving: bool) {
+        arm_reclaim(receiving);
         self.receiving_remote.store(receiving, Ordering::SeqCst);
     }
 
@@ -220,6 +245,7 @@ impl InputCapture for MacOSCapture {
     }
 
     fn set_receiving_remote(&self, receiving: bool) {
+        arm_reclaim(receiving);
         self.receiving_remote.store(receiving, Ordering::SeqCst);
     }
 
@@ -392,7 +418,14 @@ fn run_event_tap(
 
         // If we're receiving remote input and this is physical (not injected),
         // signal the main loop to reclaim focus from the remote controller.
-        if input_event.is_some() && state.receiving_remote.load(Ordering::SeqCst) {
+        let since_armed = RECLAIM_ARMED_AT
+            .lock()
+            .ok()
+            .and_then(|at| at.map(|t| t.elapsed()))
+            .unwrap_or(Duration::MAX);
+        if input_event.as_ref().is_some_and(|e| reclaims(e, since_armed))
+            && state.receiving_remote.load(Ordering::SeqCst)
+        {
             // Fire once - clear the flag to avoid spamming.
             state.receiving_remote.store(false, Ordering::SeqCst);
             // Name the event that did it: a reclaim nobody meant is otherwise
@@ -801,6 +834,31 @@ fn mouse_button_to_cg_up(button: MouseButton) -> (CGEventType, CGMouseButton) {
         MouseButton::Middle | MouseButton::Back | MouseButton::Forward => {
             (CGEventType::OtherMouseUp, CGMouseButton::Center)
         }
+    }
+}
+
+#[cfg(test)]
+mod reclaim_tests {
+    use super::*;
+
+    #[test]
+    fn a_warp_artefact_right_after_arrival_does_not_reclaim() {
+        let mv = InputEvent::MouseMove { dx: -622, dy: -488 };
+        assert!(!reclaims(&mv, Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn movement_after_the_grace_reclaims() {
+        let mv = InputEvent::MouseMove { dx: 4, dy: 1 };
+        assert!(reclaims(&mv, Duration::from_millis(700)));
+    }
+
+    #[test]
+    fn a_key_or_click_reclaims_immediately() {
+        let key = InputEvent::KeyDown { keycode: 0, modifiers: Default::default() };
+        let click = InputEvent::MouseButtonDown { button: MouseButton::Left };
+        assert!(reclaims(&key, Duration::ZERO));
+        assert!(reclaims(&click, Duration::ZERO));
     }
 }
 
