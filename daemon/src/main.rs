@@ -843,6 +843,14 @@ async fn run() -> Result<()> {
                         }
                         peer_fingerprints.insert(machine_id.clone(), fingerprint);
                         pending_auth.remove(&machine_id);
+                        // Now trusted: bring it up to date with our clipboard, which
+                        // it was not sent while unpaired.
+                        if let (Some(content), Some(handle)) = (platform.current_clipboard(), connections.get(&machine_id)) {
+                            clipboard_stream_id += 1;
+                            let content = std::sync::Arc::new(content);
+                            share_clipboard(handle, &content, clipboard_stream_id);
+                            shared_clipboard = Some((clipboard_stream_id, content));
+                        }
                         recorder.record_once(kinds::FINGERPRINT_ACCEPTED, Some(machine_id));
                     }
                     UiRequest::RejectPeer { machine_id } => {
@@ -970,7 +978,10 @@ async fn run() -> Result<()> {
                         // Bring the new peer up to date with our clipboard, so a copy
                         // made while it was offline still pastes there. This uses the
                         // watcher's cached payload — no re-read, no re-encode.
-                        if let Some(content) = platform.current_clipboard() {
+                        // Only once paired: the clipboard holds passwords and the like.
+                        if let Some(content) = platform.current_clipboard()
+                            .filter(|_| peer_trusted(&known_peers, &peer_fingerprints, &machine_id))
+                        {
                             if let Some(handle) = connections.get(&machine_id) {
                                 clipboard_stream_id += 1;
                                 let content = std::sync::Arc::new(content);
@@ -1291,12 +1302,23 @@ async fn run() -> Result<()> {
                                 let _ = broadcast_tx.send(DaemonEvent::ShowDebugPanel).await;
                             }
                             WireMessage::ClipboardUpdate { content } => {
+                                // Security gate: clipboard content flows only between paired peers —
+                                // reading ours or writing onto it are both off-limits to anyone else.
+                                if !peer_trusted(&known_peers, &peer_fingerprints, &machine_id) {
+                                    warn!("Ignoring clipboard message from untrusted peer {}", machine_id);
+                                    continue;
+                                }
                                 debug!("ClipboardUpdate from peer {}", machine_id);
                                 timing::mark("clipboard_received", format_args!("from={} bytes={}", machine_id, content.byte_len()));
                                 clipboard_stream_id += 1;
                                 deliver_peer_clipboard(&*platform, &mut paste_waiters, &machine_id, content);
                             }
                             WireMessage::ClipboardBegin { id, kind, total_bytes } => {
+                                // Security gate: paired peers only (see ClipboardUpdate).
+                                if !peer_trusted(&known_peers, &peer_fingerprints, &machine_id) {
+                                    warn!("Ignoring clipboard message from untrusted peer {}", machine_id);
+                                    continue;
+                                }
                                 match ClipboardReassembly::begin(id, kind, total_bytes) {
                                     Some(stream) => {
                                         // A new stream supersedes any partial one from
@@ -1313,6 +1335,11 @@ async fn run() -> Result<()> {
                                 }
                             }
                             WireMessage::ClipboardChunk { id, seq, data, last } => {
+                                // Security gate: paired peers only (see ClipboardUpdate).
+                                if !peer_trusted(&known_peers, &peer_fingerprints, &machine_id) {
+                                    warn!("Ignoring clipboard message from untrusted peer {}", machine_id);
+                                    continue;
+                                }
                                 let finished = match clipboard_streams.get_mut(&machine_id) {
                                     Some(stream) => match stream.accept(id, seq, data, last) {
                                         Ok(done) => done,
@@ -1338,6 +1365,11 @@ async fn run() -> Result<()> {
                                 }
                             }
                             WireMessage::ClipboardOffer { id, kind, total_bytes } => {
+                                // Security gate: paired peers only (see ClipboardUpdate).
+                                if !peer_trusted(&known_peers, &peer_fingerprints, &machine_id) {
+                                    warn!("Ignoring clipboard message from untrusted peer {}", machine_id);
+                                    continue;
+                                }
                                 timing::mark("clipboard_offer_received", format_args!("from={} bytes={}", machine_id, total_bytes));
                                 // An offer supersedes any partial stream from this peer.
                                 clipboard_streams.remove(&machine_id);
@@ -1351,6 +1383,11 @@ async fn run() -> Result<()> {
                                 }
                             }
                             WireMessage::ClipboardRequest { id } => {
+                                // Security gate: paired peers only (see ClipboardUpdate).
+                                if !peer_trusted(&known_peers, &peer_fingerprints, &machine_id) {
+                                    warn!("Ignoring clipboard message from untrusted peer {}", machine_id);
+                                    continue;
+                                }
                                 // Answer with the current content — what was copied last —
                                 // even if the request raced a newer copy.
                                 match (&shared_clipboard, connections.get(&machine_id)) {
@@ -1932,8 +1969,12 @@ async fn run() -> Result<()> {
                         );
                         clipboard_stream_id += 1;
                         let content = std::sync::Arc::new(content);
-                        for handle in connections.values() {
-                            share_clipboard(handle, &content, clipboard_stream_id);
+                        // Paired peers only; an unpaired one stays connected (so it can
+                        // be accepted) but never sees the clipboard.
+                        for (id, handle) in &connections {
+                            if peer_trusted(&known_peers, &peer_fingerprints, id) {
+                                share_clipboard(handle, &content, clipboard_stream_id);
+                            }
                         }
                         shared_clipboard = Some((clipboard_stream_id, content));
                     }

@@ -67,7 +67,20 @@ The first time two peers connect, the user is prompted to verify the remote peer
 
 ### TOFU Flow
 
-> **Status: Partially implemented.** The `KnownPeers` store, `AcceptPeer`/`RejectPeer` IPC messages, and `PeerAuthRequest` UI event are all defined, but the coordinator does not yet gate connections on TOFU verification. Currently all peers are accepted on connect. The UI `AuthDialog` component exists and renders, but `AcceptPeer`/`RejectPeer` requests are not handled by the coordinator. The intended flow is shown below.
+An unpaired peer's connection comes up — heartbeats and screen layout flow, so
+it can appear in the UI and be accepted — but **nothing that touches this
+machine's input or data** crosses it until the user accepts its fingerprint:
+
+| Gated on trust | Why |
+|---|---|
+| Injecting its input, forwarding ours to it, focus handoffs | control of the machine |
+| **Clipboard, both directions** — sending ours (on connect, on every copy, or on request), and accepting its content, offers or requests | the clipboard holds passwords, and content written onto it gets pasted, e.g. into a terminal |
+
+Accepting a peer sends it the current clipboard then. Rejecting drops the
+connection and forgets the fingerprint. Until 2026-09-29 the clipboard was
+**not** gated: every connected peer, paired or not, was sent each copy and
+could write this machine's clipboard. The gate was added with ADR 0016, whose
+`ClipboardRequest` would otherwise have let an unpaired peer pull it on demand.
 
 ```mermaid
 sequenceDiagram
