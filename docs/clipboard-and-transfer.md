@@ -102,10 +102,18 @@ sequenceDiagram
     A->>B: ClipboardBegin + chunks (background, ADR 0015)
 ```
 
-**Stage 1 (now):** every receiver requests at once
-(`PlatformAdapter::promise_clipboard` returns false), so behaviour matches
-eager sync plus one round trip. Each platform switches to a real promise as it
-is built.
+**Where promises exist:**
+
+| Platform | On an offer | Source |
+|---|---|---|
+| macOS | Promise on the general pasteboard: an `NSPasteboardItem` whose data provider asks the coordinator (`ClipboardWanted`) when an app reads it, waits up to 15 s for the stream, and hands the bytes over. Text as `public.utf8-plain-text`, images as `public.png`. | `clipboard/promise_macos.rs` |
+| Linux, Windows | Request at once — eager sync plus one round trip — until their promise is built (X11 selection owner / Wayland data source; delayed rendering). | `PlatformAdapter::promise_clipboard` default |
+
+On macOS the watcher skips changes that are its own promises
+(`PromiseMarks`): reading one would count as a paste and fetch it. Anything
+else that reads the clipboard eagerly — a clipboard manager, Universal
+Clipboard — triggers the fetch the same way. Content that completes while a
+paste waits goes to that paste, not through the clipboard writer.
 
 ### Reassembly and untrusted input
 

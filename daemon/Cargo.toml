@@ -40,6 +40,12 @@ socket2 = "0.5"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"
 core-foundation = "0.10"
+# Clipboard promises (ADR 0016): an NSPasteboardItem data provider, set up on
+# the main queue. Already in the tree through arboard; listed for the features.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSArray", "NSObject", "NSThread"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+dispatch2 = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 evdev = "0.12"

@@ -13,6 +13,18 @@ pub enum PlatformEvent {
     FocusReclaimed,
     /// Local clipboard content changed.
     ClipboardChanged(ClipboardContent),
+    /// Something is pasting a promised clipboard (ADR 0016): fetch it from the
+    /// peer that offered it and answer on `reply`.
+    ClipboardWanted(ClipboardWanted),
+}
+
+/// A paste waiting on a peer's offered clipboard.
+pub struct ClipboardWanted {
+    pub peer: String,
+    pub id: u64,
+    /// Answered with the content, or `None` if it cannot be had. The asker
+    /// waits on it (bounded), so answer or drop it promptly.
+    pub reply: std::sync::mpsc::SyncSender<Option<ClipboardContent>>,
 }
 
 /// Single abstraction over all platform-specific behavior.
@@ -127,6 +139,38 @@ mod linux;
 mod windows;
 
 /// Factory: the only `#[cfg]` dispatch point in the codebase.
+/// Run the daemon, `body`, on the thread this platform needs it on.
+///
+/// macOS only asks a clipboard promise's provider for data on the process's
+/// main thread (ADR 0016), so there the main thread runs the system run loop
+/// and `body` — the async runtime — gets its own thread; the process exits
+/// when `body` returns. Elsewhere `body` simply runs here.
+pub fn run_process<F>(body: F) -> Result<()>
+where
+    F: FnOnce() -> Result<()> + Send + 'static,
+{
+    #[cfg(target_os = "macos")]
+    {
+        std::thread::Builder::new()
+            .name("coordinator".into())
+            .spawn(move || {
+                let code = match body() {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("Error: {:?}", e);
+                        1
+                    }
+                };
+                std::process::exit(code);
+            })?;
+        crate::clipboard::promise_macos::run_main_loop()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        body()
+    }
+}
+
 pub fn create_adapter() -> Box<dyn PlatformAdapter> {
     #[cfg(target_os = "macos")]
     {

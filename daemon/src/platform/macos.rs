@@ -26,6 +26,9 @@ pub struct MacOSAdapter {
     displays: Vec<(i32, i32, i32, i32)>,
     screen_width: u32,
     screen_height: u32,
+    /// Clipboard promises for peers' offered clipboards (ADR 0016). Set up in
+    /// `start`, which is when the event channel they ask through exists.
+    promises: Option<crate::clipboard::promise_macos::Promises>,
 }
 
 impl MacOSAdapter {
@@ -54,6 +57,7 @@ impl MacOSAdapter {
             displays,
             screen_width,
             screen_height,
+            promises: None,
         }
     }
 }
@@ -76,6 +80,19 @@ impl PlatformAdapter for MacOSAdapter {
         if let Some(ref clipboard) = self.clipboard {
             clipboard.start(clip_tx);
             info!("Clipboard watcher started (NSPasteboard changeCount, 16ms)");
+        }
+
+        // Clipboard promises ask for their content through the event channel.
+        // The provider runs on the main thread, outside the runtime, so a
+        // blocking send is right there.
+        if let Some(ref clipboard) = self.clipboard {
+            let ask_tx = platform_tx.clone();
+            self.promises = Some(crate::clipboard::promise_macos::Promises::new(
+                clipboard.promise_marks(),
+                std::sync::Arc::new(move |wanted| {
+                    let _ = ask_tx.blocking_send(PlatformEvent::ClipboardWanted(wanted));
+                }),
+            ));
         }
 
         // 4. Spawn merge task: combines input, reclaim, clipboard into PlatformEvent stream.
@@ -159,6 +176,22 @@ impl PlatformAdapter for MacOSAdapter {
             (x - self.origin_x, y - self.origin_y),
             (self.screen_width as i32, self.screen_height as i32),
         ))
+    }
+
+    fn promise_clipboard(
+        &self,
+        peer: &str,
+        id: u64,
+        kind: crate::net::protocol::ClipboardKind,
+        total_bytes: u64,
+    ) -> bool {
+        match self.promises {
+            Some(ref promises) => {
+                promises.promise(peer, id, kind, total_bytes);
+                true
+            }
+            None => false,
+        }
     }
 
     fn watch_cursor_arrival(&self, x: i32, y: i32) {

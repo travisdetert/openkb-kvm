@@ -196,6 +196,25 @@ fn apply_peer_clipboard(platform: &dyn platform::PlatformAdapter, content: Clipb
     platform.queue_clipboard_write(content);
 }
 
+/// A complete clipboard from `peer`: hand it to a paste waiting on that
+/// peer's promise if there is one, otherwise write it to the system clipboard.
+fn deliver_peer_clipboard(
+    platform: &dyn platform::PlatformAdapter,
+    paste_waiters: &mut HashMap<String, std::sync::mpsc::SyncSender<Option<ClipboardContent>>>,
+    peer: &str,
+    content: ClipboardContent,
+) {
+    match paste_waiters.remove(peer) {
+        Some(waiter) => {
+            if let Err(std::sync::mpsc::TrySendError::Disconnected(Some(content))) = waiter.try_send(Some(content)) {
+                // The paste gave up (timed out); keep the content anyway.
+                apply_peer_clipboard(platform, content);
+            }
+        }
+        None => apply_peer_clipboard(platform, content),
+    }
+}
+
 /// Re-exec the daemon binary. Spawns a new process from the same exe path,
 /// then exits. The new process calls `kill_previous_instance()` on startup
 /// for a clean handoff.
@@ -210,8 +229,18 @@ fn restart_daemon() -> ! {
     std::process::exit(0);
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // The platform decides which thread the runtime gets: on macOS the main
+    // thread must serve the system run loop, for clipboard promises (ADR 0016).
+    platform::run_process(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?
+            .block_on(run())
+    })
+}
+
+async fn run() -> Result<()> {
     // Initialize rustls crypto provider.
     rustls::crypto::ring::default_provider()
         .install_default()
@@ -437,6 +466,10 @@ async fn main() -> Result<()> {
     // The last local copy shared with peers, kept to answer `ClipboardRequest`s
     // for an offered clipboard (ADR 0016).
     let mut shared_clipboard: Option<(u64, std::sync::Arc<ClipboardContent>)> = None;
+    // Pastes waiting on a peer's promised clipboard, by peer (ADR 0016). The
+    // next complete clipboard from that peer answers the paste instead of being
+    // written to the system clipboard (the promise's provider hands it over).
+    let mut paste_waiters: HashMap<String, std::sync::mpsc::SyncSender<Option<ClipboardContent>>> = HashMap::new();
 
     // TOFU peer authentication state. Input is only forwarded to / injected from
     // peers whose fingerprint the user has explicitly trusted.
@@ -1261,7 +1294,7 @@ async fn main() -> Result<()> {
                                 debug!("ClipboardUpdate from peer {}", machine_id);
                                 timing::mark("clipboard_received", format_args!("from={} bytes={}", machine_id, content.byte_len()));
                                 clipboard_stream_id += 1;
-                                apply_peer_clipboard(&*platform, content);
+                                deliver_peer_clipboard(&*platform, &mut paste_waiters, &machine_id, content);
                             }
                             WireMessage::ClipboardBegin { id, kind, total_bytes } => {
                                 match ClipboardReassembly::begin(id, kind, total_bytes) {
@@ -1301,7 +1334,7 @@ async fn main() -> Result<()> {
                                         content.byte_len()
                                     );
                                     clipboard_stream_id += 1;
-                                    apply_peer_clipboard(&*platform, content);
+                                    deliver_peer_clipboard(&*platform, &mut paste_waiters, &machine_id, content);
                                 }
                             }
                             WireMessage::ClipboardOffer { id, kind, total_bytes } => {
@@ -1873,6 +1906,22 @@ async fn main() -> Result<()> {
                             platform.set_receiving_remote(false);
                             arm_reclaim_at = None;
                             last_edge_transition = Instant::now();
+                        }
+                    }
+                    PlatformEvent::ClipboardWanted(wanted) => {
+                        // A paste is waiting on this peer's promised clipboard.
+                        match connections.get(&wanted.peer) {
+                            Some(handle) => {
+                                timing::mark("clipboard_request_sent", format_args!("to={} id={}", wanted.peer, wanted.id));
+                                let _ = handle.send(WireMessage::ClipboardRequest { id: wanted.id }).await;
+                                // A newer paste for the same peer replaces an older
+                                // one; the older gets `None` when its sender drops.
+                                paste_waiters.insert(wanted.peer, wanted.reply);
+                            }
+                            None => {
+                                warn!("Paste wants {}'s clipboard, but it is not connected", wanted.peer);
+                                let _ = wanted.reply.try_send(None);
+                            }
                         }
                     }
                     PlatformEvent::ClipboardChanged(content) => {
