@@ -46,6 +46,16 @@ pub enum UiRequest {
     BroadcastShowDebugPanel,
 }
 
+/// Which flash the UI should draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FlashKind {
+    /// Focus arrived here: one soft pulse.
+    Arrive,
+    /// "Where is my cursor?": two strong pulses.
+    Locate,
+}
+
 /// Messages sent from the daemon to the UI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
@@ -94,6 +104,9 @@ pub enum DaemonEvent {
     ArrangementUpdated { screens: Vec<ScreenRect> },
     /// Focus changed (local ↔ remote).
     FocusChanged { focus: String },
+    /// Flash this machine's displays: the cursor just arrived here, or the
+    /// user shook the mouse to find it. Drawn by the UI app (ADR 0020).
+    Flash { kind: FlashKind },
     /// Remote peer requested we show the debug/config panel.
     ShowDebugPanel,
 }

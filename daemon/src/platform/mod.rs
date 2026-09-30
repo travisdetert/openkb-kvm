@@ -58,21 +58,8 @@ pub trait PlatformAdapter: Send {
     /// Get the current cursor position.
     fn cursor_position(&self) -> Result<(i32, i32)>;
 
-    // -- Visual feedback --
-
-    /// Visual cue that focus has arrived (flash screen, enlarge cursor).
-    /// No-op on platforms that don't support it.
-    fn on_focus_arrived(&self);
-
-    /// Timing only: log `cursor_visible` once the pointer is really shown at
-    /// (x, y), from the window server's point of view. Returns immediately.
-    fn watch_cursor_arrival(&self, _x: i32, _y: i32) {}
-
-
-    /// Flash the whole screen (and enlarge the cursor where the platform
-    /// supports it) so the user can find the pointer. Returns immediately; the
-    /// flash runs on its own thread.
-    fn locate_cursor(&self);
+    // Visual feedback (the arrival and locate flashes) is drawn by the UI app,
+    // not here: the coordinator sends `DaemonEvent::Flash` (ADR 0020).
 
     // -- Clipboard --
     //

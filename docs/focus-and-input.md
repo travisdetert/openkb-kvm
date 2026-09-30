@@ -136,7 +136,7 @@ sequenceDiagram
 
     Net->>CoordB: FocusEnter received
     CoordB->>Inj: warp_cursor(entry_x, entry_y) + show cursor
-    CoordB->>CoordB: flash_screen() + enlarge_cursor() (same instant, own thread)
+    CoordB->>CoordB: DaemonEvent::Flash{arrive} to the app (same instant, never waits)
     CoordB->>CoordB: controlled_by = Some(A); arm reclaim in 100 ms (deadline, not a wait)
 
     loop While focus = Remote(B)
@@ -152,7 +152,7 @@ sequenceDiagram
     Net->>CoordA: FocusReclaim received
     CoordA->>CoordA: focus = Local
     CoordA->>Cap: release() — resume local input
-    CoordA->>CoordA: flash_screen() + enlarge_cursor()
+    CoordA->>CoordA: DaemonEvent::Flash{arrive} to the app
 ```
 
 **Arrival order is fixed: cursor, then flash, then everything else.** Nothing
@@ -452,7 +452,7 @@ recent app was reachable) and switched apps on machines nobody was using.
 
 ## Shake to Locate
 
-Source: `daemon/src/input/shake.rs`, `visual.rs` / `visual_linux.rs` / `visual_windows.rs`
+Source: `daemon/src/input/shake.rs`; the flash itself: `ui/src/main/flash-overlay.ts`
 
 Finding the pointer across several machines is the problem this gesture solves:
 the cursor may not be on the display you are looking at, and on Linux and
@@ -469,9 +469,9 @@ flowchart LR
     M[Mouse deltas] --> D{"ShakeDetector<br/>4 reversals · 50px legs · 600ms"}
     D -->|no| X[ignored]
     D -->|yes| F{Who owns the cursor?}
-    F -->|Local| L["platform.locate_cursor()<br/>flash this screen"]
+    F -->|Local| L["DaemonEvent::Flash{locate}<br/>app flashes this screen"]
     F -->|"Remote(peer)"| S["send LocateCursor<br/>(priority lane)"]
-    S --> R["peer: platform.locate_cursor()<br/>flash that screen"]
+    S --> R["peer: DaemonEvent::Flash{locate}<br/>its app flashes that screen"]
 ```
 
 ### Detection
@@ -487,54 +487,28 @@ someone who is working, while a missed shake costs a repeat of the gesture.
 Scrubbing a timeline, sketching, and fine positioning each fail at least one of
 the three conditions.
 
-### Per-OS flash
+### The flash, on every OS
 
-| OS | Mechanism | Notes |
-|----|-----------|-------|
-| macOS | `CGDisplayFade` | Same API as the focus-arrival flash, at a much stronger blend (0.6), pulsed twice. Also enlarges the cursor. macOS 26 rejects the fade (error 1006), so there only the cursor enlarges; a gamma-table flash was tried and left a display black (ADR 0017). |
-| Windows | Layered `WS_EX_LAYERED` window over the virtual desktop | Click-through (`WS_EX_TRANSPARENT`), never activates (`WS_EX_NOACTIVATE`), hidden from alt-tab (`WS_EX_TOOLWINDOW`). Created and destroyed per flash. |
-| Linux/X11 | Override-redirect window, XFIXES empty input region | Translucent via a 32-bit ARGB visual when the server offers one; opaque fallback otherwise, which is why the pulses are short. |
+The daemon draws nothing. On arrival it sends the UI app
+`DaemonEvent::Flash { kind: "arrive" }` (a locate sends `"locate"`), without
+waiting — a full channel drops the flash rather than delay the cursor. The app
+(`ui/src/main/flash-overlay.ts`) keeps one transparent, click-through,
+always-on-top window per display, shown only for the pulse, and plays the
+pulse as a CSS animation. One implementation for macOS, Linux and Windows
+([ADR 0020](adr/0020-the-app-draws-the-flash.md)).
 
-Cursor enlargement is macOS-only: Windows pointer size is a system-wide
-accessibility setting and X11 cursor size is a theme setting applied at cursor
-creation, so neither can be changed for a moment and put back.
+| Kind | Pulses | Used for |
+|---|---|---|
+| `arrive` | one: 100 ms up to 15 % white, 150 ms down | focus arrived on this machine |
+| `locate` | two: 60 ms up to 60 %, 120 ms down, 90 ms apart | shake-to-locate |
 
-To see the flash on any OS without shaking a mouse:
+It replaced per-OS code in the daemon that kept breaking: `CGDisplayFade`
+(rejected by macOS 26 with error 1006 — studio never flashed), a gamma-table
+flash (left a display black, ADR 0017), an X11 window (nothing on Wayland), a
+layered window on Windows, and a private macOS call that enlarged the cursor.
+The overlay changes no display state; if anything fails, its windows go away
+with the app. On Wayland an app cannot choose which output a window opens on,
+so there a multi-display machine may flash only one display.
 
-```bash
-cargo run --manifest-path daemon/Cargo.toml --example locate_flash
-```
+To see it, shake the mouse (or cross to a machine).
 
-## Visual Feedback
-
-Source: `daemon/src/input/visual.rs`
-
-When focus returns to the local machine (either via FocusReclaim or escape), two visual cues fire:
-
-### Screen Flash
-
-```
-flash_screen()
-```
-
-Uses CoreGraphics display fade API:
-1. Acquire fade reservation
-2. Fade from transparent to translucent white (0.1s)
-3. Fade back to transparent (0.15s)
-4. Release reservation
-
-Runs on a background thread to avoid blocking the coordinator.
-
-### Cursor Enlargement
-
-```
-enlarge_cursor_briefly()
-```
-
-Uses the private macOS SkyLight framework (`CGSSetCursorScale` via `dlopen`/`dlsym`):
-
-1. Scale to 3.0x
-2. Decay: 3.0 -> 2.5 -> 2.0 -> 1.5 -> 1.0
-3. Each step: 100ms delay
-
-Runs on a background thread. Falls back gracefully if SkyLight is unavailable.

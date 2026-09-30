@@ -161,20 +161,6 @@ impl PlatformAdapter for MacOSAdapter {
         ))
     }
 
-    fn watch_cursor_arrival(&self, x: i32, y: i32) {
-        crate::input::visual::watch_cursor_arrival(x + self.origin_x, y + self.origin_y);
-    }
-
-    fn on_focus_arrived(&self) {
-        crate::input::visual::flash_screen();
-        crate::input::visual::enlarge_cursor_briefly();
-    }
-
-    fn locate_cursor(&self) {
-        crate::input::visual::locate_flash();
-        crate::input::visual::enlarge_cursor_briefly();
-    }
-
     fn clipboard_available(&self) -> bool {
         self.clipboard.is_some()
     }

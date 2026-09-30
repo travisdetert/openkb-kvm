@@ -185,7 +185,7 @@ translation affects. See ADR 0005.
 
 To see the flash without shaking (useful when checking a fresh Linux box or a
 machine with no compositor):
-`cargo run --manifest-path daemon/Cargo.toml --example locate_flash`
+shake the mouse (the `locate_flash` example was removed with the daemon-drawn flash, ADR 0020)
 
 ### 3.8 Escape hotkey
 - [ ] While controlling B, press **Ctrl+Alt+Esc** (macOS controller:

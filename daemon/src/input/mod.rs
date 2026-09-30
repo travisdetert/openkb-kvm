@@ -7,16 +7,10 @@ pub mod shake;
 pub mod translate;
 
 #[cfg(target_os = "macos")]
-pub mod visual;
-#[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "linux")]
 pub mod wayland;
-#[cfg(target_os = "linux")]
-pub mod visual_linux;
 #[cfg(target_os = "windows")]
 pub mod windows;
-#[cfg(target_os = "windows")]
-pub mod visual_windows;

@@ -18,9 +18,9 @@ All traffic is encrypted over TLS with Trust-On-First-Use (TOFU) authentication:
 | Focus reclaim (touch local input to take back control) | ✅ | ✅ | ✅ |
 | File transfer | ✅ | ✅ | ✅ |
 | Daemon ↔ UI IPC | Unix socket | Unix socket | named pipe |
-| Screen-flash / cursor-enlarge feedback | ✅ | — | — |
+| Arrival / locate flash (drawn by the app) | ✅ | ✅ | ✅ |
 
-Cosmetic focus feedback (screen flash, cursor enlarge) is macOS-only by design.
+The arrival and locate flashes are drawn by the app's own overlay windows on every OS (ADR 0020).
 Linux works on both X11 and Wayland. On Wayland, edges are detected through the
 desktop's **InputCapture portal** (GNOME 45+, KDE Plasma 6.1+), which asks you to
 **Allow** input capture each time the daemon starts — see

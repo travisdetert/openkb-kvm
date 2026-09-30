@@ -6,6 +6,7 @@ import { startDaemon, stopDaemon, stopDaemonSync } from './daemon-lifecycle';
 import { createTray, destroyTray, refreshTrayMenu, showWindow } from './tray';
 import { launchedAtLogin, loginItemSupported, setLoginItemEnabled } from './login-item';
 import { initFileLogging, attachRendererConsole } from './logger';
+import { initFlashOverlay, flash } from './flash-overlay';
 
 // Tee all main/daemon/renderer logs to a single tail-able file as early as possible.
 initFileLogging();
@@ -80,8 +81,15 @@ function createWindow() {
     console.error('Failed to connect to daemon:', err);
   });
 
+  // Flashes are drawn here, before anything else sees the event (ADR 0020).
+  initFlashOverlay();
+
   // Forward daemon events to renderer.
   ipcBridge.on('event', (event) => {
+    if (event?.type === 'Flash') {
+      flash(event.payload?.kind === 'locate' ? 'locate' : 'arrive');
+      return;
+    }
     mainWindow?.webContents.send('daemon-event', event);
   });
 

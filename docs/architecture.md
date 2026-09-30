@@ -590,7 +590,7 @@ sequenceDiagram
 
     DaemonB->>DaemonB: controlled_by = A
     DaemonB->>CursorB: warp_cursor(x, y)
-    DaemonB->>DaemonB: flash_screen(), enlarge_cursor()
+    DaemonB->>DaemonB: Flash{arrive} → app overlay
 
     loop Input forwarding
         CursorA->>DaemonA: InputEvent (captured)
@@ -602,7 +602,7 @@ sequenceDiagram
     CursorB->>DaemonB: Physical input detected (reclaim)
     DaemonB->>DaemonA: FocusReclaim
     DaemonA->>DaemonA: focus = Local, release grab
-    DaemonA->>DaemonA: flash_screen(), enlarge_cursor()
+    DaemonA->>DaemonA: Flash{arrive} → app overlay
 ```
 
 ### Clipboard Mesh Propagation
@@ -757,7 +757,6 @@ daemon/src/
 │   ├── macos.rs            # macOS CGEventTap implementation
 │   ├── linux.rs            # Linux evdev/uinput implementation
 │   ├── windows.rs          # Windows SendInput implementation
-│   ├── visual.rs           # flash_screen(), enlarge_cursor_briefly()
 │   └── keymap.rs           # Keycode mapping utilities
 ├── discovery/
 │   └── service.rs          # mDNS registration & browsing
