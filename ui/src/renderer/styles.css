@@ -1,15 +1,77 @@
+/*
+ * Theme tokens. Every colour in this file comes from here; a theme is just a
+ * different set of values. Dark is the default. Light applies when the OS
+ * prefers it, unless the in-app toggle chose dark — and the toggle's choice
+ * (data-theme on <html>) beats the OS preference in both directions.
+ * Contrast: body text is at least 4.5:1 (WCAG AA) in both themes.
+ */
 :root {
   --bg-primary: #1a1a2e;
   --bg-secondary: #16213e;
+  --bg-secondary-rgb: 22, 33, 62;
   --bg-card: #0f3460;
   --text-primary: #e0e0e0;
   --text-secondary: #a0a0b0;
+  --text-secondary-rgb: 160, 160, 176;
   --accent: #00d4ff;
+  --accent-rgb: 0, 212, 255;
   --accent-dim: #0097b2;
   --success: #00e676;
+  --success-rgb: 0, 230, 118;
   --warning: #ffa726;
-  --danger: #ef5350;
+  --danger: #ff7b7b;
   --border: #2a2a4a;
+  /* A faint overlay for hovers and chips: white on dark, black on light. */
+  --tint-rgb: 255, 255, 255;
+  --surface-sunken: rgba(0, 0, 0, 0.3);
+  --scrim: rgba(0, 0, 0, 0.6);
+  color-scheme: dark;
+}
+
+/* Light — values shared by the two ways of asking for it, below. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg-primary: #f4f6fa;
+    --bg-secondary: #ffffff;
+    --bg-secondary-rgb: 255, 255, 255;
+    --bg-card: #e2ebf6;
+    --text-primary: #1b1f2a;
+    --text-secondary: #4f5768;
+    --text-secondary-rgb: 79, 87, 104;
+    --accent: #006f9c;
+    --accent-rgb: 0, 111, 156;
+    --accent-dim: #005a80;
+    --success: #166b31;
+    --success-rgb: 22, 107, 49;
+    --warning: #9a4d00;
+    --danger: #c62828;
+    --border: #d3d9e4;
+    --tint-rgb: 0, 0, 0;
+    --surface-sunken: rgba(0, 0, 0, 0.05);
+    --scrim: rgba(20, 25, 35, 0.35);
+    color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --bg-primary: #f4f6fa;
+  --bg-secondary: #ffffff;
+  --bg-secondary-rgb: 255, 255, 255;
+  --bg-card: #e2ebf6;
+  --text-primary: #1b1f2a;
+  --text-secondary: #4f5768;
+  --text-secondary-rgb: 79, 87, 104;
+  --accent: #006f9c;
+  --accent-rgb: 0, 111, 156;
+  --accent-dim: #005a80;
+  --success: #166b31;
+  --success-rgb: 22, 107, 49;
+  --warning: #9a4d00;
+  --danger: #c62828;
+  --border: #d3d9e4;
+  --tint-rgb: 0, 0, 0;
+  --surface-sunken: rgba(0, 0, 0, 0.05);
+  --scrim: rgba(20, 25, 35, 0.35);
+  color-scheme: light;
 }
 
 * {
@@ -102,7 +164,7 @@ body {
 }
 
 .device-item:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(var(--tint-rgb), 0.05);
 }
 
 .device-dot {
@@ -150,29 +212,29 @@ body {
 }
 
 .svg-screen-rect {
-  fill: rgba(0, 212, 255, 0.08);
+  fill: rgba(var(--accent-rgb), 0.08);
   stroke: var(--accent);
   stroke-width: 12;
   cursor: grab;
 }
 
 .svg-screen-rect:hover {
-  filter: drop-shadow(0 0 40px rgba(0, 212, 255, 0.3));
+  filter: drop-shadow(0 0 40px rgba(var(--accent-rgb), 0.3));
 }
 
 .svg-screen-rect.dragging {
   cursor: grabbing;
-  filter: drop-shadow(0 0 60px rgba(0, 212, 255, 0.5));
+  filter: drop-shadow(0 0 60px rgba(var(--accent-rgb), 0.5));
 }
 
 .svg-screen-rect.local {
   stroke: var(--success);
-  fill: rgba(0, 230, 118, 0.08);
+  fill: rgba(var(--success-rgb), 0.08);
 }
 
 .svg-screen-rect.offline {
   stroke: var(--text-secondary);
-  fill: rgba(160, 160, 176, 0.06);
+  fill: rgba(var(--text-secondary-rgb), 0.06);
   opacity: 0.6;
   stroke-dasharray: 40 20;
 }
@@ -185,7 +247,7 @@ body {
   stroke: var(--accent);
   stroke-dasharray: 40 20;
   stroke-width: 20;
-  fill: rgba(0, 212, 255, 0.15);
+  fill: rgba(var(--accent-rgb), 0.15);
   animation: drop-pulse 1s ease-in-out infinite;
 }
 
@@ -325,7 +387,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.6);
+  background: var(--scrim);
   z-index: 100;
 }
 
@@ -344,7 +406,7 @@ body {
 .fingerprint {
   font-family: monospace;
   font-size: 12px;
-  background: rgba(0, 0, 0, 0.3);
+  background: var(--surface-sunken);
   padding: 12px;
   border-radius: 6px;
   word-break: break-all;
@@ -362,7 +424,7 @@ body {
 }
 
 input[type="text"] {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(var(--tint-rgb), 0.05);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 6px 10px;
@@ -378,11 +440,11 @@ input[type="text"]:focus {
 
 .svg-screen-rect.selected {
   stroke-width: 20;
-  filter: drop-shadow(0 0 60px rgba(0, 212, 255, 0.6));
+  filter: drop-shadow(0 0 60px rgba(var(--accent-rgb), 0.6));
 }
 
 .svg-screen-rect.selected.local {
-  filter: drop-shadow(0 0 60px rgba(0, 230, 118, 0.6));
+  filter: drop-shadow(0 0 60px rgba(var(--success-rgb), 0.6));
 }
 
 .svg-screen-rect.focus-flash {
@@ -392,7 +454,7 @@ input[type="text"]:focus {
 @keyframes focus-pulse {
   0% {
     stroke-width: 24;
-    filter: drop-shadow(0 0 80px rgba(0, 212, 255, 0.7));
+    filter: drop-shadow(0 0 80px rgba(var(--accent-rgb), 0.7));
   }
   100% {
     stroke-width: 12;
@@ -407,7 +469,7 @@ input[type="text"]:focus {
 @keyframes focus-pulse-local {
   0% {
     stroke-width: 24;
-    filter: drop-shadow(0 0 80px rgba(0, 230, 118, 0.7));
+    filter: drop-shadow(0 0 80px rgba(var(--success-rgb), 0.7));
   }
   100% {
     stroke-width: 12;
@@ -430,7 +492,7 @@ input[type="text"]:focus {
   right: 0;
   bottom: 0;
   width: 320px;
-  background: rgba(22, 33, 62, 0.95);
+  background: rgba(var(--bg-secondary-rgb), 0.95);
   border-left: 1px solid var(--border);
   backdrop-filter: blur(12px);
   transform: translateX(100%);
@@ -576,7 +638,7 @@ input[type="text"]:focus {
 }
 
 .event-log-header:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(var(--tint-rgb), 0.03);
 }
 
 .event-log-title {
@@ -591,7 +653,7 @@ input[type="text"]:focus {
 
 .event-log-count {
   font-size: 10px;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(var(--tint-rgb), 0.08);
   padding: 1px 6px;
   border-radius: 8px;
   color: var(--text-secondary);
@@ -609,7 +671,7 @@ input[type="text"]:focus {
 
 .event-log-clear:hover {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(var(--tint-rgb), 0.05);
 }
 
 .event-log-body {
@@ -648,4 +710,52 @@ input[type="text"]:focus {
 .event-log-msg {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Header: theme toggle beside the connection status. */
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.theme-toggle {
+  background: rgba(var(--tint-rgb), 0.05);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.theme-toggle:hover {
+  color: var(--text-primary);
+  background: rgba(var(--tint-rgb), 0.1);
+}
+
+/* First run: no other machine yet. */
+.no-peers-hint {
+  max-width: 62ch;
+  margin: 24px auto 0;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(var(--tint-rgb), 0.03);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.no-peers-hint p + p {
+  margin-top: 6px;
+}
+
+.no-peers-title {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.no-peers-check {
+  font-size: 12px;
 }

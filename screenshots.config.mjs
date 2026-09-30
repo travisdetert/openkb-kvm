@@ -21,9 +21,17 @@ export default {
   windowSize: { width: 1280, height: 820 },
   env: { OPENKB_KVM_ISOLATED: isolated, RUST_LOG: 'openkb_kvm_daemon=warn' },
   shots: [
+    // Main window on first run — this machine's screens, no peers yet, with
+    // the first-run hint — in each theme. The theme toggle's stored choice is
+    // seeded (the app reads it before first paint), then the page reloads.
     {
-      // Main window on first run: this machine's screens, no peers yet.
-      name: 'main-no-peers',
+      name: 'main-no-peers-dark',
+      localStorage: { 'okb.theme': 'dark' },
+      settle: 6000,
+    },
+    {
+      name: 'main-no-peers-light',
+      localStorage: { 'okb.theme': 'light' },
       settle: 6000,
     },
   ],

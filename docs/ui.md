@@ -335,3 +335,24 @@ Modal dialog for TOFU fingerprint verification. Appears when `authRequests` is n
 | `Settings` | Local device info |
 
 These were part of an earlier UI layout and may be reintegrated in the future.
+
+## Theme
+
+Dark and light, both from one token layer: every colour in
+`src/renderer/styles.css` is a CSS custom property on `:root`, and a theme is a
+different set of values (hover and chip tints use `--tint-rgb`, white on dark and
+black on light). The OS preference (`prefers-color-scheme`) decides by default.
+The header's **Theme** button cycles System → Light → Dark; a forced choice
+stamps `data-theme` on `<html>`, which beats the OS preference in both
+directions. The choice is stored in `localStorage` (`okb.theme`) and applied by
+an inline script in `index.html` before first paint. Body text meets WCAG AA
+(4.5:1) on every background in both themes — the dark danger red was raised
+from 3.6:1 on cards to 5.0:1.
+
+## First run
+
+With the daemon connected and no peer yet, the arrangement shows a hint
+(`NoPeersHint`): peers appear by themselves once OpenKB-KVM runs on another
+machine, and what to check if one does not (same network, the app running on
+both, TCP 29800 and mDNS UDP 5353 open). It disappears when a peer appears.
+

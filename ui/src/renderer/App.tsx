@@ -6,6 +6,8 @@ import { DeviceDetail } from './components/DeviceDetail';
 import { AuthDialog } from './components/AuthDialog';
 import { EventLog } from './components/EventLog';
 import { FileTransfer } from './components/FileTransfer';
+import { ThemeToggle } from './components/ThemeToggle';
+import { NoPeersHint } from './components/NoPeersHint';
 
 export default function App() {
   const { connected } = useDaemonConnection();
@@ -16,6 +18,8 @@ export default function App() {
     <div className="app">
       <header className="header">
         <h1>OpenKB-KVM</h1>
+        <div className="header-right">
+        <ThemeToggle />
         <div className="connection-status">
           <span className={`status-dot ${connected ? 'connected' : 'disconnected'}`} />
           <span>
@@ -24,11 +28,13 @@ export default function App() {
               : 'Disconnected from daemon'}
           </span>
         </div>
+        </div>
       </header>
 
       <div className="main-content">
         <div className="center-panel">
           <ScreenArrangement />
+          <NoPeersHint />
         </div>
         <DeviceDetail />
       </div>

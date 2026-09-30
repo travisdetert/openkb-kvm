@@ -2,7 +2,9 @@
 
 Software KVM switch that lets you share a keyboard and mouse across multiple computers over the local network — like Barrier/Synergy, built from scratch in Rust.
 
-![OpenKB-KVM on first run: this machine's screen, no peers yet](docs/screenshots/main-no-peers.png)
+| Dark | Light |
+|---|---|
+| ![OpenKB-KVM on first run, dark theme](docs/screenshots/main-no-peers-dark.png) | ![OpenKB-KVM on first run, light theme](docs/screenshots/main-no-peers-light.png) |
 
 *Regenerate with `npm run screenshots` (see [docs/scripts.md](docs/scripts.md#screenshots)).*
 
