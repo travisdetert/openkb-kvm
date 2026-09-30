@@ -4,7 +4,8 @@ Date: 2026-09-29
 
 ## Status
 
-Proposed. Measurements to be recorded on acceptance.
+Accepted — **Implemented 2026-09-29** (f580b98). Measured before and after
+below.
 
 ## Context
 
@@ -67,6 +68,20 @@ sequenceDiagram
     B->>B: forwarded moves applied immediately
     B-->>B: +100 ms: arm reclaim detection (deadline)
 ```
+
+### Result
+
+Same benchmark after the change (f580b98 on studio and macbook2019), ms:
+
+| step | before | after |
+|---|---|---|
+| flash start, after cursor placed | 100–102 | **0.2–11** (within one 60 Hz frame) |
+| first forwarded move applied, after cursor placed | ~100 | **0.2–8** |
+| studio flash on return | never (error 1006) | **1–4 after the cursor**, both displays |
+| handoff read, crossing during a 26 MB transfer | 16–42 | 26 (one crossing landed mid-transfer; the transfer paused and finished after) |
+
+The network hop itself (edge hit → read, 3–96 ms here) is Wi-Fi to
+macbook2019 and is unchanged by this decision.
 
 ## Alternatives considered
 

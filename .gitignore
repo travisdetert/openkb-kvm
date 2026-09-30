@@ -31,3 +31,4 @@ Thumbs.db
 
 # Config (don't commit user-specific config)
 # ~/.config/openkb-kvm/ is outside the repo
+__pycache__/
