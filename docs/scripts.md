@@ -138,9 +138,12 @@ bash scripts/install-app.sh
    and the app is already listed) and keeps retrying until they are on — no
    restart. The script waits, opens the right System Settings pane if the
    permission is missing, and finishes with ✓ once input works. On an update
-   where the permission is already held it just confirms and moves on. On the
-   first install it also creates the Mac's signing identity (`setup-signing.sh`)
-   so the grant is never needed again.
+   where the permission is already held it just confirms and moves on. "Input
+   works" means the running daemon started after the old copy was stopped and
+   its latest run in the log created the event tap — not a timestamp compared
+   with the launch, which missed a daemon started a moment early and reported
+   a working Mac as ungranted. On the first install it also creates the Mac's
+   signing identity (`setup-signing.sh`) so the grant is never needed again.
 
 Turn on starting at login from the tray menu, or from the command line:
 `open -n -a OpenKB-KVM --args --login-item=on` (macOS — `-n` so the flag

@@ -66,6 +66,9 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
     sleep 1
 done
 
+# The permission check trusts only a daemon started after this point.
+STOPPED_AT="$(date +%s)"
+
 step 4 "Installing"
 if [[ "$OS" == "Darwin" ]]; then
     APP="$(first_existing ui/release/mac*/OpenKB-KVM.app)"
@@ -119,7 +122,6 @@ EOF
 fi
 
 step 5 "Launching"
-LOG_MARK="$(date -u +%Y-%m-%dT%H:%M:%S)"
 if [[ "$OS" == "Darwin" ]]; then
     open -a /Applications/OpenKB-KVM.app
 else
@@ -133,8 +135,23 @@ step 6 "Checking input permission"
 # a switch for the user to flip. Wait for it, and show them where.
 if [[ "$OS" == "Darwin" ]]; then
     LOG="${TMPDIR:-/tmp}/openkb-kvm.log"
-    since() { sed -E 's/\x1b\[[0-9;]*m//g; s/^\[daemon\] //' "$LOG" 2>/dev/null | awk -v t="$LOG_MARK" '$1 > t'; }
-    granted() { since | grep -q "CGEventTap created successfully"; }
+    # The running daemon's own lines: everything after its last "capture
+    # starting". Comparing timestamps with the moment this script launched the
+    # app missed a daemon that had already started (reported as ungranted on
+    # both Macs while the tap was running fine).
+    current_run() { sed -E 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null | awk '/input capture starting/ {buf=""} {buf = buf $0 "\n"} END {printf "%s", buf}'; }
+    # A daemon from the installed bundle that started after the old copy was
+    # stopped — whoever launched it (the app, or a quitting app respawning it).
+    # Otherwise the log's last run could still be the old daemon's.
+    new_daemon() {
+        local pid age
+        pid="$(pgrep -f "/Applications/OpenKB-KVM.app/Contents/Resources/bin/openkb-kvm-daemon" | head -1)"
+        [[ -n "$pid" ]] || return 1
+        # etime is [[dd-]hh:]mm:ss
+        age="$(ps -o etime= -p "$pid" | awk -F'[-:]' '{n=NF; s=$n+60*$(n-1); if (n>=3) s+=3600*$(n-2); if (n==4) s+=86400*$1; print s}')"
+        (( $(date +%s) - age >= STOPPED_AT - 1 ))
+    }
+    granted() { new_daemon && current_run | grep -q "CGEventTap created successfully"; }
     for _ in $(seq 20); do granted && break; sleep 1; done
     if granted; then
         echo "    ✓ input permission already granted"
