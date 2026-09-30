@@ -614,7 +614,7 @@ graph LR
 
 Echo suppression prevents infinite loops: each machine suppresses clipboard-change events for content it just wrote from a peer. The suppressor keeps the 16 most recent hashes, so bursts and three-plus-machine meshes cannot outrun it.
 
-Clipboard payloads travel on the connection's **bulk lane**, chunked at 64 KB, so they can never queue ahead of input. See `clipboard-and-transfer.md`.
+Clipboard payloads travel as one latest-wins job per peer, cut into 16 KB frames as they are sent and paused around handoffs, so they can never queue ahead of input. See `clipboard-and-transfer.md`.
 
 ---
 

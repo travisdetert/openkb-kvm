@@ -37,7 +37,7 @@ sequenceDiagram
     ClipA->>WatchA: changeCount moves
     Note over WatchA: Read + PNG-encode<br/>(off the event loop)
     WatchA->>CoordA: ClipboardChangeEvent
-    CoordA->>Net: ClipboardBegin + N x ClipboardChunk<br/>(bulk lane, 64 KB each)
+    CoordA->>Net: one clipboard job per peer<br/>(writer cuts 16 KB frames as it sends)
     Net->>CoordB: Reassembled by ClipboardReassembly
     CoordB->>WriteB: queue_clipboard_write (returns immediately)
     Note over WriteB: Echo-suppress, PNG-decode,<br/>write (off the event loop)
@@ -50,23 +50,31 @@ Peer connections carry input and bulk payloads over one ordered TLS stream, so
 a multi-megabyte clipboard image sent as a single frame would sit in front of
 every subsequent keystroke. Two mechanisms prevent that:
 
-- **Two lanes.** `PeerWriter` splits outbound messages into a priority lane
-  (input, focus, heartbeat) and a bulk lane (clipboard, file chunks). The writer
-  task drains priority first, with `biased` `select!`, re-checking between
-  every single bulk frame.
-- **Chunking.** Payloads over `CLIPBOARD_INLINE_MAX` are split into
-  `CLIPBOARD_CHUNK_BYTES` frames, so the longest an input event can ever wait
-  behind clipboard traffic is one 64 KB frame.
+- **Strict order per frame.** `PeerWriter` feeds the writer task from three
+  sources and it re-decides before every frame: the priority lane (input,
+  focus, heartbeat) first, then the clipboard job, then file-transfer bulk.
+- **One clipboard job, latest wins.** A copy is handed to each peer's writer
+  as a single shared payload (`ClipboardFrames`), cut into
+  `CLIPBOARD_CHUNK_BYTES` frames only as they are sent — no queue of copies.
+  A newer copy replaces the job mid-transfer, which cancels the old one: its
+  `ClipboardBegin` supersedes the partial stream on the receiver.
+- **Held during a handoff.** For 250 ms after focus moves to a peer, no
+  clipboard or file data is sent to it (`hold_bulk`), so nothing bulky is in
+  the way while the cursor arrives.
+- **Small socket backlog.** `TCP_NOTSENT_LOWAT` (macOS, Linux) keeps at most
+  16 KB unsent in the kernel. Without it the send buffer auto-tunes to
+  megabytes, and a handoff written after it waits for all of that to drain —
+  priority ordering only helps among frames not yet written. Windows has no
+  equivalent option.
 
 | Constant | Value | Meaning |
 |----------|-------|---------|
 | `CLIPBOARD_INLINE_MAX` | 32 KB | At or below this, sent inline in one `ClipboardUpdate` |
-| `CLIPBOARD_CHUNK_BYTES` | 64 KB | Wire chunk size for streamed payloads |
+| `CLIPBOARD_CHUNK_BYTES` | 16 KB | Wire chunk size for streamed payloads (receivers accept any size) |
 | `MAX_CLIPBOARD_BYTES` | 32 MB | Larger payloads are skipped, not truncated |
 
-Sending uses `try_send` on the bulk lane rather than awaiting capacity: a full
-lane means that peer is already behind, and dropping a payload a newer copy
-will supersede beats stalling the coordinator.
+Handing a copy to the writers never blocks the coordinator: it replaces a
+slot and wakes the writer task.
 
 ### Reassembly and untrusted input
 

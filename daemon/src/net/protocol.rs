@@ -14,10 +14,12 @@ pub const MAX_CLIPBOARD_BYTES: usize = 32 * 1024 * 1024;
 /// three-message cost of the chunked path.
 pub const CLIPBOARD_INLINE_MAX: usize = 32 * 1024;
 
-/// Wire chunk size for streamed clipboard payloads. Small enough that a
-/// latency-critical message queued behind a chunk waits well under a
-/// millisecond on a LAN, large enough that per-frame overhead stays noise.
-pub const CLIPBOARD_CHUNK_BYTES: usize = 64 * 1024;
+/// Wire chunk size for streamed clipboard payloads. The writer re-checks the
+/// priority lane between frames, so this bounds how long a handoff or
+/// keystroke can wait behind clipboard data: 16 KiB is ~1.3 ms at 100 Mbit/s
+/// Wi-Fi (behind 64 KiB chunks a handoff was measured written 13 ms late). Per-frame overhead is
+/// still noise. Receivers accept any chunk size, so this is not a wire change.
+pub const CLIPBOARD_CHUNK_BYTES: usize = 16 * 1024;
 
 /// Clipboard content that can be text or a PNG-compressed image.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,32 +218,82 @@ impl WireMessage {
 /// `ClipboardChunk`s. Returns `None` if the payload exceeds
 /// `MAX_CLIPBOARD_BYTES`.
 pub fn clipboard_messages(content: &ClipboardContent, id: u64) -> Option<Vec<WireMessage>> {
-    let len = content.byte_len();
-    if len > MAX_CLIPBOARD_BYTES {
+    if content.byte_len() > MAX_CLIPBOARD_BYTES {
         return None;
     }
-    if len <= CLIPBOARD_INLINE_MAX {
-        return Some(vec![WireMessage::ClipboardUpdate { content: content.clone() }]);
+    Some(ClipboardFrames::new(std::sync::Arc::new(content.clone()), id).collect())
+}
+
+/// The frames of one clipboard payload, produced lazily — so a sender can cut
+/// them as it goes, stop between any two, and never hold a second copy of a
+/// multi-megabyte payload in a queue.
+pub struct ClipboardFrames {
+    id: u64,
+    content: std::sync::Arc<ClipboardContent>,
+    offset: usize,
+    seq: u32,
+    begun: bool,
+    done: bool,
+}
+
+impl ClipboardFrames {
+    pub fn new(content: std::sync::Arc<ClipboardContent>, id: u64) -> Self {
+        Self { id, content, offset: 0, seq: 0, begun: false, done: false }
     }
 
-    let payload = content.payload();
-    let mut msgs = Vec::with_capacity(2 + len / CLIPBOARD_CHUNK_BYTES);
-    msgs.push(WireMessage::ClipboardBegin {
-        id,
-        kind: content.kind(),
-        total_bytes: len as u64,
-    });
-    let chunks: Vec<&[u8]> = payload.chunks(CLIPBOARD_CHUNK_BYTES).collect();
-    let last_idx = chunks.len() - 1;
-    for (seq, chunk) in chunks.into_iter().enumerate() {
-        msgs.push(WireMessage::ClipboardChunk {
-            id,
-            seq: seq as u32,
-            data: chunk.to_vec(),
-            last: seq == last_idx,
-        });
+    pub fn id(&self) -> u64 {
+        self.id
     }
-    Some(msgs)
+
+    pub fn content(&self) -> &ClipboardContent {
+        &self.content
+    }
+
+    /// Whether any frame has been produced yet.
+    pub fn started(&self) -> bool {
+        self.begun
+    }
+
+    /// Payload bytes not yet produced.
+    pub fn remaining(&self) -> usize {
+        if self.done { 0 } else { self.content.byte_len() - self.offset }
+    }
+}
+
+impl Iterator for ClipboardFrames {
+    type Item = WireMessage;
+
+    fn next(&mut self) -> Option<WireMessage> {
+        if self.done {
+            return None;
+        }
+        let payload = self.content.payload();
+        if payload.len() <= CLIPBOARD_INLINE_MAX {
+            self.begun = true;
+            self.done = true;
+            return Some(WireMessage::ClipboardUpdate { content: (*self.content).clone() });
+        }
+        if !self.begun {
+            self.begun = true;
+            return Some(WireMessage::ClipboardBegin {
+                id: self.id,
+                kind: self.content.kind(),
+                total_bytes: payload.len() as u64,
+            });
+        }
+        let end = (self.offset + CLIPBOARD_CHUNK_BYTES).min(payload.len());
+        let last = end == payload.len();
+        let frame = WireMessage::ClipboardChunk {
+            id: self.id,
+            seq: self.seq,
+            data: payload[self.offset..end].to_vec(),
+            last,
+        };
+        self.offset = end;
+        self.seq += 1;
+        self.done = last;
+        Some(frame)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -602,8 +654,8 @@ mod tests {
         let content = ClipboardContent::Image { png_data: png.clone(), width: 640, height: 480 };
         let msgs = clipboard_messages(&content, 7).unwrap();
 
-        // Begin + ceil(200000 / 65536) = 4 chunks.
-        assert_eq!(msgs.len(), 1 + 4);
+        // Begin + one message per chunk.
+        assert_eq!(msgs.len(), 1 + png.len().div_ceil(CLIPBOARD_CHUNK_BYTES));
         let kind = match &msgs[0] {
             WireMessage::ClipboardBegin { id, kind, total_bytes } => {
                 assert_eq!(*id, 7);

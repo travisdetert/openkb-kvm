@@ -4,31 +4,28 @@ use std::time::Duration;
 use tracing::warn;
 
 type CGError = i32;
-type CGDisplayFadeReservationToken = u32;
-type CGDisplayFadeInterval = f32;
-type CGDisplayBlendFraction = f32;
 
 const CG_ERROR_SUCCESS: CGError = 0;
-const CG_DISPLAY_FADE_RESERVATION_INVALID_TOKEN: CGDisplayFadeReservationToken = 0;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
-    fn CGAcquireDisplayFadeReservation(
-        seconds: CGDisplayFadeInterval,
-        token: *mut CGDisplayFadeReservationToken,
-    ) -> CGError;
-    fn CGDisplayFade(
-        token: CGDisplayFadeReservationToken,
-        duration: CGDisplayFadeInterval,
-        start_blend: CGDisplayBlendFraction,
-        end_blend: CGDisplayBlendFraction,
-        red: f32,
-        green: f32,
-        blue: f32,
-        synchronous: i32,
-    ) -> CGError;
-    fn CGReleaseDisplayFadeReservation(token: CGDisplayFadeReservationToken) -> CGError;
     fn CGCursorIsVisible() -> u32;
+    fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> CGError;
+    fn CGGetDisplayTransferByTable(
+        display: u32,
+        capacity: u32,
+        red: *mut f32,
+        green: *mut f32,
+        blue: *mut f32,
+        sample_count: *mut u32,
+    ) -> CGError;
+    fn CGSetDisplayTransferByTable(
+        display: u32,
+        table_size: u32,
+        red: *const f32,
+        green: *const f32,
+        blue: *const f32,
+    ) -> CGError;
 }
 
 // CGSSetCursorScale lives in the private SkyLight framework — load via dlopen.
@@ -61,33 +58,108 @@ unsafe fn set_cursor_scale(scale: f32) -> bool {
     true
 }
 
-/// Brief white screen flash to signal focus arrival.
+/// One display's gamma tables, as found before a flash.
+struct Gamma {
+    display: u32,
+    red: Vec<f32>,
+    green: Vec<f32>,
+    blue: Vec<f32>,
+}
+
+impl Gamma {
+    /// Every active display's current tables. Displays that will not report
+    /// one are skipped (they simply do not flash).
+    fn capture_all() -> Vec<Gamma> {
+        let mut ids = [0u32; 16];
+        let mut n = 0u32;
+        if unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n) } != CG_ERROR_SUCCESS {
+            return Vec::new();
+        }
+        ids[..n as usize]
+            .iter()
+            .filter_map(|&display| {
+                const CAP: usize = 1024;
+                let (mut r, mut g, mut b) = (vec![0f32; CAP], vec![0f32; CAP], vec![0f32; CAP]);
+                let mut count = 0u32;
+                let err = unsafe {
+                    CGGetDisplayTransferByTable(
+                        display, CAP as u32, r.as_mut_ptr(), g.as_mut_ptr(), b.as_mut_ptr(), &mut count,
+                    )
+                };
+                if err != CG_ERROR_SUCCESS || count == 0 {
+                    return None;
+                }
+                for t in [&mut r, &mut g, &mut b] {
+                    t.truncate(count as usize);
+                }
+                Some(Gamma { display, red: r, green: g, blue: b })
+            })
+            .collect()
+    }
+
+    /// Blend this display's tables `amount` of the way towards white.
+    fn whiten(&self, amount: f32) {
+        let lift = |t: &[f32]| t.iter().map(|v| v + (1.0 - v) * amount).collect::<Vec<f32>>();
+        let (r, g, b) = (lift(&self.red), lift(&self.green), lift(&self.blue));
+        unsafe {
+            CGSetDisplayTransferByTable(self.display, r.len() as u32, r.as_ptr(), g.as_ptr(), b.as_ptr());
+        }
+    }
+
+    /// Put back exactly what was there — Night Shift, calibration and all.
+    fn restore(&self) {
+        unsafe {
+            CGSetDisplayTransferByTable(
+                self.display,
+                self.red.len() as u32,
+                self.red.as_ptr(),
+                self.green.as_ptr(),
+                self.blue.as_ptr(),
+            );
+        }
+    }
+}
+
+/// White pulses on every display, each `(rise_ms, peak, fall_ms)`, with
+/// `gap_ms` between pulses. Drawn by stepping the gamma tables each frame.
+///
+/// This replaced `CGDisplayFade`, which newer macOS rejects (error 1006 on
+/// macOS 26: no flash at all) and which first needs a fade reservation. The
+/// gamma table takes effect on the next refresh, so the flash starts in the
+/// same frame as the cursor that was placed just before it. Returns false if
+/// no display would take a gamma table.
+fn gamma_pulses(pulses: &[(u64, f32, u64)], gap_ms: u64) -> bool {
+    let displays = Gamma::capture_all();
+    if displays.is_empty() {
+        return false;
+    }
+    const FRAME: Duration = Duration::from_millis(8);
+    let set = |a: f32| displays.iter().for_each(|d| d.whiten(a));
+    crate::timing::mark("flash_start", format_args!("displays={}", displays.len()));
+    for (i, &(rise_ms, peak, fall_ms)) in pulses.iter().enumerate() {
+        if i > 0 {
+            thread::sleep(Duration::from_millis(gap_ms));
+        }
+        let rise = (rise_ms / 8).max(1);
+        for step in 1..=rise {
+            set(peak * step as f32 / rise as f32);
+            thread::sleep(FRAME);
+        }
+        let fall = (fall_ms / 8).max(1);
+        for step in (0..fall).rev() {
+            set(peak * step as f32 / fall as f32);
+            thread::sleep(FRAME);
+        }
+    }
+    displays.iter().for_each(Gamma::restore);
+    true
+}
+
+/// Brief white screen flash to signal focus arrival. Returns immediately.
 pub fn flash_screen() {
     thread::spawn(|| {
-        unsafe {
-            let mut token: CGDisplayFadeReservationToken = CG_DISPLAY_FADE_RESERVATION_INVALID_TOKEN;
-            let err = CGAcquireDisplayFadeReservation(2.0, &mut token);
-            if err != CG_ERROR_SUCCESS || token == CG_DISPLAY_FADE_RESERVATION_INVALID_TOKEN {
-                warn!("Failed to acquire display fade reservation: {}", err);
-                return;
-            }
-            crate::timing::mark("flash_start", format_args!(""));
-
-            // Fade in: transparent → translucent white
-            let err = CGDisplayFade(token, 0.1, 0.0, 0.15, 1.0, 1.0, 1.0, 1);
-            if err != CG_ERROR_SUCCESS {
-                warn!("CGDisplayFade (in) failed: {}", err);
-                CGReleaseDisplayFadeReservation(token);
-                return;
-            }
-
-            // Fade out: translucent white → transparent
-            let err = CGDisplayFade(token, 0.15, 0.15, 0.0, 1.0, 1.0, 1.0, 1);
-            if err != CG_ERROR_SUCCESS {
-                warn!("CGDisplayFade (out) failed: {}", err);
-            }
-
-            CGReleaseDisplayFadeReservation(token);
+        if !gamma_pulses(&[(100, 0.15, 150)], 0) {
+            warn!("No display accepted a gamma table; no arrival flash");
         }
     });
 }
@@ -117,32 +189,10 @@ pub fn enlarge_cursor_briefly() {
 /// at any particular one. A double pulse reads as a signal rather than as a
 /// rendering glitch.
 pub fn locate_flash() {
-    thread::spawn(|| unsafe {
-        let mut token: CGDisplayFadeReservationToken = CG_DISPLAY_FADE_RESERVATION_INVALID_TOKEN;
-        let err = CGAcquireDisplayFadeReservation(2.0, &mut token);
-        if err != CG_ERROR_SUCCESS || token == CG_DISPLAY_FADE_RESERVATION_INVALID_TOKEN {
-            warn!("Failed to acquire display fade reservation: {}", err);
-            return;
+    thread::spawn(|| {
+        if !gamma_pulses(&[(60, 0.6, 120), (60, 0.6, 120)], 90) {
+            warn!("No display accepted a gamma table; no locate flash");
         }
-
-        const PEAK_BLEND: f32 = 0.6;
-        for pulse in 0..2 {
-            if pulse > 0 {
-                thread::sleep(Duration::from_millis(90));
-            }
-            let err = CGDisplayFade(token, 0.06, 0.0, PEAK_BLEND, 1.0, 1.0, 1.0, 1);
-            if err != CG_ERROR_SUCCESS {
-                warn!("CGDisplayFade (locate in) failed: {}", err);
-                break;
-            }
-            let err = CGDisplayFade(token, 0.12, PEAK_BLEND, 0.0, 1.0, 1.0, 1.0, 1);
-            if err != CG_ERROR_SUCCESS {
-                warn!("CGDisplayFade (locate out) failed: {}", err);
-                break;
-            }
-        }
-
-        CGReleaseDisplayFadeReservation(token);
     });
 }
 

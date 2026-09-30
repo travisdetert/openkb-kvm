@@ -5,14 +5,16 @@ use std::time::Instant;
 use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use std::sync::Arc;
+
+use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 use tokio_util::codec::Framed;
 use tracing::{error, info, warn};
 
 use super::codec::MessageCodec;
 use crate::input::translate::PeerOs;
-use super::protocol::WireMessage;
+use super::protocol::{ClipboardContent, ClipboardFrames, WireMessage};
 
 /// TLS-wrapped stream that can be either a client or server TLS connection.
 pub enum PeerStream {
@@ -145,20 +147,92 @@ pub struct PeerConnectionHandle {
     _writer_task: JoinHandle<()>,
 }
 
-/// Two-lane sender to a peer.
+/// Sender to a peer, with three sources the writer task drains in strict order.
 ///
-/// Everything the user can feel — input, focus handoff, heartbeat — goes down
-/// the priority lane. Bulk payloads (clipboard images, file chunks) go down the
-/// bulk lane, and the writer task always drains priority first. Without this,
-/// a multi-megabyte clipboard image queued just before an edge crossing would
-/// delay every keystroke behind it.
+/// 1. **Priority** — everything the user can feel: input, focus handoff,
+///    heartbeat. Always written first.
+/// 2. **Clipboard** — at most one job, the latest copy. The writer cuts it into
+///    `CLIPBOARD_CHUNK_BYTES` frames as it goes and checks priority between
+///    every frame; a newer copy replaces the job mid-stream, which cancels the
+///    old transfer (its `ClipboardBegin` supersedes the partial one on the
+///    peer).
+/// 3. **Bulk** — file-transfer frames.
+///
+/// Clipboard and bulk also pause for a moment after a handoff (`hold_bulk`),
+/// so nothing large is in the way while the cursor is arriving. Together with
+/// the small unsent-bytes cap on the socket (`limit_unsent`), a handoff never
+/// waits behind more than a few kilobytes of anything.
 #[derive(Clone)]
 pub struct PeerWriter {
     prio_tx: mpsc::Sender<WireMessage>,
     bulk_tx: mpsc::Sender<WireMessage>,
+    slot: Arc<BulkSlot>,
+}
+
+/// Shared between a `PeerWriter` and its writer task.
+#[derive(Default)]
+struct BulkSlot {
+    clipboard: std::sync::Mutex<Option<ClipboardJob>>,
+    hold_until: std::sync::Mutex<Option<Instant>>,
+    wake: Notify,
+}
+
+/// A clipboard payload being streamed to one peer.
+struct ClipboardJob {
+    frames: ClipboardFrames,
+    queued_at: Instant,
+}
+
+impl BulkSlot {
+    /// Time left in a post-handoff hold, if any.
+    fn held_for(&self) -> Option<std::time::Duration> {
+        let until = (*self.hold_until.lock().unwrap())?;
+        until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+    }
+
+    /// The next frame of the clipboard job, clearing the job after its last.
+    fn next_clipboard_frame(&self, peer: &str) -> Option<WireMessage> {
+        let mut slot = self.clipboard.lock().unwrap();
+        let job = slot.as_mut()?;
+        let frame = job.frames.next();
+        if job.frames.remaining() == 0 {
+            crate::timing::mark("clipboard_sent", format_args!(
+                "to={} bytes={} took_ms={}",
+                peer, job.frames.content().byte_len(), job.queued_at.elapsed().as_millis(),
+            ));
+            *slot = None;
+        }
+        frame
+    }
+
+    /// Payload bytes of the clipboard job not yet written.
+    fn clipboard_in_flight(&self) -> usize {
+        self.clipboard.lock().unwrap().as_ref().map_or(0, |j| j.frames.remaining())
+    }
 }
 
 impl PeerWriter {
+    /// Stream clipboard content to the peer in the background, replacing (and
+    /// so cancelling) any clipboard transfer still in flight. Never blocks.
+    pub fn send_clipboard(&self, content: Arc<ClipboardContent>, id: u64) {
+        let mut slot = self.slot.clipboard.lock().unwrap();
+        if let Some(old) = slot.as_ref().filter(|j| j.frames.started()) {
+            crate::timing::mark("clipboard_superseded", format_args!(
+                "id={} unsent_bytes={} of={}",
+                old.frames.id(), old.frames.remaining(), old.frames.content().byte_len(),
+            ));
+        }
+        *slot = Some(ClipboardJob { frames: ClipboardFrames::new(content, id), queued_at: Instant::now() });
+        drop(slot);
+        self.slot.wake.notify_one();
+    }
+
+    /// Hold clipboard and bulk frames back for `d` — used right after a focus
+    /// handoff, while the cursor is arriving. Priority traffic is unaffected.
+    pub fn hold_bulk(&self, d: std::time::Duration) {
+        *self.slot.hold_until.lock().unwrap() = Some(Instant::now() + d);
+    }
+
     pub async fn send(&self, msg: WireMessage) -> Result<(), mpsc::error::SendError<WireMessage>> {
         if msg.is_latency_critical() {
             self.prio_tx.send(msg).await
@@ -175,6 +249,46 @@ impl PeerWriter {
         self.bulk_tx.try_send(msg)
     }
 }
+
+/// Cap the bytes a peer socket may hold unsent in the kernel.
+///
+/// The writer already puts priority frames first, but only among frames it has
+/// not written yet. Once bulk data sits in the kernel's send buffer — which
+/// auto-tunes to megabytes — a keystroke or handoff written after it waits for
+/// all of it to drain. `TCP_NOTSENT_LOWAT` keeps that backlog to a few
+/// kilobytes, so priority frames overtake bulk at the socket as well. The
+/// writer simply waits for room; throughput on a LAN is unaffected.
+pub fn limit_unsent(stream: &TcpStream) {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::fd::AsRawFd;
+        #[cfg(target_os = "macos")]
+        const TCP_NOTSENT_LOWAT: libc::c_int = 0x201;
+        #[cfg(target_os = "linux")]
+        const TCP_NOTSENT_LOWAT: libc::c_int = 25;
+        let bytes: libc::c_int = UNSENT_LIMIT_BYTES as libc::c_int;
+        let rc = unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                TCP_NOTSENT_LOWAT,
+                &bytes as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if rc != 0 {
+            warn!("Could not limit unsent bytes on peer socket: {}", std::io::Error::last_os_error());
+        }
+    }
+    // Windows has no equivalent option; the priority ordering still applies
+    // to every frame not yet written.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = stream;
+}
+
+/// Unsent bytes a peer socket may hold (see `limit_unsent`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const UNSENT_LIMIT_BYTES: usize = 16 * 1024;
 
 impl PeerConnectionHandle {
     /// Spawn reader/writer tasks for a framed TLS connection that has already
@@ -195,7 +309,8 @@ impl PeerConnectionHandle {
         // deep enough to hold a full chunked clipboard image in flight.
         let (prio_tx, mut prio_rx) = mpsc::channel::<WireMessage>(1024);
         let (bulk_tx, mut bulk_rx) = mpsc::channel::<WireMessage>(1024);
-        let write_tx = PeerWriter { prio_tx, bulk_tx };
+        let slot = Arc::new(BulkSlot::default());
+        let write_tx = PeerWriter { prio_tx, bulk_tx, slot: slot.clone() };
 
         // Reader task: decode messages from peer → coordinator.
         let reader_machine_id = machine_id.clone();
@@ -241,14 +356,33 @@ impl PeerConnectionHandle {
         let writer_machine_id = machine_id.clone();
         let _writer_task = tokio::spawn(async move {
             loop {
-                // `biased` makes this a strict priority drain rather than a
-                // random pick: bulk is only considered when priority is empty,
-                // and it is re-checked between every single bulk frame.
-                let msg = tokio::select! {
-                    biased;
-                    Some(msg) = prio_rx.recv() => msg,
-                    Some(msg) = bulk_rx.recv() => msg,
-                    else => break,
+                // Strict order, re-decided before every single frame: priority,
+                // then (unless held after a handoff) the clipboard job, then
+                // file-transfer bulk.
+                let held = slot.held_for();
+                let next = match prio_rx.try_recv() {
+                    Ok(msg) => Some(msg),
+                    Err(_) if held.is_some() => None,
+                    Err(_) => slot
+                        .next_clipboard_frame(&writer_machine_id)
+                        .or_else(|| bulk_rx.try_recv().ok()),
+                };
+                let msg = match next {
+                    Some(msg) => msg,
+                    // Nothing ready: sleep until something is.
+                    None => tokio::select! {
+                        biased;
+                        msg = prio_rx.recv() => match msg {
+                            Some(msg) => msg,
+                            None => break,
+                        },
+                        _ = tokio::time::sleep(held.unwrap_or_default()), if held.is_some() => continue,
+                        _ = slot.wake.notified(), if held.is_none() => continue,
+                        msg = bulk_rx.recv(), if held.is_none() => match msg {
+                            Some(msg) => msg,
+                            None => break,
+                        },
+                    },
                 };
                 let is_enter = matches!(msg, WireMessage::FocusEnter { .. });
                 if let Err(e) = sink.send(msg).await {
@@ -257,7 +391,9 @@ impl PeerConnectionHandle {
                 }
                 if is_enter {
                     crate::timing::mark("enter_written", format_args!(
-                        "to={} bulk_waiting={}", writer_machine_id, bulk_rx.len(),
+                        "to={} clipboard_in_flight={}",
+                        writer_machine_id,
+                        slot.clipboard_in_flight(),
                     ));
                 }
             }
@@ -296,5 +432,60 @@ impl Drop for PeerConnectionHandle {
     fn drop(&mut self) {
         self._reader_task.abort();
         self._writer_task.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::protocol::{CLIPBOARD_CHUNK_BYTES, CLIPBOARD_INLINE_MAX};
+
+    fn big_text(fill: char, len: usize) -> Arc<ClipboardContent> {
+        Arc::new(ClipboardContent::Text(std::iter::repeat(fill).take(len).collect()))
+    }
+
+    fn writer() -> (PeerWriter, mpsc::Receiver<WireMessage>, mpsc::Receiver<WireMessage>) {
+        let (prio_tx, prio_rx) = mpsc::channel(8);
+        let (bulk_tx, bulk_rx) = mpsc::channel(8);
+        (PeerWriter { prio_tx, bulk_tx, slot: Arc::new(BulkSlot::default()) }, prio_rx, bulk_rx)
+    }
+
+    #[test]
+    fn a_newer_copy_cancels_the_transfer_in_flight() {
+        let (w, _p, _b) = writer();
+        w.send_clipboard(big_text('a', CLIPBOARD_CHUNK_BYTES * 4), 1);
+        // Begin + one chunk of the first copy go out...
+        assert!(matches!(w.slot.next_clipboard_frame("peer"), Some(WireMessage::ClipboardBegin { id: 1, .. })));
+        assert!(matches!(w.slot.next_clipboard_frame("peer"), Some(WireMessage::ClipboardChunk { id: 1, seq: 0, .. })));
+        // ...then a new copy replaces it: the next frame starts the new stream,
+        // and nothing more of the old one is ever sent.
+        w.send_clipboard(big_text('b', CLIPBOARD_CHUNK_BYTES * 3), 2);
+        let mut ids = Vec::new();
+        while let Some(frame) = w.slot.next_clipboard_frame("peer") {
+            match frame {
+                WireMessage::ClipboardBegin { id, .. } | WireMessage::ClipboardChunk { id, .. } => ids.push(id),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(ids, vec![2, 2, 2, 2], "Begin + 3 chunks of the new copy only");
+    }
+
+    #[test]
+    fn small_copies_go_inline_and_the_job_clears() {
+        let (w, _p, _b) = writer();
+        w.send_clipboard(big_text('x', CLIPBOARD_INLINE_MAX), 3);
+        assert!(matches!(w.slot.next_clipboard_frame("peer"), Some(WireMessage::ClipboardUpdate { .. })));
+        assert!(w.slot.next_clipboard_frame("peer").is_none());
+        assert_eq!(w.slot.clipboard_in_flight(), 0);
+    }
+
+    #[test]
+    fn a_handoff_hold_expires() {
+        let (w, _p, _b) = writer();
+        assert!(w.slot.held_for().is_none());
+        w.hold_bulk(std::time::Duration::from_millis(50));
+        assert!(w.slot.held_for().is_some());
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert!(w.slot.held_for().is_none());
     }
 }

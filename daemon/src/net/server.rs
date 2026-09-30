@@ -117,6 +117,7 @@ impl PeerServer {
             let (stream, addr) = listener.accept().await?;
             let addr = normalize_peer_addr(addr);
             stream.set_nodelay(true)?;
+            super::connection::limit_unsent(&stream);
             info!("Incoming peer connection from {}", addr);
 
             let acceptor = self.tls_acceptor.clone();

@@ -32,7 +32,7 @@ use ipc::IpcServer;
 use net::connection::{PeerConnectionHandle, PeerEvent};
 use onboarding::{failures, kinds, Recorder};
 use clipboard::ClipboardReassembly;
-use net::protocol::{clipboard_messages, ClipboardContent, WireMessage};
+use net::protocol::{ClipboardContent, WireMessage};
 use input::shake::ShakeDetector;
 use input::translate::{self, PeerOs};
 use net::server::PeerServer;
@@ -140,35 +140,34 @@ fn peer_trusted(
 }
 
 
-/// Queue clipboard content to one peer, chunked when it is large enough to
-/// matter.
+/// How long after a focus arrival the local-reclaim detector is armed. The warp
+/// and grab release that place the arriving cursor produce local mouse events;
+/// they must drain first or they read as the local user taking over.
+const RECLAIM_ARM_DELAY: Duration = Duration::from_millis(100);
+
+/// How long clipboard and file data to a peer pause after focus moves to it, so
+/// nothing bulky competes with the cursor arriving there.
+const HANDOFF_BULK_HOLD: Duration = Duration::from_millis(250);
+
+/// Stream clipboard content to one peer in the background.
 ///
-/// Deliberately non-blocking. It rides the connection's bulk lane, so it can
-/// never delay input, and it uses `try_send` rather than awaiting capacity: a
-/// full bulk lane means that peer is already behind, and dropping a clipboard
-/// payload that a newer copy will supersede is better than stalling the
-/// coordinator on it.
-fn send_clipboard(handle: &PeerConnectionHandle, content: &ClipboardContent, stream_id: u64) {
-    let Some(messages) = clipboard_messages(content, stream_id) else {
+/// Never blocks and never delays input: the connection writer sends it in small
+/// chunks only when nothing latency-critical is waiting, pauses it right after a
+/// handoff, and a newer copy replaces it mid-transfer (see `PeerWriter`). The
+/// content is shared, not copied, across peers.
+fn send_clipboard(handle: &PeerConnectionHandle, content: &std::sync::Arc<ClipboardContent>, stream_id: u64) {
+    if content.byte_len() > net::protocol::MAX_CLIPBOARD_BYTES {
         debug!(
             "Clipboard payload of {} bytes is over the share limit; not sending to {}",
             content.byte_len(),
             handle.machine_id
         );
         return;
-    };
-    crate::timing::mark("clipboard_queued", format_args!(
-        "to={} bytes={} frames={}", handle.machine_id, content.byte_len(), messages.len(),
-    ));
-    for message in messages {
-        if handle.write_tx.try_send_bulk(message).is_err() {
-            debug!(
-                "Bulk lane to {} is full; dropping this clipboard update",
-                handle.machine_id
-            );
-            return;
-        }
     }
+    crate::timing::mark("clipboard_queued", format_args!(
+        "to={} bytes={}", handle.machine_id, content.byte_len(),
+    ));
+    handle.write_tx.send_clipboard(content.clone(), stream_id);
 }
 
 /// Apply clipboard content received from a peer, then relay it to the rest of
@@ -420,6 +419,8 @@ async fn main() -> Result<()> {
     let mut clocks: HashMap<String, timing::ClockEstimate> = HashMap::new();
     // Timing: set on FocusEnter, cleared by the first injected pointer move.
     let mut first_move_pending = false;
+    // When to arm local-reclaim detection after focus arrives from a peer.
+    let mut arm_reclaim_at: Option<Instant> = None;
     let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
     // Partially-received chunked clipboard payloads, keyed by sending peer.
     let mut clipboard_streams: HashMap<String, ClipboardReassembly> = HashMap::new();
@@ -515,6 +516,7 @@ async fn main() -> Result<()> {
                             if controlled_by.as_ref() == Some(&machine_id) {
                                 controlled_by = None;
                                 platform.set_receiving_remote(false);
+                                arm_reclaim_at = None;
                             }
                             peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id }).await;
@@ -812,6 +814,7 @@ async fn main() -> Result<()> {
                             if controlled_by.as_ref() == Some(&machine_id) {
                                 controlled_by = None;
                                 platform.set_receiving_remote(false);
+                                arm_reclaim_at = None;
                             }
                             if let FocusState::Remote(ref id) = focus {
                                 if id == &machine_id {
@@ -926,7 +929,7 @@ async fn main() -> Result<()> {
                         if let Some(content) = platform.current_clipboard() {
                             if let Some(handle) = connections.get(&machine_id) {
                                 clipboard_stream_id += 1;
-                                send_clipboard(handle, &content, clipboard_stream_id);
+                                send_clipboard(handle, &std::sync::Arc::new(content), clipboard_stream_id);
                             }
                         }
 
@@ -1071,6 +1074,7 @@ async fn main() -> Result<()> {
                             if controlled_by.as_ref() == Some(&machine_id) {
                                 controlled_by = None;
                                 platform.set_receiving_remote(false);
+                                arm_reclaim_at = None;
                             }
 
                             // Clean up file transfers for this peer.
@@ -1178,34 +1182,35 @@ async fn main() -> Result<()> {
                                     warn!("Ignoring FocusEnter from untrusted peer {}", machine_id);
                                     continue;
                                 }
-                                info!("FocusEnter from {} at ({}, {})", machine_id, x, y);
                                 timing::mark("enter_handled", format_args!(
                                     "from={} peer_clock_offset_ms={}",
                                     machine_id,
                                     clocks.get(&machine_id).and_then(|c| c.offset_ms())
                                         .map_or("unknown".to_string(), |o| o.to_string()),
                                 ));
-                                // No clipboard work here by design — the clipboard is already
-                                // in sync, and this is the most latency-sensitive moment in
-                                // the app.
-                                // Peer is sending us focus - we become the active machine.
-                                set_focus!(focus, FocusState::Local, broadcast_tx);
-                                controlled_by = Some(machine_id.clone());
-                                // Warp cursor and release grab BEFORE enabling reclaim detection.
-                                // The warp generates a mouse event that would falsely trigger
-                                // reclaim if receiving_remote were already set.
+                                // The cursor first, and the flash in the same instant: nothing
+                                // may run between deciding the handoff and drawing the pointer
+                                // (no clipboard work, no waiting, no UI notification). The
+                                // flash runs on its own thread; `on_focus_arrived` returns at
+                                // once.
                                 let _ = platform.warp_cursor(x, y);
                                 let _ = platform.release();
+                                platform.on_focus_arrived();
                                 timing::mark("cursor_placed", format_args!("x={} y={}", x, y));
                                 platform.watch_cursor_arrival(x, y);
                                 first_move_pending = true;
+                                controlled_by = Some(machine_id.clone());
                                 last_edge_transition = Instant::now();
-                                // Delay to let warp + release mouse events drain through
-                                // the event tap before arming reclaim detection.
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                                platform.set_receiving_remote(true);
-                                platform.on_focus_arrived();
-                                info!("Focus received from {} - now controlling locally (controlled_by set)", machine_id);
+                                // Reclaim detection is armed shortly after, not now: the warp
+                                // and release produce local mouse events that would read as
+                                // the local user taking over. That delay used to be a sleep
+                                // right here, which froze the whole coordinator — forwarded
+                                // moves included — for 100 ms after every arrival. It is now
+                                // a deadline, checked on the 16 ms tick.
+                                arm_reclaim_at = Some(Instant::now() + RECLAIM_ARM_DELAY);
+                                // Peer is sending us focus - we become the active machine.
+                                set_focus!(focus, FocusState::Local, broadcast_tx);
+                                info!("Focus received from {} at ({}, {}) - now controlling locally", machine_id, x, y);
                             }
                             WireMessage::FocusReclaim => {
                                 info!("FocusReclaim from {} - local user reclaimed input", machine_id);
@@ -1738,15 +1743,18 @@ async fn main() -> Result<()> {
                                             if !settling && next == config.machine_id =>
                                         {
                                             timing::mark("remote_exit", format_args!("from={} to=local", target_id));
-                                            info!("Remote cursor left {} at ({}, {}) — focus returns here at ({}, {})",
-                                                target_id, remote_cursor_x, remote_cursor_y, x, y);
-                                            set_focus!(focus, FocusState::Local, broadcast_tx);
+                                            let left = target_id.clone();
+                                            // Cursor, then flash in the same instant — before any
+                                            // logging or UI notification.
                                             let _ = platform.release();
                                             let _ = platform.warp_cursor(x, y);
+                                            platform.on_focus_arrived();
                                             timing::mark("cursor_placed", format_args!("x={} y={}", x, y));
                                             platform.watch_cursor_arrival(x, y);
                                             last_edge_transition = Instant::now();
-                                            platform.on_focus_arrived();
+                                            info!("Remote cursor left {} at ({}, {}) — focus returns here at ({}, {})",
+                                                left, remote_cursor_x, remote_cursor_y, x, y);
+                                            set_focus!(focus, FocusState::Local, broadcast_tx);
                                             info!("Focus returned to local (cursor exited remote screen)");
                                             continue;
                                         }
@@ -1768,6 +1776,7 @@ async fn main() -> Result<()> {
                                                 }
                                             }
                                             if let Some(handle) = connections.get(&next) {
+                                                handle.write_tx.hold_bulk(HANDOFF_BULK_HOLD);
                                                 let _ = handle.send(WireMessage::FocusEnter { x, y }).await;
                                                 timing::mark("enter_queued", format_args!("to={}", next));
                                             }
@@ -1823,6 +1832,7 @@ async fn main() -> Result<()> {
                             }
                             controlled_by = None;
                             platform.set_receiving_remote(false);
+                            arm_reclaim_at = None;
                             last_edge_transition = Instant::now();
                         }
                     }
@@ -1833,6 +1843,7 @@ async fn main() -> Result<()> {
                             connections.len()
                         );
                         clipboard_stream_id += 1;
+                        let content = std::sync::Arc::new(content);
                         for handle in connections.values() {
                             send_clipboard(handle, &content, clipboard_stream_id);
                         }
@@ -1842,6 +1853,12 @@ async fn main() -> Result<()> {
 
             // Edge detection polling + cursor keep-hidden.
             _ = edge_check_interval.tick() => {
+                if arm_reclaim_at.is_some_and(|at| Instant::now() >= at) {
+                    arm_reclaim_at = None;
+                    if controlled_by.is_some() {
+                        platform.set_receiving_remote(true);
+                    }
+                }
                 // While focus is remote, keep the cursor hidden every tick.
                 // The platform adapter handles OS-specific behavior (e.g., macOS
                 // re-shows cursor after CGWarp, so it needs periodic re-hide).
@@ -1929,6 +1946,7 @@ async fn main() -> Result<()> {
                                 set_focus!(focus, FocusState::Remote(hit.target_machine_id.clone()), broadcast_tx);
                                 controlled_by = None;
                                 platform.set_receiving_remote(false);
+                                arm_reclaim_at = None;
                                 last_edge_transition = Instant::now();
                                 // Track the virtual cursor position on the remote screen.
                                 remote_cursor_x = hit.entry_x;
@@ -1954,6 +1972,7 @@ async fn main() -> Result<()> {
                                         y: hit.entry_y,
                                     }).await {
                                         Ok(_) => {
+                                            handle.write_tx.hold_bulk(HANDOFF_BULK_HOLD);
                                             timing::mark("enter_queued", format_args!("to={}", hit.target_machine_id));
                                             info!("FocusEnter sent successfully to {}", hit.target_machine_id)
                                         }

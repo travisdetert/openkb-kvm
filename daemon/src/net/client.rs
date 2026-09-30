@@ -164,6 +164,7 @@ pub async fn connect_to_peer(
     let (stream, address) = connect_first(addresses).await?;
     let address = address.as_str();
     stream.set_nodelay(true)?;
+    super::connection::limit_unsent(&stream);
     info!("TCP connected to peer at {}", address);
 
     let handshake = handshake(

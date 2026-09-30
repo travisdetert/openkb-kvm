@@ -112,14 +112,15 @@ sequenceDiagram
     CoordA->>CoordA: Check debounce (250ms since last transition)
     CoordA->>CoordA: Release all modifier keys on remote
     CoordA->>Net: FocusEnter { x, y }
+    CoordA->>CoordA: hold clipboard/file data to B for 250 ms
     CoordA->>CoordA: focus = Remote(B)
     CoordA->>Cap: grab() — intercept all local input
     CoordA->>Inj: warp_cursor(center of local screen)
 
     Net->>CoordB: FocusEnter received
-    CoordB->>CoordB: controlled_by = Some(A)
-    CoordB->>Inj: warp_cursor(entry_x, entry_y)
-    CoordB->>CoordB: flash_screen() + enlarge_cursor()
+    CoordB->>Inj: warp_cursor(entry_x, entry_y) + show cursor
+    CoordB->>CoordB: flash_screen() + enlarge_cursor() (same instant, own thread)
+    CoordB->>CoordB: controlled_by = Some(A); arm reclaim in 100 ms (deadline, not a wait)
 
     loop While focus = Remote(B)
         Cap->>CoordA: InputEvent (keyboard/mouse)
@@ -136,6 +137,20 @@ sequenceDiagram
     CoordA->>Cap: release() — resume local input
     CoordA->>CoordA: flash_screen() + enlarge_cursor()
 ```
+
+**Arrival order is fixed: cursor, then flash, then everything else.** Nothing
+runs between the coordinator deciding the handoff and the pointer being placed
+and shown — no clipboard work, no UI notification, no waiting. The flash starts
+on its own thread in the same instant. Reclaim detection still needs the warp's
+own mouse events to drain first (Linux and Windows have no grace period for
+them), so it is armed 100 ms later by a deadline on the 16 ms tick. That delay
+used to be a `sleep` in the coordinator, which froze every forwarded move for
+100 ms after each arrival: measured, the first move landed at +105 ms, together
+with the flash. See [ADR 0015](adr/0015-handoff-arrives-first.md).
+
+Timing marks (`stage=` log lines from `daemon/src/timing.rs`) record each step
+of a crossing; `scripts/handoff-bench.py` drives crossings and
+`scripts/handoff-timeline.mjs` merges the machines' logs into one timeline.
 
 ### Modifier Key Release
 
@@ -458,7 +473,7 @@ the three conditions.
 
 | OS | Mechanism | Notes |
 |----|-----------|-------|
-| macOS | `CGDisplayFade` | Same API as the focus-arrival flash, at a much stronger blend (0.6), pulsed twice. Also enlarges the cursor. |
+| macOS | Gamma tables (`CGSetDisplayTransferByTable`) | Same mechanism as the focus-arrival flash, at a much stronger blend (0.6), pulsed twice. Each display's own tables are captured first and restored exactly (Night Shift, calibration). Replaced `CGDisplayFade`, which macOS 26 rejects (error 1006). Also enlarges the cursor. |
 | Windows | Layered `WS_EX_LAYERED` window over the virtual desktop | Click-through (`WS_EX_TRANSPARENT`), never activates (`WS_EX_NOACTIVATE`), hidden from alt-tab (`WS_EX_TOOLWINDOW`). Created and destroyed per flash. |
 | Linux/X11 | Override-redirect window, XFIXES empty input region | Translucent via a 32-bit ARGB visual when the server offers one; opaque fallback otherwise, which is why the pulses are short. |
 
