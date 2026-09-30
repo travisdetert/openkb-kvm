@@ -1,6 +1,6 @@
 //! Handoff timing marks — where the time goes when focus crosses a screen edge.
 //!
-//! Every mark is one `handoff` log line carrying wall-clock microseconds, so
+//! Every mark is one `stage=` log line carrying wall-clock microseconds, so
 //! lines from different machines can be merged into one timeline (after the
 //! per-peer clock offset each receiving side logs). `scripts/handoff-timeline.mjs`
 //! does the merging.
@@ -31,7 +31,9 @@ pub fn now_us() -> u64 {
 
 /// Log one timing mark. `detail` is free-form `key=value` text.
 pub fn mark(stage: &str, detail: std::fmt::Arguments<'_>) {
-    tracing::info!(target: "handoff", "t_us={} stage={} {}", now_us(), stage, detail);
+    // Default target (this module's path), so the app's RUST_LOG filter,
+    // `openkb_kvm_daemon=info`, lets it through.
+    tracing::info!("t_us={} stage={} {}", now_us(), stage, detail);
 }
 
 /// Estimate of a peer's clock offset (peer − local), from heartbeats.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Merge `handoff` timing marks from several machines' logs into one timeline
+// Merge timing marks (`stage=` lines) from several machines' logs into one timeline
 // per screen crossing, in milliseconds from the moment the edge was hit.
 //
 //   node scripts/handoff-timeline.mjs studio=/path/studio.log macbook2019=/path/mb.log
