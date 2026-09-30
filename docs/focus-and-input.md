@@ -261,6 +261,7 @@ trait InputCapture: Send {
 Source: `daemon/src/input/macos.rs`
 
 - Uses `CGEventTapCreate` to intercept system-level input events
+- **The tap callback never blocks.** macOS holds every click and keystroke on the machine while it runs, and disables a tap that is too slow ("disabled by timeout"; the daemon re-enables it). It hands events on with `try_send` — an event is dropped, and counted, if the coordinator is 1024 behind — and it does not log on hot paths. A `tap-health` thread reports timeouts, drops and the slowest callback every 5 s when there were any (`CGEventTap health …` in the log). It used `blocking_send`, and macbook2019 lost keyboard and mouse for seconds at a time
 - Requires the `foreign_types_shared::ForeignType` trait for `CGEvent::from_ptr`
 - Scroll events use raw FFI (`CGEventCreateScrollWheelEvent`) since the safe API doesn't expose scroll creation
 - `FlagsChanged` events (modifier-only key presses) are converted to `KeyDown`/`KeyUp` based on the modifier state delta
