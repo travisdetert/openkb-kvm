@@ -68,6 +68,19 @@ pub trait PlatformAdapter: Send {
     /// (x, y), from the window server's point of view. Returns immediately.
     fn watch_cursor_arrival(&self, _x: i32, _y: i32) {}
 
+    /// Put a promise for a peer's offered clipboard on the system clipboard, so
+    /// it is fetched only when something pastes it (ADR 0016). Returns false
+    /// where the platform cannot, and the caller fetches it at once instead.
+    fn promise_clipboard(
+        &self,
+        _peer: &str,
+        _id: u64,
+        _kind: crate::net::protocol::ClipboardKind,
+        _total_bytes: u64,
+    ) -> bool {
+        false
+    }
+
     /// Flash the whole screen (and enlarge the cursor where the platform
     /// supports it) so the user can find the pointer. Returns immediately; the
     /// flash runs on its own thread.

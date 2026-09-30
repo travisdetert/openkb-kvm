@@ -149,19 +149,27 @@ const RECLAIM_ARM_DELAY: Duration = Duration::from_millis(100);
 /// nothing bulky competes with the cursor arriving there.
 const HANDOFF_BULK_HOLD: Duration = Duration::from_millis(250);
 
-/// Stream clipboard content to one peer in the background.
+/// Share a local copy with one peer: offered when large (the peer fetches it
+/// when it is pasted, ADR 0016), streamed in the background otherwise.
 ///
 /// Never blocks and never delays input: the connection writer sends it in small
 /// chunks only when nothing latency-critical is waiting, pauses it right after a
 /// handoff, and a newer copy replaces it mid-transfer (see `PeerWriter`). The
 /// content is shared, not copied, across peers.
-fn send_clipboard(handle: &PeerConnectionHandle, content: &std::sync::Arc<ClipboardContent>, stream_id: u64) {
+fn share_clipboard(handle: &PeerConnectionHandle, content: &std::sync::Arc<ClipboardContent>, stream_id: u64) {
     if content.byte_len() > net::protocol::MAX_CLIPBOARD_BYTES {
         debug!(
             "Clipboard payload of {} bytes is over the share limit; not sending to {}",
             content.byte_len(),
             handle.machine_id
         );
+        return;
+    }
+    if content.byte_len() >= net::protocol::LAZY_CLIPBOARD_MIN {
+        crate::timing::mark("clipboard_offered", format_args!(
+            "to={} bytes={}", handle.machine_id, content.byte_len(),
+        ));
+        handle.write_tx.offer_clipboard(content, stream_id);
         return;
     }
     crate::timing::mark("clipboard_queued", format_args!(
@@ -426,6 +434,9 @@ async fn main() -> Result<()> {
     let mut clipboard_streams: HashMap<String, ClipboardReassembly> = HashMap::new();
     // Monotonic id distinguishing outbound clipboard streams from one another.
     let mut clipboard_stream_id: u64 = 0;
+    // The last local copy shared with peers, kept to answer `ClipboardRequest`s
+    // for an offered clipboard (ADR 0016).
+    let mut shared_clipboard: Option<(u64, std::sync::Arc<ClipboardContent>)> = None;
 
     // TOFU peer authentication state. Input is only forwarded to / injected from
     // peers whose fingerprint the user has explicitly trusted.
@@ -929,7 +940,9 @@ async fn main() -> Result<()> {
                         if let Some(content) = platform.current_clipboard() {
                             if let Some(handle) = connections.get(&machine_id) {
                                 clipboard_stream_id += 1;
-                                send_clipboard(handle, &std::sync::Arc::new(content), clipboard_stream_id);
+                                let content = std::sync::Arc::new(content);
+                                share_clipboard(handle, &content, clipboard_stream_id);
+                                shared_clipboard = Some((clipboard_stream_id, content));
                             }
                         }
 
@@ -1289,6 +1302,32 @@ async fn main() -> Result<()> {
                                     );
                                     clipboard_stream_id += 1;
                                     apply_peer_clipboard(&*platform, content);
+                                }
+                            }
+                            WireMessage::ClipboardOffer { id, kind, total_bytes } => {
+                                timing::mark("clipboard_offer_received", format_args!("from={} bytes={}", machine_id, total_bytes));
+                                // An offer supersedes any partial stream from this peer.
+                                clipboard_streams.remove(&machine_id);
+                                // Where the platform can put a promise on the system
+                                // clipboard, it asks for the data when something pastes.
+                                // Elsewhere, fetch it now (eager, as before ADR 0016).
+                                if !platform.promise_clipboard(&machine_id, id, kind, total_bytes) {
+                                    if let Some(handle) = connections.get(&machine_id) {
+                                        let _ = handle.send(WireMessage::ClipboardRequest { id }).await;
+                                    }
+                                }
+                            }
+                            WireMessage::ClipboardRequest { id } => {
+                                // Answer with the current content — what was copied last —
+                                // even if the request raced a newer copy.
+                                match (&shared_clipboard, connections.get(&machine_id)) {
+                                    (Some((current, content)), Some(handle)) => {
+                                        timing::mark("clipboard_requested", format_args!(
+                                            "from={} id={} current={} bytes={}", machine_id, id, current, content.byte_len(),
+                                        ));
+                                        handle.write_tx.send_clipboard(content.clone(), *current);
+                                    }
+                                    _ => debug!("ClipboardRequest {} from {} but nothing shared", id, machine_id),
                                 }
                             }
                             WireMessage::ScreenLayoutUpdate { screens: peer_screens } => {
@@ -1845,8 +1884,9 @@ async fn main() -> Result<()> {
                         clipboard_stream_id += 1;
                         let content = std::sync::Arc::new(content);
                         for handle in connections.values() {
-                            send_clipboard(handle, &content, clipboard_stream_id);
+                            share_clipboard(handle, &content, clipboard_stream_id);
                         }
+                        shared_clipboard = Some((clipboard_stream_id, content));
                     }
                 }
             }

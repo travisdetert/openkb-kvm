@@ -177,10 +177,11 @@ struct BulkSlot {
     wake: Notify,
 }
 
-/// A clipboard payload being streamed to one peer.
-struct ClipboardJob {
-    frames: ClipboardFrames,
-    queued_at: Instant,
+/// The clipboard work pending for one peer: the latest copy, either streamed
+/// or — when large — only offered (ADR 0016). Either replaces the other.
+enum ClipboardJob {
+    Stream { frames: ClipboardFrames, queued_at: Instant },
+    Offer(WireMessage),
 }
 
 impl BulkSlot {
@@ -193,21 +194,47 @@ impl BulkSlot {
     /// The next frame of the clipboard job, clearing the job after its last.
     fn next_clipboard_frame(&self, peer: &str) -> Option<WireMessage> {
         let mut slot = self.clipboard.lock().unwrap();
-        let job = slot.as_mut()?;
-        let frame = job.frames.next();
-        if job.frames.remaining() == 0 {
-            crate::timing::mark("clipboard_sent", format_args!(
-                "to={} bytes={} took_ms={}",
-                peer, job.frames.content().byte_len(), job.queued_at.elapsed().as_millis(),
-            ));
-            *slot = None;
+        match slot.as_mut()? {
+            ClipboardJob::Offer(_) => match slot.take() {
+                Some(ClipboardJob::Offer(msg)) => Some(msg),
+                _ => None,
+            },
+            ClipboardJob::Stream { frames, queued_at } => {
+                let frame = frames.next();
+                if frames.remaining() == 0 {
+                    crate::timing::mark("clipboard_sent", format_args!(
+                        "to={} bytes={} took_ms={}",
+                        peer, frames.content().byte_len(), queued_at.elapsed().as_millis(),
+                    ));
+                    *slot = None;
+                }
+                frame
+            }
         }
-        frame
     }
 
     /// Payload bytes of the clipboard job not yet written.
     fn clipboard_in_flight(&self) -> usize {
-        self.clipboard.lock().unwrap().as_ref().map_or(0, |j| j.frames.remaining())
+        match self.clipboard.lock().unwrap().as_ref() {
+            Some(ClipboardJob::Stream { frames, .. }) => frames.remaining(),
+            _ => 0,
+        }
+    }
+
+    /// Replace the clipboard job, noting a transfer it cuts short.
+    fn replace_clipboard(&self, job: ClipboardJob) {
+        let mut slot = self.clipboard.lock().unwrap();
+        if let Some(ClipboardJob::Stream { frames, .. }) = slot.as_ref() {
+            if frames.started() && frames.remaining() > 0 {
+                crate::timing::mark("clipboard_superseded", format_args!(
+                    "id={} unsent_bytes={} of={}",
+                    frames.id(), frames.remaining(), frames.content().byte_len(),
+                ));
+            }
+        }
+        *slot = Some(job);
+        drop(slot);
+        self.wake.notify_one();
     }
 }
 
@@ -215,16 +242,20 @@ impl PeerWriter {
     /// Stream clipboard content to the peer in the background, replacing (and
     /// so cancelling) any clipboard transfer still in flight. Never blocks.
     pub fn send_clipboard(&self, content: Arc<ClipboardContent>, id: u64) {
-        let mut slot = self.slot.clipboard.lock().unwrap();
-        if let Some(old) = slot.as_ref().filter(|j| j.frames.started()) {
-            crate::timing::mark("clipboard_superseded", format_args!(
-                "id={} unsent_bytes={} of={}",
-                old.frames.id(), old.frames.remaining(), old.frames.content().byte_len(),
-            ));
-        }
-        *slot = Some(ClipboardJob { frames: ClipboardFrames::new(content, id), queued_at: Instant::now() });
-        drop(slot);
-        self.slot.wake.notify_one();
+        self.slot.replace_clipboard(ClipboardJob::Stream {
+            frames: ClipboardFrames::new(content, id),
+            queued_at: Instant::now(),
+        });
+    }
+
+    /// Offer a large clipboard instead of sending it (ADR 0016), replacing —
+    /// and so cancelling — any clipboard transfer still in flight.
+    pub fn offer_clipboard(&self, content: &ClipboardContent, id: u64) {
+        self.slot.replace_clipboard(ClipboardJob::Offer(WireMessage::ClipboardOffer {
+            id,
+            kind: content.kind(),
+            total_bytes: content.byte_len() as u64,
+        }));
     }
 
     /// Hold clipboard and bulk frames back for `d` — used right after a focus
@@ -477,6 +508,20 @@ mod tests {
         assert!(matches!(w.slot.next_clipboard_frame("peer"), Some(WireMessage::ClipboardUpdate { .. })));
         assert!(w.slot.next_clipboard_frame("peer").is_none());
         assert_eq!(w.slot.clipboard_in_flight(), 0);
+    }
+
+    #[test]
+    fn an_offer_replaces_a_stream_in_flight() {
+        let (w, _p, _b) = writer();
+        w.send_clipboard(big_text('a', CLIPBOARD_CHUNK_BYTES * 4), 1);
+        assert!(matches!(w.slot.next_clipboard_frame("peer"), Some(WireMessage::ClipboardBegin { id: 1, .. })));
+        let big = big_text('b', CLIPBOARD_CHUNK_BYTES * 200);
+        w.offer_clipboard(&big, 2);
+        assert!(matches!(
+            w.slot.next_clipboard_frame("peer"),
+            Some(WireMessage::ClipboardOffer { id: 2, total_bytes, .. }) if total_bytes == big.byte_len() as u64
+        ));
+        assert!(w.slot.next_clipboard_frame("peer").is_none(), "an offer is one frame; nothing else follows");
     }
 
     #[test]

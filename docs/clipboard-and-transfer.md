@@ -71,10 +71,41 @@ every subsequent keystroke. Two mechanisms prevent that:
 |----------|-------|---------|
 | `CLIPBOARD_INLINE_MAX` | 32 KB | At or below this, sent inline in one `ClipboardUpdate` |
 | `CLIPBOARD_CHUNK_BYTES` | 16 KB | Wire chunk size for streamed payloads (receivers accept any size) |
+| `LAZY_CLIPBOARD_MIN` | 2 MB | From this size up a copy is offered, not sent (below) |
 | `MAX_CLIPBOARD_BYTES` | 32 MB | Larger payloads are skipped, not truncated |
 
 Handing a copy to the writers never blocks the coordinator: it replaces a
 slot and wakes the writer task.
+
+### Large copies: offered, fetched on paste
+
+A copy of 2 MB or more is not streamed. Each peer gets a `ClipboardOffer
+{ id, kind, total_bytes }`, and the content moves only after that peer sends
+`ClipboardRequest { id }` — answered with the copying machine's *current*
+content (what was copied last) as an ordinary `ClipboardBegin` stream. The
+request travels on the priority lane, since someone is waiting on a paste.
+Reasoning and the macOS findings: [ADR 0016](adr/0016-large-clipboards-transfer-on-paste.md).
+
+```mermaid
+sequenceDiagram
+    participant A as Copying machine
+    participant B as Peer
+    participant App as App on B
+    A->>B: ClipboardOffer { id, kind, total_bytes }
+    alt platform supports promises (planned: macOS, then Linux, Windows)
+        B->>B: promise on the system clipboard
+        App->>B: paste asks for the data
+        B->>A: ClipboardRequest { id }
+    else today, every platform
+        B->>A: ClipboardRequest { id } at once
+    end
+    A->>B: ClipboardBegin + chunks (background, ADR 0015)
+```
+
+**Stage 1 (now):** every receiver requests at once
+(`PlatformAdapter::promise_clipboard` returns false), so behaviour matches
+eager sync plus one round trip. Each platform switches to a real promise as it
+is built.
 
 ### Reassembly and untrusted input
 

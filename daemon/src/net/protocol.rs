@@ -14,6 +14,11 @@ pub const MAX_CLIPBOARD_BYTES: usize = 32 * 1024 * 1024;
 /// three-message cost of the chunked path.
 pub const CLIPBOARD_INLINE_MAX: usize = 32 * 1024;
 
+/// From this size up a copy is offered rather than sent, and transferred only
+/// when it is pasted (ADR 0016). Below it, copies stream eagerly: they cost
+/// little and paste instantly.
+pub const LAZY_CLIPBOARD_MIN: usize = 2 * 1024 * 1024;
+
 /// Wire chunk size for streamed clipboard payloads. The writer re-checks the
 /// priority lane between frames, so this bounds how long a handoff or
 /// keystroke can wait behind clipboard data: 16 KiB is ~1.3 ms at 100 Mbit/s
@@ -188,6 +193,21 @@ pub enum WireMessage {
 
     // -- Debug --
     ShowDebugPanel,
+
+    // -- Clipboard on demand (ADR 0016) --
+    // Appended, so every earlier variant keeps its wire index.
+    /// A clipboard too large to send eagerly is available from the sender;
+    /// nothing is transferred until the receiver asks.
+    ClipboardOffer {
+        id: u64,
+        kind: ClipboardKind,
+        total_bytes: u64,
+    },
+    /// Send the offered clipboard now (someone is pasting it). Answered with the
+    /// sender's current content as a `ClipboardBegin` stream.
+    ClipboardRequest {
+        id: u64,
+    },
 }
 
 impl WireMessage {
@@ -209,6 +229,8 @@ impl WireMessage {
                 | WireMessage::Pong(_)
                 | WireMessage::Hello { .. }
                 | WireMessage::HelloAck { .. }
+                // Someone is waiting on a paste for this.
+                | WireMessage::ClipboardRequest { .. }
         )
     }
 }
@@ -434,6 +456,37 @@ mod tests {
             }
             _ => panic!("wrong variant"),
         }
+    }
+
+    // -- Clipboard on demand --
+
+    #[test]
+    fn clipboard_offer_and_request_roundtrip() {
+        let offer = WireMessage::ClipboardOffer {
+            id: 9,
+            kind: ClipboardKind::Image { width: 5120, height: 2880 },
+            total_bytes: 26_559_327,
+        };
+        match bincode_roundtrip(&offer) {
+            WireMessage::ClipboardOffer { id: 9, kind: ClipboardKind::Image { width: 5120, height: 2880 }, total_bytes: 26_559_327 } => {}
+            other => panic!("wrong round trip: {other:?}"),
+        }
+        assert!(matches!(bincode_roundtrip(&WireMessage::ClipboardRequest { id: 9 }), WireMessage::ClipboardRequest { id: 9 }));
+    }
+
+    #[test]
+    fn a_paste_request_jumps_the_queue_but_an_offer_does_not() {
+        assert!(WireMessage::ClipboardRequest { id: 1 }.is_latency_critical());
+        assert!(!WireMessage::ClipboardOffer { id: 1, kind: ClipboardKind::Text, total_bytes: 1 }.is_latency_critical());
+    }
+
+    #[test]
+    fn new_messages_do_not_renumber_old_ones() {
+        // Appending keeps every older variant's bincode index, so an older
+        // peer still reads everything it knew about.
+        let bytes = bincode::serialize(&WireMessage::ShowDebugPanel).unwrap();
+        let offer = bincode::serialize(&WireMessage::ClipboardRequest { id: 0 }).unwrap();
+        assert!(u32::from_le_bytes(offer[..4].try_into().unwrap()) > u32::from_le_bytes(bytes[..4].try_into().unwrap()));
     }
 
     // -- Focus --
