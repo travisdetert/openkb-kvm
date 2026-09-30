@@ -5,8 +5,9 @@ Date: 2026-09-29
 ## Status
 
 Accepted — chosen by the owner over shortcut interception (2026-09-29).
-**Stages 1–2 implemented 2026-09-29** (offer/request everywhere; promises on
-macOS). Linux and Windows promises are not built; they fetch on offer.
+**Stages 1–2 implemented 2026-09-29.** Transfer-on-paste (the promises) is
+**superseded by [ADR 0019](0019-no-clipboard-promises.md)** (2026-09-30): a
+paste must never wait. The offer/request messages and content hash remain.
 
 ## Context
 

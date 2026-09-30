@@ -77,37 +77,31 @@ every subsequent keystroke. Two mechanisms prevent that:
 Handing a copy to the writers never blocks the coordinator: it replaces a
 slot and wakes the writer task.
 
-### Large copies: offered, fetched on paste
+### Large copies: offered, then fetched at once
 
-A copy of 2 MB or more is not streamed. Each peer gets a `ClipboardOffer
-{ id, kind, total_bytes, hash }`, and the content moves only after that peer sends
-`ClipboardRequest { id }` — answered with the copying machine's *current*
-content (what was copied last) as an ordinary `ClipboardBegin` stream. The
-request travels on the priority lane, since someone is waiting on a paste.
-Reasoning and the macOS findings: [ADR 0016](adr/0016-large-clipboards-transfer-on-paste.md).
+**A paste never waits.** Copy and paste are silent: no window, no progress, no
+app blocked on the network. Content is moved in the background as soon as it
+is copied, so a paste only ever reads what is already on the machine.
+
+A copy of 2 MB or more goes out as a `ClipboardOffer { id, kind, total_bytes,
+hash }`; the receiver answers at once with `ClipboardRequest { id }`, and the
+content streams back on the background lane (ADR 0015) as an ordinary
+`ClipboardBegin` stream — the copying machine's *current* content, what was
+copied last.
 
 ```mermaid
 sequenceDiagram
     participant A as Copying machine
     participant B as Peer
-    participant App as App on B
-    A->>B: ClipboardOffer { id, kind, total_bytes }
-    alt platform supports promises (planned: macOS, then Linux, Windows)
-        B->>B: promise on the system clipboard
-        App->>B: paste asks for the data
-        B->>A: ClipboardRequest { id }
-    else today, every platform
-        B->>A: ClipboardRequest { id } at once
+    A->>B: ClipboardOffer { id, kind, total_bytes, hash }
+    alt B already holds that hash
+        B->>B: ignore (nothing to fetch)
+    else
+        B->>A: ClipboardRequest { id } (immediately)
+        A->>B: ClipboardBegin + 16 KB chunks (background)
+        B->>B: write to the system clipboard (writer thread)
     end
-    A->>B: ClipboardBegin + chunks (background, ADR 0015)
 ```
-
-**Where promises exist:**
-
-| Platform | On an offer | Source |
-|---|---|---|
-| macOS | Promise on the general pasteboard: an `NSPasteboardItem` whose data provider asks the coordinator (`ClipboardWanted`) when an app reads it, waits up to 15 s for the stream, and hands the bytes over. Text as `public.utf8-plain-text`, images as `public.png`. | `clipboard/promise_macos.rs` |
-| Linux, Windows | Request at once — eager sync plus one round trip — until their promise is built (X11 selection owner / Wayland data source; delayed rendering). | `PlatformAdapter::promise_clipboard` default |
 
 **The offer's hash prevents round trips.** A receiver that already holds
 content with that hash ignores the offer; otherwise it records the hash as
@@ -115,14 +109,12 @@ expected (`EchoSuppressor::expect_hash`), so if the same bytes reach its
 clipboard by another route they are an echo, not a new copy to offer back.
 Measured without this: Universal Clipboard carried studio's 25.7 MB copy to
 macbook2019 two seconds after our offer, macbook2019 offered it back as its
-own, and studio replaced its original with a promise and fetched it — three
-transfers of a copy nobody had pasted.
+own, and studio replaced its original and fetched it — three transfers.
 
-On macOS the watcher skips changes that are its own promises
-(`PromiseMarks`): reading one would count as a paste and fetch it. Anything
-else that reads the clipboard eagerly — a clipboard manager, Universal
-Clipboard — triggers the fetch the same way. Content that completes while a
-paste waits goes to that paste, not through the clipboard writer.
+Transferring only on paste (ADR 0016) was built for macOS with clipboard
+promises and removed (ADR 0019): a promised paste blocks the pasting app while
+the data crosses the network, and it depended on macOS-specific behaviour —
+including taking over the process's main thread, which broke cursor hiding.
 
 ### Reassembly and untrusted input
 

@@ -12,8 +12,6 @@
 //!    actual content when the answer is yes. Re-reading and re-encoding an
 //!    image every tick is a CPU burn the user pays for in fan noise.
 
-#[cfg(target_os = "macos")]
-pub mod promise_macos;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::VecDeque;
@@ -269,16 +267,14 @@ pub struct ClipboardWatcher {
     last: Arc<Mutex<Option<ClipboardContent>>>,
     /// Hash of `last` (0 when empty), readable without cloning the content.
     last_hash: Arc<std::sync::atomic::AtomicU64>,
-    promise_marks: Arc<PromiseMarks>,
 }
 
 impl ClipboardWatcher {
-    pub fn new(suppressor: Arc<EchoSuppressor>, promise_marks: Arc<PromiseMarks>) -> Self {
+    pub fn new(suppressor: Arc<EchoSuppressor>) -> Self {
         Self {
             suppressor,
             last: Arc::new(Mutex::new(None)),
             last_hash: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            promise_marks,
         }
     }
 
@@ -301,7 +297,6 @@ impl ClipboardWatcher {
         let suppressor = self.suppressor.clone();
         let last = self.last.clone();
         let shared_hash = self.last_hash.clone();
-        let promise_marks = self.promise_marks.clone();
 
         std::thread::Builder::new()
             .name("clipboard-watcher".into())
@@ -320,7 +315,6 @@ impl ClipboardWatcher {
                     last_hash: 0,
                     shared_hash,
                     tx,
-                    promise_marks,
                 };
 
                 // Seed the cache with whatever is already on the clipboard, but
@@ -403,32 +397,11 @@ impl ClipboardReassembly {
     }
 }
 
-/// Which clipboard changes are the daemon's own promises (ADR 0016).
-///
-/// The watcher must not read those: reading a promise *is* a paste as far as
-/// the OS is concerned, so it would fetch every offered clipboard at once.
-/// `writing` is raised before the promise touches the clipboard and `count`
-/// recorded after, so the watcher, polling on its own thread, can never see
-/// the promise's change count before it is known.
-#[derive(Default)]
-pub struct PromiseMarks {
-    pub writing: std::sync::atomic::AtomicBool,
-    pub count: std::sync::atomic::AtomicIsize,
-}
-
-impl PromiseMarks {
-    pub fn is_ours(&self, change_count: isize) -> bool {
-        use std::sync::atomic::Ordering::SeqCst;
-        self.writing.load(SeqCst) || self.count.load(SeqCst) == change_count
-    }
-}
-
 /// The clipboard subsystem as a platform adapter needs it: the writer thread,
 /// the watcher, and the echo suppressor that ties them together.
 pub struct ClipboardSubsystem {
     manager: ClipboardManager,
     watcher: ClipboardWatcher,
-    promise_marks: Arc<PromiseMarks>,
 }
 
 impl ClipboardSubsystem {
@@ -439,11 +412,9 @@ impl ClipboardSubsystem {
         match ClipboardManager::new(suppressor.clone()) {
             Ok(manager) => {
                 debug!("Clipboard subsystem initialized");
-                let promise_marks = Arc::new(PromiseMarks::default());
                 Some(Self {
                     manager,
-                    watcher: ClipboardWatcher::new(suppressor, promise_marks.clone()),
-                    promise_marks,
+                    watcher: ClipboardWatcher::new(suppressor),
                 })
             }
             Err(e) => {
@@ -465,10 +436,6 @@ impl ClipboardSubsystem {
         self.watcher.current()
     }
 
-    pub fn promise_marks(&self) -> Arc<PromiseMarks> {
-        self.promise_marks.clone()
-    }
-
     pub fn current_hash(&self) -> Option<u64> {
         self.watcher.current_hash()
     }
@@ -488,9 +455,6 @@ struct WatchState {
     /// `last_hash`, published for `ClipboardWatcher::current_hash`.
     shared_hash: Arc<std::sync::atomic::AtomicU64>,
     tx: mpsc::Sender<ClipboardChangeEvent>,
-    /// Only consulted where promises exist (macOS).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    promise_marks: Arc<PromiseMarks>,
 }
 
 impl WatchState {
@@ -624,11 +588,6 @@ fn watch_loop(state: &mut WatchState) {
             continue;
         }
         last_change_count = current_count;
-
-        // Our own promise: reading it would fetch the offered clipboard.
-        if state.promise_marks.is_ours(current_count) {
-            continue;
-        }
 
         if !state.poll_once(true) {
             return;

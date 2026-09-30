@@ -253,7 +253,7 @@ impl InputCapture for MacOSCapture {
             return Ok(()); // Already grabbing — avoid double hide
         }
         self.grabbing.store(true, Ordering::SeqCst);
-        cursor_on_main(CursorOp::Hide);
+        apply_cursor(CursorOp::Hide);
         info!("macOS input grab enabled (cursor frozen and hidden)");
         Ok(())
     }
@@ -263,7 +263,7 @@ impl InputCapture for MacOSCapture {
             return Ok(()); // Not grabbing — avoid unbalanced show
         }
         self.grabbing.store(false, Ordering::SeqCst);
-        cursor_on_main(CursorOp::Show);
+        apply_cursor(CursorOp::Show);
         info!("macOS input grab released (cursor shown and reconnected)");
         Ok(())
     }
@@ -285,7 +285,7 @@ impl InputCapture for MacOSCapture {
 /// Continuously re-hide the cursor. Called every 16ms while grabbing.
 /// Counteracts any macOS behavior that silently re-shows the cursor.
 pub unsafe fn rehide_cursor() {
-    cursor_on_main(CursorOp::Rehide);
+    apply_cursor(CursorOp::Rehide);
 }
 
 /// A change to the cursor's visibility or its link to the mouse.
@@ -299,17 +299,13 @@ enum CursorOp {
     Show,
 }
 
-/// Apply a cursor change on the main thread.
-///
-/// `CGDisplayHideCursor` and friends take effect reliably only from the
-/// process's main thread. The coordinator used to run there; since clipboard
-/// promises (ADR 0016) the main thread serves the run loop and the coordinator
-/// has its own thread, and the controlling machine's cursor stayed visible
-/// after a crossing. Dispatched asynchronously — the coordinator and the tap
-/// never wait — and the main queue runs them in order, so a hide and the show
-/// after it cannot swap.
-fn cursor_on_main(op: CursorOp) {
-    dispatch2::DispatchQueue::main().exec_async(move || unsafe {
+/// Apply a cursor change. Called from the coordinator, which runs on the
+/// process's main thread (`#[tokio::main]` polls it there) — the only place
+/// `CGDisplayHideCursor` and friends take effect reliably. For a while the
+/// coordinator ran elsewhere (clipboard promises, since removed — ADR 0019)
+/// and the controlling Mac's cursor stayed visible after a crossing.
+fn apply_cursor(op: CursorOp) {
+    unsafe {
         let display = CGDisplay::main().id;
         match op {
             CursorOp::Hide => {
@@ -324,7 +320,7 @@ fn cursor_on_main(op: CursorOp) {
                 ffi::CGAssociateMouseAndMouseCursorPosition(1);
             }
         }
-    });
+    }
 }
 
 // Raw FFI declarations for CGEventTap functions not exposed by core-graphics 0.24.
@@ -499,7 +495,7 @@ fn run_event_tap(
             {
                 info!("Escape hotkey (Ctrl+Option+Escape) detected - force releasing grab");
                 state.grabbing.store(false, Ordering::SeqCst);
-                cursor_on_main(CursorOp::Show);
+                apply_cursor(CursorOp::Show);
                 std::mem::forget(event);
                 // Swallow the escape key itself so it doesn't trigger other things.
                 return std::ptr::null_mut();
@@ -914,7 +910,7 @@ impl InputInjector for MacOSInjector {
         // which can re-show a hidden cursor. Re-hide and re-disassociate
         // to ensure the cursor stays invisible during a grab.
         if self.grabbing.load(Ordering::SeqCst) {
-            cursor_on_main(CursorOp::Hide);
+            apply_cursor(CursorOp::Hide);
         }
         Ok(())
     }

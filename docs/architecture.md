@@ -142,29 +142,12 @@ graph LR
     Match --> Bcast
 ```
 
-**Which thread runs it.** `main()` hands the runtime to
-`platform::run_process`. On Linux and Windows the coordinator runs on the main
-thread. On macOS it gets a `coordinator` thread, because the main thread must
-run the system run loop: macOS only asks a clipboard promise for its data on
-the main thread of the process that made it (ADR 0016). The process exits when
-the coordinator returns. Cursor hide/show (`CGDisplayHideCursor`, mouse
-association) is also dispatched to the main queue: it only takes effect
-reliably there, and after the move the controlling Mac's cursor stayed visible
-when it crossed to another machine.
-
-```mermaid
-flowchart LR
-    subgraph macOS["macOS daemon process"]
-        M["main thread<br/>CFRunLoop + main dispatch queue<br/>clipboard promises · cursor hide/show"]
-        C["coordinator thread<br/>tokio runtime · select! loop"]
-        T["tap thread<br/>CGEventTap (never blocks)"]
-        W["clipboard watcher / writer threads"]
-    end
-    C -- "promise(peer, id)" --> M
-    M -- "ClipboardWanted (a paste)" --> C
-    T -- "InputEvent (try_send)" --> C
-    W -- "ClipboardChanged" --> C
-```
+**Which thread runs it.** `#[tokio::main]` polls the coordinator on the
+process's main thread. On macOS that matters: `CGDisplayHideCursor` and mouse
+association only take effect reliably from the main thread. (For a few hours on
+2026-09-29 the coordinator ran on its own thread so the main thread could serve
+clipboard promises; the controlling Mac's cursor stayed visible after a
+crossing. Promises were removed — ADR 0019.)
 
 ### State Variables
 
