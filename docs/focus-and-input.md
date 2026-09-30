@@ -69,7 +69,23 @@ flowchart TD
     G -->|No| C
     G -->|Yes| H["Compute entry point\nin target's local coords"]
     H --> I["Return EdgeHit"]
+    I --> J{"Pushed through?\n(EdgePush, ADR 0018)"}
+    J -->|"No — resting, flicking,\nsliding along"| C
+    J -->|"Yes"| K["Cross: grab + FocusEnter"]
 ```
+
+**Touching an edge is not crossing it.** Crossing hands this machine's own
+keyboard and mouse to another one — from the seat, the controls stop working —
+so it has to be meant. After the pointer reaches an edge that has a neighbour,
+it must keep being pushed outward (`screen/push.rs`): 80 px of raw motion, over
+at least 150 ms, and still moving when it crosses. The OS pins the pointer at
+the edge but keeps reporting motion, which is what is counted. A flick up to a
+Mac's menu bar, resting against an edge, or sliding along one never crosses;
+before this, with studio arranged above macbook2019, reaching macbook2019's
+menu bar sent its keyboard and trackpad to studio. On Wayland the portal
+captures the pointer at the barrier while the push is judged; an unclaimed
+capture is handed back after 400 ms (`UNCLAIMED_TIMEOUT`), so it cannot strand.
+Leaving a driven machine back home needs no push — that returns control.
 
 ### Constants
 
@@ -78,6 +94,7 @@ flowchart TD
 | `DEADZONE_PX` | 5 px | Cursor must be within 5px of edge to trigger |
 | Edge poll interval | 16 ms | ~60 Hz cursor position polling |
 | Edge debounce | 250 ms | Minimum time between consecutive edge transitions |
+| `PUSH_DISTANCE` / `PUSH_DWELL` | 80 px / 150 ms | Push-through needed to cross out of this machine (`screen/push.rs`) |
 | Early exit margin | 55 px | Skip detection if cursor is far from any edge |
 
 ### EdgeHit Result

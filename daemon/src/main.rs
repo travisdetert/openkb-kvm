@@ -429,6 +429,8 @@ async fn run() -> Result<()> {
     // Shake-to-locate. Lives on the controller because that is the machine
     // holding the mouse the user is shaking, whichever screen the cursor is on.
     let mut shake = ShakeDetector::new();
+    // Push-through resistance for crossings out of this machine (ADR 0018).
+    let mut edge_push = screen::push::EdgePush::new();
     // Keycode of an in-flight switcher gesture, so its KeyUp is swallowed too
     // and never re-broadcast or forwarded as a stray key.
     // A switcher held open on the machine being driven: (target, gesture).
@@ -1780,6 +1782,11 @@ async fn run() -> Result<()> {
                         // both; the flash is then sent to whichever machine is
                         // actually holding the cursor.
                         if let InputEvent::MouseMove { dx, dy } = &input_event {
+                            // Raw motion keeps arriving while the OS pins the pointer
+                            // at an edge; that is what a push-through is made of.
+                            if matches!(focus, FocusState::Local) && controlled_by.is_none() {
+                                edge_push.feed(*dx, *dy, Instant::now());
+                            }
                             if shake.feed(*dx, *dy) {
                                 match &focus {
                                     FocusState::Local => {
@@ -2053,12 +2060,12 @@ async fn run() -> Result<()> {
                             );
                         }
 
-                        if let Some(hit) = detect_edge_hit(
-                            &arrangement,
-                            &config.machine_id,
-                            cx,
-                            cy,
-                        ) {
+                        // Touching an edge is not crossing it: the pointer has to be
+                        // pushed through (ADR 0018), or reaching for a Mac's menu bar
+                        // with a machine arranged above sends the keyboard away.
+                        let hit = detect_edge_hit(&arrangement, &config.machine_id, cx, cy);
+                        let pushed_through = edge_push.at_edge(hit.as_ref().map(|h| h.edge), Instant::now());
+                        if let Some(hit) = hit.filter(|_| pushed_through) {
                             if !connections.contains_key(&hit.target_machine_id) {
                                 recorder.record_failure(
                                     failures::EDGE_HIT_NO_TARGET,
