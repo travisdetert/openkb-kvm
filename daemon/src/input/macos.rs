@@ -253,10 +253,7 @@ impl InputCapture for MacOSCapture {
             return Ok(()); // Already grabbing — avoid double hide
         }
         self.grabbing.store(true, Ordering::SeqCst);
-        unsafe {
-            ffi::CGAssociateMouseAndMouseCursorPosition(0);
-            ffi::CGDisplayHideCursor(CGDisplay::main().id);
-        }
+        cursor_on_main(CursorOp::Hide);
         info!("macOS input grab enabled (cursor frozen and hidden)");
         Ok(())
     }
@@ -266,10 +263,7 @@ impl InputCapture for MacOSCapture {
             return Ok(()); // Not grabbing — avoid unbalanced show
         }
         self.grabbing.store(false, Ordering::SeqCst);
-        unsafe {
-            ffi::CGDisplayShowCursor(CGDisplay::main().id);
-            ffi::CGAssociateMouseAndMouseCursorPosition(1);
-        }
+        cursor_on_main(CursorOp::Show);
         info!("macOS input grab released (cursor shown and reconnected)");
         Ok(())
     }
@@ -291,7 +285,46 @@ impl InputCapture for MacOSCapture {
 /// Continuously re-hide the cursor. Called every 16ms while grabbing.
 /// Counteracts any macOS behavior that silently re-shows the cursor.
 pub unsafe fn rehide_cursor() {
-    ffi::CGDisplayHideCursor(CGDisplay::main().id);
+    cursor_on_main(CursorOp::Rehide);
+}
+
+/// A change to the cursor's visibility or its link to the mouse.
+#[derive(Clone, Copy)]
+enum CursorOp {
+    /// Freeze and hide it (a grab).
+    Hide,
+    /// Hide it again, without touching the mouse link.
+    Rehide,
+    /// Show it and reconnect it to the mouse (a release).
+    Show,
+}
+
+/// Apply a cursor change on the main thread.
+///
+/// `CGDisplayHideCursor` and friends take effect reliably only from the
+/// process's main thread. The coordinator used to run there; since clipboard
+/// promises (ADR 0016) the main thread serves the run loop and the coordinator
+/// has its own thread, and the controlling machine's cursor stayed visible
+/// after a crossing. Dispatched asynchronously — the coordinator and the tap
+/// never wait — and the main queue runs them in order, so a hide and the show
+/// after it cannot swap.
+fn cursor_on_main(op: CursorOp) {
+    dispatch2::DispatchQueue::main().exec_async(move || unsafe {
+        let display = CGDisplay::main().id;
+        match op {
+            CursorOp::Hide => {
+                ffi::CGAssociateMouseAndMouseCursorPosition(0);
+                ffi::CGDisplayHideCursor(display);
+            }
+            CursorOp::Rehide => {
+                ffi::CGDisplayHideCursor(display);
+            }
+            CursorOp::Show => {
+                ffi::CGDisplayShowCursor(display);
+                ffi::CGAssociateMouseAndMouseCursorPosition(1);
+            }
+        }
+    });
 }
 
 // Raw FFI declarations for CGEventTap functions not exposed by core-graphics 0.24.
@@ -466,8 +499,7 @@ fn run_event_tap(
             {
                 info!("Escape hotkey (Ctrl+Option+Escape) detected - force releasing grab");
                 state.grabbing.store(false, Ordering::SeqCst);
-                ffi::CGDisplayShowCursor(CGDisplay::main().id);
-                ffi::CGAssociateMouseAndMouseCursorPosition(1);
+                cursor_on_main(CursorOp::Show);
                 std::mem::forget(event);
                 // Swallow the escape key itself so it doesn't trigger other things.
                 return std::ptr::null_mut();
@@ -882,10 +914,7 @@ impl InputInjector for MacOSInjector {
         // which can re-show a hidden cursor. Re-hide and re-disassociate
         // to ensure the cursor stays invisible during a grab.
         if self.grabbing.load(Ordering::SeqCst) {
-            unsafe {
-                ffi::CGAssociateMouseAndMouseCursorPosition(0);
-                ffi::CGDisplayHideCursor(CGDisplay::main().id);
-            }
+            cursor_on_main(CursorOp::Hide);
         }
         Ok(())
     }

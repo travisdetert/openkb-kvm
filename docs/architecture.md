@@ -147,12 +147,15 @@ graph LR
 thread. On macOS it gets a `coordinator` thread, because the main thread must
 run the system run loop: macOS only asks a clipboard promise for its data on
 the main thread of the process that made it (ADR 0016). The process exits when
-the coordinator returns.
+the coordinator returns. Cursor hide/show (`CGDisplayHideCursor`, mouse
+association) is also dispatched to the main queue: it only takes effect
+reliably there, and after the move the controlling Mac's cursor stayed visible
+when it crossed to another machine.
 
 ```mermaid
 flowchart LR
     subgraph macOS["macOS daemon process"]
-        M["main thread<br/>CFRunLoop + main dispatch queue<br/>clipboard promises"]
+        M["main thread<br/>CFRunLoop + main dispatch queue<br/>clipboard promises · cursor hide/show"]
         C["coordinator thread<br/>tokio runtime · select! loop"]
         T["tap thread<br/>CGEventTap (never blocks)"]
         W["clipboard watcher / writer threads"]
