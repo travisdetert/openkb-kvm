@@ -228,6 +228,7 @@ impl InputCapture for MacOSCapture {
         }
         self.running.store(true, Ordering::SeqCst);
         info!("macOS input capture starting (CGEventTap)");
+        allow_background_cursor_hiding();
         tap_health(self.running.clone(), Duration::from_secs(5));
 
         let running = self.running.clone();
@@ -288,6 +289,47 @@ pub unsafe fn rehide_cursor() {
     apply_cursor(CursorOp::Rehide);
 }
 
+/// Let this background process hide the cursor.
+///
+/// macOS applies `CGDisplayHideCursor` only for the frontmost app; from a
+/// background daemon it is ignored, so while this machine drove another one
+/// its own cursor stayed on screen and it was hard to tell which cursor was
+/// live. Every macOS KVM (Barrier, Synergy, Deskflow) sets the window-server
+/// connection property `SetsCursorInBackground` to lift that — undocumented,
+/// but stable for well over a decade, and there is no public way to hide the
+/// system cursor from the background. Looked up at runtime: if a future macOS
+/// drops it, this logs and the daemon carries on as before.
+fn allow_background_cursor_hiding() {
+    use std::ffi::c_void;
+    extern "C" {
+        fn dlopen(path: *const u8, mode: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
+        fn CFStringCreateWithCString(alloc: *const c_void, s: *const u8, encoding: u32) -> *const c_void;
+        static kCFBooleanTrue: *const c_void;
+    }
+    const RTLD_LAZY: i32 = 0x1;
+    const UTF8: u32 = 0x0800_0100;
+    unsafe {
+        let sky = dlopen(b"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight\0".as_ptr(), RTLD_LAZY);
+        let main_conn = if sky.is_null() { std::ptr::null_mut() } else { dlsym(sky, b"CGSMainConnectionID\0".as_ptr()) };
+        let set_prop = if sky.is_null() { std::ptr::null_mut() } else { dlsym(sky, b"CGSSetConnectionProperty\0".as_ptr()) };
+        if main_conn.is_null() || set_prop.is_null() {
+            warn!("Cannot hide the cursor from the background on this macOS (SkyLight call missing); it will stay visible while driving another machine");
+            return;
+        }
+        let main_conn: extern "C" fn() -> i32 = std::mem::transmute(main_conn);
+        let set_prop: extern "C" fn(i32, i32, *const c_void, *const c_void) -> i32 = std::mem::transmute(set_prop);
+        let key = CFStringCreateWithCString(std::ptr::null(), b"SetsCursorInBackground\0".as_ptr(), UTF8);
+        let cid = main_conn();
+        let err = set_prop(cid, cid, key, kCFBooleanTrue);
+        if err == 0 {
+            info!("Cursor can be hidden while this daemon is in the background");
+        } else {
+            warn!("SetsCursorInBackground refused (error {}); the cursor may stay visible while driving another machine", err);
+        }
+    }
+}
+
 /// A change to the cursor's visibility or its link to the mouse.
 #[derive(Clone, Copy)]
 enum CursorOp {
@@ -305,18 +347,28 @@ enum CursorOp {
 /// coordinator ran elsewhere (clipboard promises, since removed — ADR 0019)
 /// and the controlling Mac's cursor stayed visible after a crossing.
 fn apply_cursor(op: CursorOp) {
+    // macOS counts hides: the cursor reappears only after as many shows. The
+    // grab re-hides every 16 ms (macOS re-shows it behind our back), so count
+    // every hide and undo them all on release — one show would leave the
+    // cursor hidden after coming home.
+    static HIDES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     unsafe {
         let display = CGDisplay::main().id;
         match op {
             CursorOp::Hide => {
                 ffi::CGAssociateMouseAndMouseCursorPosition(0);
                 ffi::CGDisplayHideCursor(display);
+                HIDES.fetch_add(1, Ordering::SeqCst);
             }
             CursorOp::Rehide => {
                 ffi::CGDisplayHideCursor(display);
+                HIDES.fetch_add(1, Ordering::SeqCst);
             }
             CursorOp::Show => {
-                ffi::CGDisplayShowCursor(display);
+                let hides = HIDES.swap(0, Ordering::SeqCst).max(1);
+                for _ in 0..hides {
+                    ffi::CGDisplayShowCursor(display);
+                }
                 ffi::CGAssociateMouseAndMouseCursorPosition(1);
             }
         }

@@ -278,6 +278,7 @@ trait InputCapture: Send {
 Source: `daemon/src/input/macos.rs`
 
 - Uses `CGEventTapCreate` to intercept system-level input events
+- **Hiding the cursor while driving another machine.** macOS ignores `CGDisplayHideCursor` from a background process, so the controlling Mac's own cursor stayed on screen and it was hard to tell which cursor was live. At capture start the daemon sets the window-server connection property `SetsCursorInBackground` (`allow_background_cursor_hiding`), as Barrier, Synergy and Deskflow do — undocumented, looked up at runtime, logged if missing. Hides are counted by macOS and the grab re-hides every 16 ms, so `apply_cursor` counts them and undoes every one on release
 - **The tap callback never blocks.** macOS holds every click and keystroke on the machine while it runs, and disables a tap that is too slow ("disabled by timeout"; the daemon re-enables it). It hands events on with `try_send` — an event is dropped, and counted, if the coordinator is 1024 behind — and it does not log on hot paths. A `tap-health` thread reports timeouts, drops and the slowest callback every 5 s when there were any (`CGEventTap health …` in the log). It used `blocking_send`, and macbook2019 lost keyboard and mouse for seconds at a time
 - Requires the `foreign_types_shared::ForeignType` trait for `CGEvent::from_ptr`
 - Scroll events use raw FFI (`CGEventCreateScrollWheelEvent`) since the safe API doesn't expose scroll creation
