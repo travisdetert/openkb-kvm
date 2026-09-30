@@ -5,7 +5,8 @@ Date: 2026-09-29
 ## Status
 
 Accepted — **Implemented 2026-09-29** (f580b98). Measured before and after
-below.
+below. The gamma-table flash is **superseded by [ADR 0017](0017-no-gamma-table-flash.md)**
+(it left a display black); the rest stands.
 
 ## Context
 

@@ -474,7 +474,7 @@ the three conditions.
 
 | OS | Mechanism | Notes |
 |----|-----------|-------|
-| macOS | Gamma tables (`CGSetDisplayTransferByTable`) | Same mechanism as the focus-arrival flash, at a much stronger blend (0.6), pulsed twice. Each display's own tables are captured first and restored exactly (Night Shift, calibration). Replaced `CGDisplayFade`, which macOS 26 rejects (error 1006). Also enlarges the cursor. |
+| macOS | `CGDisplayFade` | Same API as the focus-arrival flash, at a much stronger blend (0.6), pulsed twice. Also enlarges the cursor. macOS 26 rejects the fade (error 1006), so there only the cursor enlarges; a gamma-table flash was tried and left a display black (ADR 0017). |
 | Windows | Layered `WS_EX_LAYERED` window over the virtual desktop | Click-through (`WS_EX_TRANSPARENT`), never activates (`WS_EX_NOACTIVATE`), hidden from alt-tab (`WS_EX_TOOLWINDOW`). Created and destroyed per flash. |
 | Linux/X11 | Override-redirect window, XFIXES empty input region | Translucent via a 32-bit ARGB visual when the server offers one; opaque fallback otherwise, which is why the pulses are short. |
 
