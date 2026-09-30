@@ -18,6 +18,11 @@ concern, not an afterthought.
 - **mDNS discovery** — service records from the LAN are untrusted advertising data.
 - **Injected input gating** — input is accepted only from the current, accepted
   controller (see `daemon/src/security/` TOFU and the input-guard logic).
+- **Clipboard gating** — clipboard content flows only between *accepted* peers,
+  in both directions: never sent to an unpaired peer (on connect, on copy, or on
+  request) and never written from one. Until 2026-09-29 it was not gated — any
+  peer completing the TLS handshake received every copy and could write this
+  machine's clipboard (High; fixed in 9f25083, see docs/security.md).
 - **IPC from the UI** — JSON `UiRequest` messages over the Unix socket / named pipe.
 - **File transfer** — received files: validate paths (no traversal), bound sizes,
   verify the content hash before finalizing.
@@ -32,6 +37,11 @@ concern, not an afterthought.
 - **IPC:** Unix domain socket (macOS/Linux) / named pipe (Windows) between daemon and UI.
 - **Process exec:** Electron main process spawns the daemon binary — spawn by fixed
   path, never via a shell with interpolated input.
+- **Accepted platform exceptions:** the installed Linux app runs Chromium without
+  its sandbox (`--no-sandbox`; the renderer loads only the bundled page — ADR
+  0012). On macOS the daemon sets the undocumented window-server property
+  `SetsCursorInBackground` so it can hide the cursor while driving another
+  machine (looked up at runtime; no data exposure).
 - **Filesystem:** config + known-peers + saved-screens under the OS config dir;
   received files under a user-chosen directory.
 
