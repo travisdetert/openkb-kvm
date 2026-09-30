@@ -38,13 +38,15 @@ export function initFileLogging(): string {
 
 /**
  * Forward a renderer's console output into the main process log, tagged by level.
- * Electron levels: 3=error, 2=warning, 1=info, 0=verbose.
+ * Electron 35+ passes one details object (`level` is 'debug' | 'info' |
+ * 'warning' | 'error'); the old positional arguments are deprecated.
  */
 export function attachRendererConsole(webContents: WebContents): void {
-  webContents.on('console-message', (_event, level, message, line, sourceId) => {
+  webContents.on('console-message', (details) => {
+    const { level, message, lineNumber, sourceId } = details;
     const tag =
-      level === 3 ? '[renderer error]' : level === 2 ? '[renderer warn]' : '[renderer]';
-    const where = sourceId ? ` (${sourceId}:${line})` : '';
+      level === 'error' ? '[renderer error]' : level === 'warning' ? '[renderer warn]' : '[renderer]';
+    const where = sourceId ? ` (${sourceId}:${lineNumber})` : '';
     console.log(`${tag} ${message}${where}`);
   });
 }

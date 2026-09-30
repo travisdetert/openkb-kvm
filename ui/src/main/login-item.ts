@@ -55,7 +55,9 @@ export function setLoginItemEnabled(enabled: boolean): void {
     }
     return;
   }
-  app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: true, args: [HIDDEN_ARG] });
+  // No `openAsHidden`: Electron 44 removed it (macOS 13+ ignored it anyway). A
+  // login launch starts hidden because launchedAtLogin() says so.
+  app.setLoginItemSettings({ openAtLogin: enabled, args: [HIDDEN_ARG] });
 }
 
 /** Was this launch started by the OS at login (so: tray only, no window)? */

@@ -38,7 +38,9 @@ v1 is done when all of these are true.
       bypass found and fixed (ADR 0002); semgrep clean; High-severity crate
       advisories cleared (dropped unused aws_lc_rs backend, bumped rustls-webpki);
       2026-09-29: clipboard reached unpaired peers (High, fixed), rustls
-      RUSTSEC-2026-0285 (Medium, bumped to 0.23.45)
+      RUSTSEC-2026-0285 (Medium, bumped to 0.23.45); 2026-09-30: Electron
+      22 → 44.5.1 (EOL runtime, 38 advisories) and build tooling updated — npm
+      advisories 143 → 2 (Medium, vitest dev-only, fix needs vitest 4)
 - [ ] Notable decisions recorded (docs/adr/) — 0001–0020 cover identity,
       clipboard, Wayland, crossing rules, packaging, signing, releases, handoff
       timing, push-through, the app-drawn flash; the original Rust/Electron split,
