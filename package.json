@@ -13,6 +13,10 @@
     "restart": "bash scripts/restart.sh",
     "restart:force": "bash scripts/restart.sh force",
     "restart:clean": "bash scripts/restart.sh clean",
-    "status": "bash scripts/restart.sh status"
+    "status": "bash scripts/restart.sh status",
+    "screenshots": "cargo build --manifest-path daemon/Cargo.toml && npm run build:renderer --workspace ui && node ../openkb-claude-harness/scripts/screenshots/capture.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.63.0"
   }
 }

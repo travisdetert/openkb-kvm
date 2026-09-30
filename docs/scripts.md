@@ -208,3 +208,22 @@ Electron apps under `~/Sites/openkb-*`, and **mysqld**, whose
 `--log-error=<host>.openkb.cloud.err` names the machine. A "clean restart" of the
 KVM SIGKILLed mysqld (it recovered cleanly, but it must never happen). Don't add
 a pattern-based kill back.
+
+## screenshots
+
+`npm run screenshots` regenerates `docs/screenshots/` from the real app. It
+builds the dev daemon and the UI, then runs the shared driver
+(`../openkb-claude-harness/scripts/screenshots/capture.mjs`, Playwright's
+Electron launcher via the `playwright-core` dev dependency) against the shots
+in `screenshots.config.mjs`.
+
+The app runs **isolated** (`OPENKB_KVM_ISOLATED=<dir>`): its own daemon on a
+private socket, config directory, app-data folder and port 29899, with
+discovery off, and it kills no other daemon. So it never disturbs the KVM
+running on the machine — a normal dev launch stops every running daemon and
+shares the installed app's app-data folder (and its single-instance lock). The
+capture is the honest first-run state: this machine's screens, no peers.
+
+A populated arrangement is not captured: it needs other machines, and a staged
+one would be a fake.
+

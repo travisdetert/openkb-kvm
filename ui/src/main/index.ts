@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { IpcBridge } from './ipc-bridge';
-import { startDaemon, stopDaemon, stopDaemonSync } from './daemon-lifecycle';
+import { isolatedDir, startDaemon, stopDaemon, stopDaemonSync } from './daemon-lifecycle';
 import { createTray, destroyTray, refreshTrayMenu, showWindow } from './tray';
 import { launchedAtLogin, loginItemSupported, setLoginItemEnabled } from './login-item';
 import { initFileLogging, attachRendererConsole } from './logger';
@@ -82,7 +82,10 @@ function createWindow() {
   });
 
   // Flashes are drawn here, before anything else sees the event (ADR 0020).
-  initFlashOverlay();
+  // The overlays are created once the main window has loaded, so the main
+  // window is always the app's first page (the screenshot driver takes the
+  // first window; an overlay first gave a blank white capture).
+  mainWindow.webContents.once('did-finish-load', () => initFlashOverlay());
 
   // Forward daemon events to renderer.
   ipcBridge.on('event', (event) => {
@@ -119,6 +122,14 @@ ipcMain.handle('daemon-request', async (_event, request) => {
 ipcMain.handle('daemon-status', () => {
   return { connected: ipcBridge?.isConnected() ?? false };
 });
+
+// Isolated mode (see daemon-lifecycle): its own app-data folder too. The
+// single-instance lock lives there, and the installed app uses the same
+// folder, so without this an isolated launch would defer to it and exit.
+const isolated = isolatedDir();
+if (isolated) {
+  app.setPath('userData', path.join(isolated, 'userData'));
+}
 
 // A second launch focuses the running instance instead of starting another —
 // two copies would fight over the daemon, the socket and the port.

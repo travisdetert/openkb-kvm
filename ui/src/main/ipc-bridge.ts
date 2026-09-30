@@ -1,7 +1,6 @@
 import { EventEmitter } from 'events';
 import net from 'net';
-import os from 'os';
-import path from 'path';
+import { getSocketPath } from './daemon-lifecycle';
 
 /**
  * IPC bridge connecting Electron main process to the Rust daemon
@@ -16,16 +15,9 @@ export class IpcBridge extends EventEmitter {
   private static readonly RECONNECT_BASE_MS = 1000;
   private static readonly RECONNECT_MAX_MS = 30000;
 
+  /** The daemon's endpoint — one definition, shared with the launcher. */
   getSocketPath(): string {
-    // Windows: named pipe (must match the daemon's default_socket_path()).
-    if (process.platform === 'win32') {
-      return '\\\\.\\pipe\\openkb-kvm';
-    }
-    // Unix: match the daemon's socket path logic — XDG_RUNTIME_DIR > /run/user/<uid> > tmpdir.
-    const runtimeDir = process.env.XDG_RUNTIME_DIR
-      || (process.platform === 'linux' ? `/run/user/${process.getuid?.()}` : undefined);
-    const dir = runtimeDir || os.tmpdir();
-    return path.join(dir, 'openkb-kvm.sock');
+    return getSocketPath();
   }
 
   async connect(): Promise<void> {

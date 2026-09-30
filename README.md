@@ -2,9 +2,13 @@
 
 Software KVM switch that lets you share a keyboard and mouse across multiple computers over the local network — like Barrier/Synergy, built from scratch in Rust.
 
+![OpenKB-KVM on first run: this machine's screen, no peers yet](docs/screenshots/main-no-peers.png)
+
+*Regenerate with `npm run screenshots` (see [docs/scripts.md](docs/scripts.md#screenshots)).*
+
 ## How It Works
 
-Move your cursor to the edge of one screen and it appears on the next machine. Keyboard and mouse input follow seamlessly. Clipboard text syncs automatically. Files can be sent between machines with drag-and-drop.
+Push your cursor through the edge of one screen and it appears on the next machine — a deliberate push, so reaching for a menu bar never sends your keyboard away. Keyboard and mouse input follow, the arriving screen flashes, and the machine you left hides its cursor. Clipboard text and images sync silently in the background, so a paste never waits. Files can be sent between machines with drag-and-drop.
 
 All traffic is encrypted over TLS with Trust-On-First-Use (TOFU) authentication: the first time a peer connects you're prompted to verify and accept its fingerprint, and **input is never forwarded to or injected from an unaccepted peer**. Peers discover each other automatically via mDNS — no configuration needed for basic LAN use.
 

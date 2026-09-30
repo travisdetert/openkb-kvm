@@ -109,6 +109,20 @@ Source: `ui/src/main/daemon-lifecycle.ts`
 
 Dev mode walks up from `ui/` to the project root to find the cargo build output.
 
+### Isolated mode
+
+`OPENKB_KVM_ISOLATED=<dir>` runs the app beside an installed copy without
+touching it: the daemon gets `--socket <dir>/daemon.sock --config-dir
+<dir>/config --port 29899 --no-discovery`, the app uses `<dir>/userData` for
+its app data (where the single-instance lock lives), and no other daemon is
+killed at startup. Without it, a dev launch stops every running
+`openkb-kvm-daemon` — including the installed app's — and, sharing the
+installed app's app-data folder, defers to it and exits. `npm run screenshots`
+uses this (docs/scripts.md).
+
+The flash overlays (ADR 0020) are created after the main window has loaded, so
+the main window is always the app's first page.
+
 ### Startup Procedure
 
 ```mermaid

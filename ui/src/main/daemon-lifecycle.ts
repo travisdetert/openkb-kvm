@@ -15,6 +15,20 @@ const SOCKET_POLL_MS = 200;
 let daemonProcess: ChildProcess | null = null;
 
 /**
+ * Isolated mode: `OPENKB_KVM_ISOLATED=<dir>` runs this app beside an installed
+ * copy without touching it — its own daemon on a private socket, config
+ * directory and port, with discovery off, and no killing of other daemons.
+ * Used by `npm run screenshots` (it shows the real app with no peers yet);
+ * without it, a dev launch would stop the live KVM on this machine.
+ */
+export function isolatedDir(): string | undefined {
+  return process.env.OPENKB_KVM_ISOLATED || undefined;
+}
+
+/** Listen port for an isolated daemon — clear of the default 29800. */
+const ISOLATED_PORT = '29899';
+
+/**
  * Resolve the daemon binary path.
  * - In dev: use the cargo build output in the workspace target/ directory
  * - In production: use the bundled binary in the app's resources
@@ -32,7 +46,13 @@ function getDaemonPath(): string {
 }
 
 /** Resolve the expected IPC endpoint (must match daemon's logic). */
-function getSocketPath(): string {
+export function getSocketPath(): string {
+  const isolated = isolatedDir();
+  if (isolated) {
+    return process.platform === 'win32'
+      ? '\\\\.\\pipe\\openkb-kvm-isolated'
+      : path.join(isolated, 'daemon.sock');
+  }
   // Windows: named pipe (matches daemon default_socket_path()).
   if (process.platform === 'win32') {
     return '\\\\.\\pipe\\openkb-kvm';
@@ -117,8 +137,10 @@ export async function startDaemon(): Promise<void> {
     if (!isWindows) console.log('Stale socket found, cleaning up...');
   }
 
-  // Kill any leftover daemon processes from previous runs.
-  killStaleDaemons();
+  // Kill any leftover daemon processes from previous runs — never in isolated
+  // mode, where the "leftover" would be the live KVM.
+  const isolated = isolatedDir();
+  if (!isolated) killStaleDaemons();
   // Brief pause to let processes exit.
   await new Promise(r => setTimeout(r, 300));
 
@@ -142,7 +164,12 @@ export async function startDaemon(): Promise<void> {
 
   // Pass the exact endpoint the UI will connect to, so the daemon binds there
   // regardless of how Node's os.tmpdir() and Rust's $TMPDIR/runtime_dir resolve.
-  daemonProcess = spawn(daemonPath, ['--socket', socketPath], {
+  const args = ['--socket', socketPath];
+  if (isolated) {
+    fs.mkdirSync(path.join(isolated, 'config'), { recursive: true });
+    args.push('--config-dir', path.join(isolated, 'config'), '--port', ISOLATED_PORT, '--no-discovery');
+  }
+  daemonProcess = spawn(daemonPath, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
