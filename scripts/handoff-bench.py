@@ -59,15 +59,32 @@ DELTA_X, DELTA_Y = 4, 5  # kCGMouseEventDeltaX/Y — the daemon drops zero-delta
 HID_TAP = 0
 
 
-def desktop_bounds():
-    """(left, top, right, bottom) of the union of all displays."""
+def display_rects():
     ids = (ctypes.c_uint32 * 16)()
     n = ctypes.c_uint32()
     cg.CGGetActiveDisplayList(16, ids, ctypes.byref(n))
-    rects = [cg.CGDisplayBounds(ids[i]) for i in range(n.value)]
-    return (min(r.origin.x for r in rects), min(r.origin.y for r in rects),
-            max(r.origin.x + r.size.width for r in rects),
-            max(r.origin.y + r.size.height for r in rects))
+    return [cg.CGDisplayBounds(ids[i]) for i in range(n.value)]
+
+
+def edge_start(edge, at):
+    """Where to start a push 60 px inside `edge`, at `at` along it — on the
+    display that actually owns that stretch of the edge. With displays of
+    different sizes the union's bottom is not every display's bottom, and a
+    push started below the display under `at` never reaches its edge."""
+    rects = display_rects()
+    if edge in ("top", "bottom"):
+        under = [r for r in rects if r.origin.x <= at < r.origin.x + r.size.width]
+        if edge == "bottom":
+            r = max(under, key=lambda r: r.origin.y + r.size.height)
+            return at, r.origin.y + r.size.height - 60, 0, 1
+        r = min(under, key=lambda r: r.origin.y)
+        return at, r.origin.y + 59, 0, -1
+    under = [r for r in rects if r.origin.y <= at < r.origin.y + r.size.height]
+    if edge == "right":
+        r = max(under, key=lambda r: r.origin.x + r.size.width)
+        return r.origin.x + r.size.width - 60, at, 1, 0
+    r = min(under, key=lambda r: r.origin.x)
+    return r.origin.x + 59, at, -1, 0
 
 
 def move(x, y, dx, dy):
@@ -78,10 +95,18 @@ def move(x, y, dx, dy):
     cg.CFRelease(ev)
 
 
-def stroke(x, y, dx, dy, steps, interval):
+def stroke(x, y, dx, dy, steps, interval, limit):
+    """Move in steps like a real mouse: the position stops at the display edge
+    (`limit`, the last pixel on the pushed axis) while the reported motion
+    keeps going — which is exactly what a push-through is made of. Posting
+    positions beyond every display does not behave like a mouse."""
     for _ in range(steps):
         x += dx
         y += dy
+        if dx:
+            x = min(x, limit) if dx > 0 else max(x, limit)
+        if dy:
+            y = min(y, limit) if dy > 0 else max(y, limit)
         move(x, y, dx, dy)
         time.sleep(interval)
 
@@ -107,16 +132,9 @@ def main():
     args = ap.parse_args()
 
     saved = subprocess.run(["pbpaste"], capture_output=True).stdout
-    left, top, right, bottom = desktop_bounds()
     # Start 60 px inside the edge; unit step points outwards.
-    x, y, ux, uy = {
-        "right": (right - 60, args.at, 1, 0),
-        "left": (left + 59, args.at, -1, 0),
-        "bottom": (args.at, bottom - 60, 0, 1),
-        "top": (args.at, top + 59, 0, -1),
-    }[args.edge]
-    print(f"desktop ({left:.0f},{top:.0f})-({right:.0f},{bottom:.0f}); "
-          f"crossing the {args.edge} edge from ({x:.0f},{y:.0f})", flush=True)
+    x, y, ux, uy = edge_start(args.edge, args.at)
+    print(f"crossing the {args.edge} edge from ({x:.0f},{y:.0f})", flush=True)
     try:
         for r in range(1, args.rounds + 1):
             if args.clipboard_mb:
@@ -127,11 +145,17 @@ def main():
                 print(f"round {r}/{args.rounds}", flush=True)
             cg.CGWarpMouseCursorPosition(CGPoint(x, y))
             time.sleep(0.3)
-            # Out: 20 px steps at ~120 Hz; the edge is 60 px away, the rest lands
-            # on the other machine. Back: far enough to cross home again.
-            stroke(x, y, 20 * ux, 20 * uy, 25, 0.008)
+            # Out: 20 px steps at ~120 Hz; the edge is 60 px away. Crossing needs a
+            # push through it (ADR 0018: 150 ms and 80 px against the edge, still
+            # moving), so keep pushing ~400 ms. Back: far enough to cross home.
+            edge_px = (x + 59 * ux) if ux else (y + 59 * uy)
+            stroke(x, y, 20 * ux, 20 * uy, 55, 0.008, edge_px)
             time.sleep(args.dwell)
-            stroke(x, y, -20 * ux, -20 * uy, 40, 0.008)
+            # Back: the pointer is parked at the edge on the far machine's side;
+            # this machine's own pointer is frozen there while grabbed.
+            back_limit = (x - 10000 * ux) if ux else (y - 10000 * uy)
+            px, py = (edge_px, y) if ux else (x, edge_px)
+            stroke(px, py, -20 * ux, -20 * uy, 40, 0.008, back_limit)
             time.sleep(1.5)
     finally:
         subprocess.run(["pbcopy"], input=saved)
