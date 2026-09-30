@@ -102,13 +102,7 @@ impl DiscoveryService {
             properties.push(("group_id".to_string(), gid.to_string()));
         }
 
-        // mDNS requires the hostname to end with ".local."
-        let mdns_hostname = if self.hostname.ends_with(".local.") {
-            self.hostname.clone()
-        } else {
-            let base = self.hostname.split('.').next().unwrap_or(&self.hostname);
-            format!("{}.local.", base)
-        };
+        let mdns_hostname = service_host_name(&self.machine_id);
 
         let service_info = ServiceInfo::new(
             SERVICE_TYPE,
@@ -194,6 +188,44 @@ impl DiscoveryService {
 pub enum DiscoveryEvent {
     Found(DiscoveredPeer),
     Lost(String),
+}
+
+/// The mDNS host name our service record points at: `openkb-<machine id>.local.`
+///
+/// It must not be the machine's own name. This used to be the first label of
+/// the hostname — `framework.local.` — which is exactly the name avahi (and
+/// Bonjour) already publish for the machine. Two responders claiming one name
+/// is a conflict: on framework avahi gave way the moment the app started at
+/// login and renamed the machine `framework-2.local`, so `framework.local`
+/// stopped resolving; on studio it put an invented `studio.local` on the
+/// network. Peers connect by the record's addresses and show the `hostname`
+/// TXT property, so nothing depends on this name being friendly.
+pub fn service_host_name(machine_id: &str) -> String {
+    let id: String = machine_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    format!("openkb-{}.local.", if id.is_empty() { "peer" } else { id.as_str() })
+}
+
+#[cfg(test)]
+mod host_name_tests {
+    use super::*;
+
+    #[test]
+    fn the_service_never_claims_the_machines_own_mdns_name() {
+        let name = service_host_name("89836dfa-d051-4f8d-97f9-048b26350ec2");
+        assert_eq!(name, "openkb-89836dfad051.local.");
+        // What avahi/Bonjour publish for the machine itself:
+        assert_ne!(name, "framework.local.");
+    }
+
+    #[test]
+    fn an_empty_id_still_gives_a_valid_name() {
+        assert_eq!(service_host_name(""), "openkb-peer.local.");
+    }
 }
 
 #[cfg(test)]

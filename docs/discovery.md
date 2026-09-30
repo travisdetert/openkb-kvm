@@ -22,7 +22,14 @@ Each daemon registers an mDNS service on startup:
 | `hostname` | Local hostname |
 | `group_id` | Group UUID (only if machine belongs to a group) |
 
-The hostname is normalized to end with `.local.` for mDNS compatibility.
+The service record's **host** is `openkb-<first 12 of machine_id>.local.`
+(`service_host_name()`), never the machine's own name. It used to be the first
+label of the hostname — `framework.local.` — which avahi and Bonjour already
+publish for the machine; the duplicate claim made avahi rename framework to
+`framework-2.local` the moment the app started, so `framework.local` stopped
+resolving, and studio gained an invented `studio.local`. Peers connect by the
+record's addresses and display the `hostname` TXT property, so the host name
+is never shown or dialled.
 
 ## Service Browsing
 
