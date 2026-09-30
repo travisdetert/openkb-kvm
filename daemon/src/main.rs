@@ -418,6 +418,8 @@ async fn main() -> Result<()> {
     let mut last_rtt: HashMap<String, u64> = HashMap::new(); // machine_id → RTT ms
     // Per-peer clock offset, so handoff timing marks can be merged across machines.
     let mut clocks: HashMap<String, timing::ClockEstimate> = HashMap::new();
+    // Timing: set on FocusEnter, cleared by the first injected pointer move.
+    let mut first_move_pending = false;
     let mut failed_handshakes: HashMap<String, u32> = HashMap::new(); // IP (no port) → count
     // Partially-received chunked clipboard payloads, keyed by sending peer.
     let mut clipboard_streams: HashMap<String, ClipboardReassembly> = HashMap::new();
@@ -1165,6 +1167,10 @@ async fn main() -> Result<()> {
                                 if let Err(e) = platform.inject(&translated) {
                                     warn!("Failed to inject input: {}", e);
                                 }
+                                if first_move_pending && matches!(translated, InputEvent::MouseMove { .. }) {
+                                    first_move_pending = false;
+                                    timing::mark("first_move_applied", format_args!("from={}", machine_id));
+                                }
                             }
                             WireMessage::FocusEnter { x, y } => {
                                 // Security gate: ignore focus hand-off from untrusted peers.
@@ -1192,6 +1198,7 @@ async fn main() -> Result<()> {
                                 let _ = platform.release();
                                 timing::mark("cursor_placed", format_args!("x={} y={}", x, y));
                                 platform.watch_cursor_arrival(x, y);
+                                first_move_pending = true;
                                 last_edge_transition = Instant::now();
                                 // Delay to let warp + release mouse events drain through
                                 // the event tap before arming reclaim detection.

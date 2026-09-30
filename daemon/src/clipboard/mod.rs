@@ -163,9 +163,14 @@ impl ClipboardManager {
                     }
 
                     suppressor.remember(&content);
+                    let started = std::time::Instant::now();
                     if let Err(e) = write_content(&mut clipboard, &content) {
                         warn!("Failed to write clipboard content: {}", e);
                     }
+                    crate::timing::mark("clipboard_written", format_args!(
+                        "bytes={} hash={:x} took_ms={}",
+                        content.byte_len(), hash_content(&content), started.elapsed().as_millis(),
+                    ));
                 }
                 debug!("Clipboard writer thread stopping");
             })
@@ -431,6 +436,7 @@ impl WatchState {
         self.last_hash = content_hash;
 
         if self.suppressor.take_echo(&content, content_hash) {
+            crate::timing::mark("clipboard_echo_suppressed", format_args!("bytes={} hash={:x}", content.byte_len(), content_hash));
             // We wrote this ourselves on a peer's behalf. Cache it so a new
             // peer still gets the right content, but do not echo it back.
             *self.last.lock().unwrap() = Some(content);
@@ -445,6 +451,7 @@ impl WatchState {
         }
 
         debug!("Local clipboard changed ({})", describe(&content));
+        crate::timing::mark("clipboard_local_change", format_args!("bytes={} hash={:x}", content.byte_len(), content_hash));
         if self.tx.blocking_send(ClipboardChangeEvent { content }).is_err() {
             debug!("Clipboard watcher channel closed, stopping");
             return false;

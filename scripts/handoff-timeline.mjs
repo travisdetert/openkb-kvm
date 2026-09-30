@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs';
 
 const START = new Set(['edge_hit', 'remote_exit']);
-const TARGET_STAGES = ['enter_read', 'enter_handled', 'cursor_placed', 'cursor_visible', 'flash_start'];
+const TARGET_STAGES = ['enter_read', 'enter_handled', 'cursor_placed', 'cursor_visible', 'flash_start', 'first_move_applied'];
 const WINDOW_US = 2_000_000;
 
 const marks = [];
@@ -38,7 +38,7 @@ for (const start of marks.filter((m) => START.has(m.stage))) {
   const rows = [[start.machine, start.stage, 0, start.detail.to ?? '']];
 
   // Controller-side marks for this crossing.
-  for (const s of ['enter_queued', 'enter_written']) {
+  for (const s of home ? [] : ['enter_queued', 'enter_written']) {
     const m = marks.find((x) => x.machine === start.machine && x.stage === s
       && x.t >= start.t && x.t - start.t < WINDOW_US);
     if (m) rows.push([m.machine, s, m.t - start.t, m.detail.bulk_waiting ? `bulk_waiting=${m.detail.bulk_waiting}` : '']);
@@ -56,15 +56,18 @@ for (const start of marks.filter((m) => START.has(m.stage))) {
     }
   }
   if (where) {
-    let after = start.t - (home ? 0 : 500_000);
+    // Each stage independently: the first one after this crossing began (the
+    // target's clock may lag the estimate slightly, hence the small allowance).
+    // Stages are listed in time order, whatever order they happened in.
+    const from = start.t - (home ? 0 : 20_000);
+    const found = [];
     for (const s of TARGET_STAGES) {
       const m = marks.find((x) => x.machine === where && x.stage === s
-        && x.t + offsetMs * 1000 >= after && x.t + offsetMs * 1000 - start.t < WINDOW_US);
+        && x.t + offsetMs * 1000 >= from && x.t + offsetMs * 1000 - start.t < 1_000_000);
       if (!m) continue;
-      const t = m.t + offsetMs * 1000;
-      rows.push([m.machine, s, t - start.t, Object.entries(m.detail).map(([k, v]) => `${k}=${v}`).join(' ')]);
-      after = t;
+      found.push([m.machine, s, m.t + offsetMs * 1000 - start.t, Object.entries(m.detail).map(([k, v]) => `${k}=${v}`).join(' ')]);
     }
+    rows.push(...found.sort((a, b) => a[2] - b[2]));
   }
 
   // Clipboard traffic that was in flight around this crossing.
