@@ -6,11 +6,11 @@ use core_graphics::event::{
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::display::{CGDisplay, CGPoint};
 use foreign_types_shared::ForeignType;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use super::capture::InputCapture;
 use super::inject::InputInjector;
@@ -102,6 +102,39 @@ pub fn union_bounds(rects: &[(f64, f64, f64, f64)]) -> (i32, i32, u32, u32) {
 
 /// When reclaim detection was last armed (control arrived from a peer).
 static RECLAIM_ARMED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Event-tap health, reported every few seconds by `tap_health` — counted in the
+/// callback (which must not block, so must not log) and read elsewhere.
+static TAP_SLOWEST_US: AtomicU64 = AtomicU64::new(0);
+static TAP_DROPPED: AtomicU64 = AtomicU64::new(0);
+static TAP_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+
+/// A callback slower than this is worth reporting: macOS starts delaying input
+/// long before it gives up on the tap.
+const TAP_SLOW: Duration = Duration::from_millis(20);
+
+/// Report tap trouble — timeouts, dropped events, slow callbacks — from its own
+/// thread, every `period`, only when there was some.
+fn tap_health(running: Arc<AtomicBool>, period: Duration) {
+    std::thread::Builder::new()
+        .name("tap-health".into())
+        .spawn(move || {
+            while running.load(Ordering::SeqCst) {
+                std::thread::sleep(period);
+                let slowest = TAP_SLOWEST_US.swap(0, Ordering::Relaxed);
+                let dropped = TAP_DROPPED.swap(0, Ordering::Relaxed);
+                let timeouts = TAP_TIMEOUTS.swap(0, Ordering::Relaxed);
+                if timeouts > 0 || dropped > 0 || slowest >= TAP_SLOW.as_micros() as u64 {
+                    warn!(
+                        "CGEventTap health (last {:?}): disabled by timeout {}x (re-enabled), \
+                         {} events dropped, slowest callback {:.1} ms",
+                        period, timeouts, dropped, slowest as f64 / 1000.0
+                    );
+                }
+            }
+        })
+        .ok();
+}
 
 /// How long after control arrives pointer movement is not taken as the local user
 /// returning. Placing the arriving cursor is a warp, and macOS reports the jump as
@@ -195,6 +228,7 @@ impl InputCapture for MacOSCapture {
         }
         self.running.store(true, Ordering::SeqCst);
         info!("macOS input capture starting (CGEventTap)");
+        tap_health(self.running.clone(), Duration::from_secs(5));
 
         let running = self.running.clone();
         let grabbing = self.grabbing.clone();
@@ -380,6 +414,20 @@ fn run_event_tap(
     let state_ptr = Box::into_raw(state);
 
     unsafe extern "C" fn callback(
+        proxy: ffi::CGEventTapProxy,
+        event_type_raw: u32,
+        cg_event: ffi::CGEventRef,
+        user_info: *mut std::ffi::c_void,
+    ) -> ffi::CGEventRef {
+        let started = Instant::now();
+        let out = callback_inner(proxy, event_type_raw, cg_event, user_info);
+        TAP_SLOWEST_US.fetch_max(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        out
+    }
+
+    // Every local click and keystroke waits for this function to return, so it
+    // must never block: no waiting on channels, and logging only on rare paths.
+    unsafe fn callback_inner(
         _proxy: ffi::CGEventTapProxy,
         event_type_raw: u32,
         cg_event: ffi::CGEventRef,
@@ -387,10 +435,11 @@ fn run_event_tap(
     ) -> ffi::CGEventRef {
         let state = &mut *(user_info as *mut TapState);
 
-        // Handle macOS disabling the tap due to timeout - re-enable it.
+        // Handle macOS disabling the tap due to timeout - re-enable it. Counted,
+        // not logged here: the health reporter thread says so (tap_health).
         // kCGEventTapDisabledByTimeout = 0xFFFFFFFE
         if event_type_raw == 0xFFFFFFFE {
-            info!("CGEventTap was disabled by timeout, re-enabling");
+            TAP_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
             ffi::CGEventTapEnable(state.tap, true);
             return cg_event;
         }
@@ -463,7 +512,14 @@ fn run_event_tap(
         }
 
         if let Some(input_event) = input_event {
-            let _ = state.tx.blocking_send(input_event);
+            // Never wait here. `blocking_send` did, whenever the coordinator fell
+            // 1024 events behind — and while this callback waits, macOS holds
+            // every click and keystroke on the machine, then disables the tap
+            // for timing out (seen on macbook2019: input frozen for seconds).
+            // Dropping an event when that far behind is the lesser harm.
+            if state.tx.try_send(input_event).is_err() {
+                TAP_DROPPED.fetch_add(1, Ordering::Relaxed);
+            }
 
             if state.grabbing.load(Ordering::SeqCst) {
                 return std::ptr::null_mut();
