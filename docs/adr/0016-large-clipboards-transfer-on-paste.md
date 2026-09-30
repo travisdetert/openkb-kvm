@@ -4,8 +4,9 @@ Date: 2026-09-29
 
 ## Status
 
-Proposed. Chosen by the owner over shortcut interception (2026-09-29).
-Implementation is staged; see Consequences.
+Accepted — chosen by the owner over shortcut interception (2026-09-29).
+**Stages 1–2 implemented 2026-09-29** (offer/request everywhere; promises on
+macOS). Linux and Windows promises are not built; they fetch on offer.
 
 ## Context
 
@@ -54,11 +55,16 @@ sequenceDiagram
     B->>App: data (the paste completes)
 ```
 
-- **Wire:** `ClipboardOffer { id, kind, total_bytes }` and
+- **Wire:** `ClipboardOffer { id, kind, total_bytes, hash }` and
   `ClipboardRequest { id }`; the content itself reuses the existing
   `ClipboardBegin`/`ClipboardChunk` stream. A newer copy supersedes an offer;
   a request that races a newer copy is answered with the current content —
   what the person copied last.
+- **The offer carries the content hash.** A receiver already holding that
+  content ignores the offer, and one that later sees it arrive by another
+  route treats it as an echo. Added after the first end-to-end test, where
+  Universal Clipboard delivered studio's copy to macbook2019 two seconds after
+  our offer and the copy went round the mesh three times.
 - **Copying side:** keeps the content (already cached by the watcher) and
   streams it on request, through the same background clipboard job.
 - **macOS receiving side:** the daemon's main thread runs the macOS run loop

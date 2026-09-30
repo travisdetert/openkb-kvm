@@ -80,7 +80,7 @@ slot and wakes the writer task.
 ### Large copies: offered, fetched on paste
 
 A copy of 2 MB or more is not streamed. Each peer gets a `ClipboardOffer
-{ id, kind, total_bytes }`, and the content moves only after that peer sends
+{ id, kind, total_bytes, hash }`, and the content moves only after that peer sends
 `ClipboardRequest { id }` — answered with the copying machine's *current*
 content (what was copied last) as an ordinary `ClipboardBegin` stream. The
 request travels on the priority lane, since someone is waiting on a paste.
@@ -108,6 +108,15 @@ sequenceDiagram
 |---|---|---|
 | macOS | Promise on the general pasteboard: an `NSPasteboardItem` whose data provider asks the coordinator (`ClipboardWanted`) when an app reads it, waits up to 15 s for the stream, and hands the bytes over. Text as `public.utf8-plain-text`, images as `public.png`. | `clipboard/promise_macos.rs` |
 | Linux, Windows | Request at once — eager sync plus one round trip — until their promise is built (X11 selection owner / Wayland data source; delayed rendering). | `PlatformAdapter::promise_clipboard` default |
+
+**The offer's hash prevents round trips.** A receiver that already holds
+content with that hash ignores the offer; otherwise it records the hash as
+expected (`EchoSuppressor::expect_hash`), so if the same bytes reach its
+clipboard by another route they are an echo, not a new copy to offer back.
+Measured without this: Universal Clipboard carried studio's 25.7 MB copy to
+macbook2019 two seconds after our offer, macbook2019 offered it back as its
+own, and studio replaced its original with a promise and fetched it — three
+transfers of a copy nobody had pasted.
 
 On macOS the watcher skips changes that are its own promises
 (`PromiseMarks`): reading one would count as a paste and fetch it. Anything

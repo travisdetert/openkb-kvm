@@ -29,6 +29,8 @@ use crate::net::protocol::{ClipboardContent, ClipboardKind, MAX_CLIPBOARD_BYTES}
 /// Event emitted when the local clipboard content changes.
 pub struct ClipboardChangeEvent {
     pub content: ClipboardContent,
+    /// `hash_content(&content)`, already computed by the watcher.
+    pub hash: u64,
 }
 
 /// How many recently-written payloads the echo suppressor remembers.
@@ -82,6 +84,22 @@ impl EchoSuppressor {
             recent.pop_front();
         }
         recent.push_back(Written { hash, dims, at: std::time::Instant::now() });
+    }
+
+    /// Expect content we have not written ourselves: a peer's offered
+    /// clipboard (ADR 0016) that may still reach the system clipboard another
+    /// way — Universal Clipboard delivered one within two seconds — and must
+    /// then not be taken for a new local copy and offered straight back.
+    pub fn expect_hash(&self, hash: u64) {
+        let mut recent = self.recent.lock().unwrap();
+        if let Some(w) = recent.iter_mut().find(|w| w.hash == hash) {
+            w.at = std::time::Instant::now();
+            return;
+        }
+        if recent.len() == RECENT_SUPPRESS_SLOTS {
+            recent.pop_front();
+        }
+        recent.push_back(Written { hash, dims: None, at: std::time::Instant::now() });
     }
 
     /// Is `content` (hashing to `hash`) an echo of our own write? Exact match
@@ -249,6 +267,8 @@ fn hash_content(content: &ClipboardContent) -> u64 {
 pub struct ClipboardWatcher {
     suppressor: Arc<EchoSuppressor>,
     last: Arc<Mutex<Option<ClipboardContent>>>,
+    /// Hash of `last` (0 when empty), readable without cloning the content.
+    last_hash: Arc<std::sync::atomic::AtomicU64>,
     promise_marks: Arc<PromiseMarks>,
 }
 
@@ -257,6 +277,7 @@ impl ClipboardWatcher {
         Self {
             suppressor,
             last: Arc::new(Mutex::new(None)),
+            last_hash: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             promise_marks,
         }
     }
@@ -270,10 +291,16 @@ impl ClipboardWatcher {
         self.last.lock().unwrap().clone()
     }
 
+    /// Hash of `current()`, cheaply.
+    pub fn current_hash(&self) -> Option<u64> {
+        Some(self.last_hash.load(std::sync::atomic::Ordering::SeqCst)).filter(|h| *h != 0)
+    }
+
     /// Start the clipboard watch loop on a dedicated thread.
     pub fn start(&self, tx: mpsc::Sender<ClipboardChangeEvent>) {
         let suppressor = self.suppressor.clone();
         let last = self.last.clone();
+        let shared_hash = self.last_hash.clone();
         let promise_marks = self.promise_marks.clone();
 
         std::thread::Builder::new()
@@ -291,6 +318,7 @@ impl ClipboardWatcher {
                     suppressor,
                     last,
                     last_hash: 0,
+                    shared_hash,
                     tx,
                     promise_marks,
                 };
@@ -440,6 +468,15 @@ impl ClipboardSubsystem {
     pub fn promise_marks(&self) -> Arc<PromiseMarks> {
         self.promise_marks.clone()
     }
+
+    pub fn current_hash(&self) -> Option<u64> {
+        self.watcher.current_hash()
+    }
+
+    /// See `EchoSuppressor::expect_hash`.
+    pub fn expect(&self, hash: u64) {
+        self.watcher.suppressor.expect_hash(hash);
+    }
 }
 
 /// Shared read/dedupe/emit step used by every platform's watch loop.
@@ -448,6 +485,8 @@ struct WatchState {
     suppressor: Arc<EchoSuppressor>,
     last: Arc<Mutex<Option<ClipboardContent>>>,
     last_hash: u64,
+    /// `last_hash`, published for `ClipboardWatcher::current_hash`.
+    shared_hash: Arc<std::sync::atomic::AtomicU64>,
     tx: mpsc::Sender<ClipboardChangeEvent>,
     /// Only consulted where promises exist (macOS).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -477,11 +516,13 @@ impl WatchState {
             // We wrote this ourselves on a peer's behalf. Cache it so a new
             // peer still gets the right content, but do not echo it back.
             *self.last.lock().unwrap() = Some(content);
+            self.shared_hash.store(content_hash, std::sync::atomic::Ordering::SeqCst);
             debug!("Clipboard change suppressed (echo from peer write)");
             return true;
         }
 
         *self.last.lock().unwrap() = Some(content.clone());
+        self.shared_hash.store(content_hash, std::sync::atomic::Ordering::SeqCst);
 
         if !emit {
             return true;
@@ -489,7 +530,7 @@ impl WatchState {
 
         debug!("Local clipboard changed ({})", describe(&content));
         crate::timing::mark("clipboard_local_change", format_args!("bytes={} hash={:x}", content.byte_len(), content_hash));
-        if self.tx.blocking_send(ClipboardChangeEvent { content }).is_err() {
+        if self.tx.blocking_send(ClipboardChangeEvent { content, hash: content_hash }).is_err() {
             debug!("Clipboard watcher channel closed, stopping");
             return false;
         }
@@ -737,6 +778,18 @@ mod tests {
 
     fn sized_image(bytes: &[u8], w: u32, h: u32) -> ClipboardContent {
         ClipboardContent::Image { png_data: bytes.to_vec(), width: w, height: h }
+    }
+
+    #[test]
+    fn an_offered_clipboard_arriving_another_way_is_an_echo() {
+        // A peer offered this content (ADR 0016); Universal Clipboard then
+        // wrote the same bytes here. That is not a new local copy.
+        let s = EchoSuppressor::default();
+        let offered = text("the copy made on another Mac");
+        s.expect_hash(hash_content(&offered));
+        assert!(s.take_echo(&offered, hash_content(&offered)));
+        // Consumed: copying the same text again later is a genuine copy.
+        assert!(!s.take_echo(&offered, hash_content(&offered)));
     }
 
     #[test]

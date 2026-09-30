@@ -250,11 +250,12 @@ impl PeerWriter {
 
     /// Offer a large clipboard instead of sending it (ADR 0016), replacing —
     /// and so cancelling — any clipboard transfer still in flight.
-    pub fn offer_clipboard(&self, content: &ClipboardContent, id: u64) {
+    pub fn offer_clipboard(&self, content: &ClipboardContent, id: u64, hash: u64) {
         self.slot.replace_clipboard(ClipboardJob::Offer(WireMessage::ClipboardOffer {
             id,
             kind: content.kind(),
             total_bytes: content.byte_len() as u64,
+            hash,
         }));
     }
 
@@ -516,7 +517,7 @@ mod tests {
         w.send_clipboard(big_text('a', CLIPBOARD_CHUNK_BYTES * 4), 1);
         assert!(matches!(w.slot.next_clipboard_frame("peer"), Some(WireMessage::ClipboardBegin { id: 1, .. })));
         let big = big_text('b', CLIPBOARD_CHUNK_BYTES * 200);
-        w.offer_clipboard(&big, 2);
+        w.offer_clipboard(&big, 2, 0);
         assert!(matches!(
             w.slot.next_clipboard_frame("peer"),
             Some(WireMessage::ClipboardOffer { id: 2, total_bytes, .. }) if total_bytes == big.byte_len() as u64

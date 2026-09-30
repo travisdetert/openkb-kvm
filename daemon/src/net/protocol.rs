@@ -202,6 +202,10 @@ pub enum WireMessage {
         id: u64,
         kind: ClipboardKind,
         total_bytes: u64,
+        /// `clipboard::hash_content` of the payload. A receiver that already
+        /// holds this content ignores the offer, and one that later sees it
+        /// arrive by another route (Universal Clipboard) treats it as an echo.
+        hash: u64,
     },
     /// Send the offered clipboard now (someone is pasting it). Answered with the
     /// sender's current content as a `ClipboardBegin` stream.
@@ -466,9 +470,15 @@ mod tests {
             id: 9,
             kind: ClipboardKind::Image { width: 5120, height: 2880 },
             total_bytes: 26_559_327,
+            hash: 0xe41c_26dd_8a4d_bdec,
         };
         match bincode_roundtrip(&offer) {
-            WireMessage::ClipboardOffer { id: 9, kind: ClipboardKind::Image { width: 5120, height: 2880 }, total_bytes: 26_559_327 } => {}
+            WireMessage::ClipboardOffer {
+                id: 9,
+                kind: ClipboardKind::Image { width: 5120, height: 2880 },
+                total_bytes: 26_559_327,
+                hash: 0xe41c_26dd_8a4d_bdec,
+            } => {}
             other => panic!("wrong round trip: {other:?}"),
         }
         assert!(matches!(bincode_roundtrip(&WireMessage::ClipboardRequest { id: 9 }), WireMessage::ClipboardRequest { id: 9 }));
@@ -477,7 +487,7 @@ mod tests {
     #[test]
     fn a_paste_request_jumps_the_queue_but_an_offer_does_not() {
         assert!(WireMessage::ClipboardRequest { id: 1 }.is_latency_critical());
-        assert!(!WireMessage::ClipboardOffer { id: 1, kind: ClipboardKind::Text, total_bytes: 1 }.is_latency_critical());
+        assert!(!WireMessage::ClipboardOffer { id: 1, kind: ClipboardKind::Text, total_bytes: 1, hash: 0 }.is_latency_critical());
     }
 
     #[test]

@@ -156,7 +156,12 @@ const HANDOFF_BULK_HOLD: Duration = Duration::from_millis(250);
 /// chunks only when nothing latency-critical is waiting, pauses it right after a
 /// handoff, and a newer copy replaces it mid-transfer (see `PeerWriter`). The
 /// content is shared, not copied, across peers.
-fn share_clipboard(handle: &PeerConnectionHandle, content: &std::sync::Arc<ClipboardContent>, stream_id: u64) {
+fn share_clipboard(
+    handle: &PeerConnectionHandle,
+    content: &std::sync::Arc<ClipboardContent>,
+    stream_id: u64,
+    hash: u64,
+) {
     if content.byte_len() > net::protocol::MAX_CLIPBOARD_BYTES {
         debug!(
             "Clipboard payload of {} bytes is over the share limit; not sending to {}",
@@ -169,7 +174,7 @@ fn share_clipboard(handle: &PeerConnectionHandle, content: &std::sync::Arc<Clipb
         crate::timing::mark("clipboard_offered", format_args!(
             "to={} bytes={}", handle.machine_id, content.byte_len(),
         ));
-        handle.write_tx.offer_clipboard(content, stream_id);
+        handle.write_tx.offer_clipboard(content, stream_id, hash);
         return;
     }
     crate::timing::mark("clipboard_queued", format_args!(
@@ -845,10 +850,12 @@ async fn run() -> Result<()> {
                         pending_auth.remove(&machine_id);
                         // Now trusted: bring it up to date with our clipboard, which
                         // it was not sent while unpaired.
-                        if let (Some(content), Some(handle)) = (platform.current_clipboard(), connections.get(&machine_id)) {
+                        if let (Some(content), Some(hash), Some(handle)) =
+                            (platform.current_clipboard(), platform.current_clipboard_hash(), connections.get(&machine_id))
+                        {
                             clipboard_stream_id += 1;
                             let content = std::sync::Arc::new(content);
-                            share_clipboard(handle, &content, clipboard_stream_id);
+                            share_clipboard(handle, &content, clipboard_stream_id, hash);
                             shared_clipboard = Some((clipboard_stream_id, content));
                         }
                         recorder.record_once(kinds::FINGERPRINT_ACCEPTED, Some(machine_id));
@@ -982,10 +989,10 @@ async fn run() -> Result<()> {
                         if let Some(content) = platform.current_clipboard()
                             .filter(|_| peer_trusted(&known_peers, &peer_fingerprints, &machine_id))
                         {
-                            if let Some(handle) = connections.get(&machine_id) {
+                            if let (Some(handle), Some(hash)) = (connections.get(&machine_id), platform.current_clipboard_hash()) {
                                 clipboard_stream_id += 1;
                                 let content = std::sync::Arc::new(content);
-                                share_clipboard(handle, &content, clipboard_stream_id);
+                                share_clipboard(handle, &content, clipboard_stream_id, hash);
                                 shared_clipboard = Some((clipboard_stream_id, content));
                             }
                         }
@@ -1364,7 +1371,7 @@ async fn run() -> Result<()> {
                                     deliver_peer_clipboard(&*platform, &mut paste_waiters, &machine_id, content);
                                 }
                             }
-                            WireMessage::ClipboardOffer { id, kind, total_bytes } => {
+                            WireMessage::ClipboardOffer { id, kind, total_bytes, hash } => {
                                 // Security gate: paired peers only (see ClipboardUpdate).
                                 if !peer_trusted(&known_peers, &peer_fingerprints, &machine_id) {
                                     warn!("Ignoring clipboard message from untrusted peer {}", machine_id);
@@ -1373,6 +1380,17 @@ async fn run() -> Result<()> {
                                 timing::mark("clipboard_offer_received", format_args!("from={} bytes={}", machine_id, total_bytes));
                                 // An offer supersedes any partial stream from this peer.
                                 clipboard_streams.remove(&machine_id);
+                                // Already ours (a copy that came back round — Universal
+                                // Clipboard carried one to a peer, which offered it back):
+                                // nothing to fetch, and promising it would replace the
+                                // original with a round trip.
+                                if platform.current_clipboard_hash() == Some(hash) {
+                                    timing::mark("clipboard_offer_already_here", format_args!("from={} bytes={}", machine_id, total_bytes));
+                                    continue;
+                                }
+                                // If it reaches the clipboard by another route, it is not
+                                // a new local copy to offer back out.
+                                platform.expect_clipboard(hash);
                                 // Where the platform can put a promise on the system
                                 // clipboard, it asks for the data when something pastes.
                                 // Elsewhere, fetch it now (eager, as before ADR 0016).
@@ -1961,7 +1979,7 @@ async fn run() -> Result<()> {
                             }
                         }
                     }
-                    PlatformEvent::ClipboardChanged(content) => {
+                    PlatformEvent::ClipboardChanged { content, hash } => {
                         debug!(
                             "Sharing clipboard change ({} bytes) with {} peers",
                             content.byte_len(),
@@ -1973,7 +1991,7 @@ async fn run() -> Result<()> {
                         // be accepted) but never sees the clipboard.
                         for (id, handle) in &connections {
                             if peer_trusted(&known_peers, &peer_fingerprints, id) {
-                                share_clipboard(handle, &content, clipboard_stream_id);
+                                share_clipboard(handle, &content, clipboard_stream_id, hash);
                             }
                         }
                         shared_clipboard = Some((clipboard_stream_id, content));

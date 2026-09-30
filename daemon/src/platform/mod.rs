@@ -11,8 +11,8 @@ pub enum PlatformEvent {
     InputCaptured(InputEvent),
     /// Physical input detected while a remote peer is controlling us.
     FocusReclaimed,
-    /// Local clipboard content changed.
-    ClipboardChanged(ClipboardContent),
+    /// Local clipboard content changed; `hash` is `clipboard::hash_content`.
+    ClipboardChanged { content: ClipboardContent, hash: u64 },
     /// Something is pasting a promised clipboard (ADR 0016): fetch it from the
     /// peer that offered it and answer on `reply`.
     ClipboardWanted(ClipboardWanted),
@@ -116,6 +116,13 @@ pub trait PlatformAdapter: Send {
     /// Cached by the watcher, so this costs a clone and never touches the
     /// system clipboard. Used to bring a newly connected peer up to date.
     fn current_clipboard(&self) -> Option<ClipboardContent>;
+
+    /// Hash of `current_clipboard()`, without cloning it.
+    fn current_clipboard_hash(&self) -> Option<u64>;
+
+    /// A peer offered content with this hash: if it reaches the local clipboard
+    /// some other way, it is an echo, not a new copy (ADR 0016).
+    fn expect_clipboard(&self, hash: u64);
 
     // -- Grab tick (called every 16ms while focus is remote) --
 

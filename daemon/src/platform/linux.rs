@@ -101,7 +101,7 @@ impl PlatformAdapter for LinuxAdapter {
                         }
                     }
                     Some(event) = clip_rx.recv() => {
-                        if tx.send(PlatformEvent::ClipboardChanged(event.content)).await.is_err() {
+                        if tx.send(PlatformEvent::ClipboardChanged { content: event.content, hash: event.hash }).await.is_err() {
                             return;
                         }
                     }
@@ -212,6 +212,16 @@ impl PlatformAdapter for LinuxAdapter {
 
     fn current_clipboard(&self) -> Option<ClipboardContent> {
         self.clipboard.as_ref().and_then(|c| c.current())
+    }
+
+    fn current_clipboard_hash(&self) -> Option<u64> {
+        self.clipboard.as_ref().and_then(|c| c.current_hash())
+    }
+
+    fn expect_clipboard(&self, hash: u64) {
+        if let Some(ref clipboard) = self.clipboard {
+            clipboard.expect(hash);
+        }
     }
 
     fn on_grab_tick(&self) {

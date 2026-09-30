@@ -31,7 +31,7 @@ use objc2_app_kit::{
     NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardWriting,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSData, NSObject, NSObjectProtocol, NSString};
-use tracing::{info, warn};
+use tracing::warn;
 
 use super::PromiseMarks;
 use crate::net::protocol::{ClipboardContent, ClipboardKind};
@@ -177,7 +177,8 @@ impl Promises {
 /// main dispatch queue — clipboard promises and their paste requests. Call it
 /// from `main` after moving the async runtime to another thread.
 pub fn run_main_loop() -> ! {
-    info!("Main thread serving the macOS run loop (clipboard promises)");
+    // No log line here: logging is set up by the coordinator thread, which may
+    // not have got that far yet.
     loop {
         core_foundation::runloop::CFRunLoop::run_in_mode(
             // SAFETY: a CoreFoundation constant.
