@@ -15,6 +15,48 @@ pub struct FileReceiver {
     bytes_written: u64,
 }
 
+/// Largest file a peer may send. Anything bigger is refused up front.
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// The peer's filename reduced to a plain name inside the download folder,
+/// or `None` if nothing safe is left.
+///
+/// The name comes from the network. Joined as-is, `../../.zshrc` or an
+/// absolute path wrote anywhere in the user's account (and `join` with an
+/// absolute path replaces the folder entirely) — a peer could overwrite a
+/// shell startup file and run code as the user. Only the last path component
+/// survives, either separator counts, and `.`/`..`/empty/control characters
+/// are refused.
+pub fn safe_file_name(name: &str) -> Option<String> {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    if last.is_empty() || last == "." || last == ".." || last.len() > 255 {
+        return None;
+    }
+    if last.chars().any(|c| c.is_control() || c == ':') {
+        return None;
+    }
+    Some(last.to_string())
+}
+
+/// Open a new file for `name` in `dir` without ever replacing one: `a.txt`,
+/// then `a (1).txt`, `a (2).txt`, …
+async fn create_unique(dir: &std::path::Path, name: &str) -> Result<(File, PathBuf)> {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    for n in 0..1000 {
+        let candidate = if n == 0 { name.to_string() } else { format!("{} ({}){}", stem, n, ext) };
+        let path = dir.join(&candidate);
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await {
+            Ok(file) => return Ok((file, path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    bail!("No free name for {} in {}", name, dir.display())
+}
+
 impl FileReceiver {
     pub async fn new(
         download_dir: &std::path::Path,
@@ -22,8 +64,13 @@ impl FileReceiver {
         expected_size: u64,
         expected_hash: String,
     ) -> Result<Self> {
-        let path = download_dir.join(filename);
-        let file = File::create(&path).await?;
+        let Some(name) = safe_file_name(filename) else {
+            bail!("Refusing unsafe file name {:?}", filename);
+        };
+        if expected_size > MAX_FILE_BYTES {
+            bail!("Refusing {} byte file (limit {})", expected_size, MAX_FILE_BYTES);
+        }
+        let (file, path) = create_unique(download_dir, &name).await?;
 
         Ok(Self {
             file,
@@ -36,6 +83,14 @@ impl FileReceiver {
     }
 
     pub async fn write_chunk(&mut self, data: &[u8]) -> Result<()> {
+        // Never write past the size the sender declared (and was accepted for).
+        if self.bytes_written + data.len() as u64 > self.expected_size {
+            bail!(
+                "Peer sent more than the declared {} bytes for {}",
+                self.expected_size,
+                self.path.display()
+            );
+        }
         self.file.write_all(data).await?;
         self.hasher.update(data);
         self.bytes_written += data.len() as u64;
@@ -46,9 +101,20 @@ impl FileReceiver {
         self.bytes_written
     }
 
+    /// Delete the partial file of a transfer that did not complete.
+    pub async fn discard(self) {
+        drop(self.file);
+        let _ = tokio::fs::remove_file(&self.path).await;
+    }
+
     pub async fn finalize(mut self) -> Result<PathBuf> {
         self.file.flush().await?;
-        let hash = format!("{:x}", self.hasher.finalize());
+        let ok_size = self.bytes_written == self.expected_size;
+        let hash = format!("{:x}", self.hasher.clone().finalize());
+        if hash != self.expected_hash || !ok_size {
+            // A failed file must not be left looking complete.
+            let _ = tokio::fs::remove_file(&self.path).await;
+        }
         if hash != self.expected_hash {
             bail!(
                 "Hash mismatch: expected {}, got {}",
@@ -74,6 +140,51 @@ mod tests {
 
     fn sha256_hex(data: &[u8]) -> String {
         format!("{:x}", Sha256::digest(data))
+    }
+
+    #[test]
+    fn peer_file_names_cannot_leave_the_download_folder() {
+        assert_eq!(safe_file_name("report.pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(safe_file_name("../../.zshrc").as_deref(), Some(".zshrc"));
+        assert_eq!(safe_file_name("/Users/someone/.zshrc").as_deref(), Some(".zshrc"));
+        assert_eq!(safe_file_name("..\\..\\evil.bat").as_deref(), Some("evil.bat"));
+        assert_eq!(safe_file_name("C:\\Windows\\x.dll").as_deref(), Some("x.dll"));
+        for bad in ["", ".", "..", "dir/", "a\u{0}b", "line\nbreak", "c:stream"] {
+            assert_eq!(safe_file_name(bad), None, "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_existing_file_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::write(dir.path().join("a.txt"), b"keep me").await.unwrap();
+        let r = FileReceiver::new(dir.path(), "../a.txt", 1, sha256_hex(b"x")).await.unwrap();
+        assert_eq!(r.path, dir.path().join("a (1).txt"));
+        assert_eq!(tokio::fs::read(dir.path().join("a.txt")).await.unwrap(), b"keep me");
+    }
+
+    #[tokio::test]
+    async fn more_than_the_declared_size_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = FileReceiver::new(dir.path(), "f.bin", 4, sha256_hex(b"abcd")).await.unwrap();
+        r.write_chunk(b"abcd").await.unwrap();
+        assert!(r.write_chunk(b"e").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn oversized_offers_and_unsafe_names_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(FileReceiver::new(dir.path(), "big", MAX_FILE_BYTES + 1, String::new()).await.is_err());
+        assert!(FileReceiver::new(dir.path(), "..", 1, String::new()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_transfer_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = FileReceiver::new(dir.path(), "f.bin", 4, sha256_hex(b"abcd")).await.unwrap();
+        r.write_chunk(b"abzz").await.unwrap();
+        assert!(r.finalize().await.is_err());
+        assert!(!dir.path().join("f.bin").exists());
     }
 
     #[tokio::test]

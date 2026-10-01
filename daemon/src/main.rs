@@ -200,6 +200,13 @@ fn apply_peer_clipboard(platform: &dyn platform::PlatformAdapter, content: Clipb
     platform.queue_clipboard_write(content);
 }
 
+/// A message's variant name, for logs — never its payload (clipboard and file
+/// data are user data).
+fn message_kind(message: &WireMessage) -> String {
+    let full = format!("{:?}", message);
+    full.split(|c: char| c == ' ' || c == '(' || c == '{').next().unwrap_or("?").to_string()
+}
+
 /// Ask the UI app to flash this machine's displays (ADR 0020). Never waits: a
 /// full UI channel drops the flash rather than delay the cursor.
 fn flash(broadcast_tx: &mpsc::Sender<DaemonEvent>, kind: ipc::protocol::FlashKind) {
@@ -1150,6 +1157,18 @@ async fn main() -> Result<()> {
                     }
 
                     PeerEvent::Message { machine_id, message } => {
+                        // Deny by default: an unpaired peer stays connected so the
+                        // user can accept it, and for that only heartbeats are
+                        // needed. Everything else — input, focus, clipboard, files,
+                        // layout, restart, locate — needs a trusted fingerprint.
+                        // Checking each message separately missed some: an unpaired
+                        // peer could restart this daemon or write files.
+                        if !matches!(message, WireMessage::Ping(_) | WireMessage::Pong(_))
+                            && !peer_trusted(&known_peers, &peer_fingerprints, &machine_id)
+                        {
+                            debug!("Dropping {} from unpaired peer {}", message_kind(&message), machine_id);
+                            continue;
+                        }
                         match message {
                             WireMessage::Ping(ts) => {
                                 clocks.entry(machine_id.clone()).or_default().on_ping(ts);
@@ -1610,10 +1629,17 @@ async fn main() -> Result<()> {
                                 }
                             }
                             WireMessage::FileChunk { transfer_id, offset: _, data } => {
+                                // Only the peer that offered the file may write into it.
+                                if active_receives.get(&transfer_id).is_some_and(|(peer, _, _)| peer != &machine_id) {
+                                    warn!("Chunk for transfer {} from {}, which did not offer it — ignored", transfer_id, machine_id);
+                                    continue;
+                                }
                                 if let Some((_peer_id, ref mut receiver, ref mut progress)) = active_receives.get_mut(&transfer_id) {
                                     if let Err(e) = receiver.write_chunk(&data).await {
                                         warn!("Failed to write chunk for transfer {}: {}", transfer_id, e);
-                                        active_receives.remove(&transfer_id);
+                                        if let Some((_, receiver, _)) = active_receives.remove(&transfer_id) {
+                                            receiver.discard().await;
+                                        }
                                     } else {
                                         progress.update(data.len() as u64);
                                         // Throttle UI updates: every 256KB.
@@ -1629,6 +1655,10 @@ async fn main() -> Result<()> {
                                 }
                             }
                             WireMessage::FileComplete { transfer_id } => {
+                                if active_receives.get(&transfer_id).is_some_and(|(peer, _, _)| peer != &machine_id) {
+                                    warn!("FileComplete for transfer {} from {}, which did not offer it — ignored", transfer_id, machine_id);
+                                    continue;
+                                }
                                 if let Some((_peer_id, receiver, progress)) = active_receives.remove(&transfer_id) {
                                     match receiver.finalize().await {
                                         Ok(path) => {

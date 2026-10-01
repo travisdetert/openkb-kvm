@@ -199,7 +199,21 @@ second, pegging the daemons and stalling cursor forwarding behind it.
 
 ## File Transfer
 
-> **Status: Not yet wired into the coordinator.** The wire messages (`FileOffer`, `FileAccept`, `FileReject`, `FileChunk`, `FileComplete`), sender (`FileChunkReader`), receiver (`FileReceiver`), and progress tracker (`TransferProgress`) are all implemented, but the coordinator's `tokio::select!` loop does not yet handle these messages. The UI components for transfer progress are built and ready. Unhandled wire messages are logged as `debug!("Unhandled message...")`.
+**Status: wired.** The UI's `SendFile` request offers a file; a *paired* peer
+accepts automatically into its download folder (`download_dir`), and the
+transfer is chunked and verified by SHA-256 and size.
+
+**Receiving is defensive** (`transfer/receiver.rs`), because every field of an
+offer comes from the network:
+- only from paired peers (deny-by-default gate, docs/security.md), and only the
+  peer that made the offer may send its chunks or complete it;
+- the filename is reduced to a plain name (`safe_file_name`): `../../.zshrc`
+  becomes `.zshrc` in the download folder, absolute paths and either separator
+  are stripped, `.`/`..`/control characters refused. Before 2026-10-01 the name
+  was joined as given — any peer could write anywhere in the account;
+- an existing file is never replaced (`a (1).txt`, …);
+- at most `MAX_FILE_BYTES` (4 GiB), and never more than the declared size;
+- a transfer that fails its hash or size check, or a write, leaves no file.
 
 Files can be sent between peers using an offer/accept/reject flow over the existing TLS connection. Transfers are chunked and integrity-verified.
 

@@ -77,10 +77,11 @@ async fn test_sender_receiver_corruption_detected() {
     let mut receiver =
         FileReceiver::new(download_dir.path(), &filename, size, hash).await.unwrap();
 
-    // Write corrupted data (same length but different content)
-    receiver.write_chunk(b"corrupted_content").await.unwrap();
+    // Corrupted data of exactly the declared length (16 bytes): only the hash
+    // can catch it. (A longer write is now refused at write_chunk.)
+    receiver.write_chunk(b"corrupted conten").await.unwrap();
 
-    // Finalize should fail with hash mismatch (and possibly size mismatch)
+    // Finalize should fail with a hash mismatch
     let result = receiver.finalize().await;
     assert!(result.is_err());
 }
