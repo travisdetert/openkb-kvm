@@ -921,6 +921,21 @@ fn is_modifier_pressed(keycode: u16, flags: CGEventFlags) -> bool {
     flags.contains(flag)
 }
 
+/// The event type a forwarded key is injected as. A held modifier (Command,
+/// Shift, Option, Control, either side) is a flags-changed event, as from a
+/// real keyboard — not a key-down. Injected as a key-down, macOS never saw
+/// Command held: the app switcher opened and committed on every Tab, so holding
+/// Command and tapping Tab to walk the list only ever flipped between the two
+/// most recent apps (macbook2019, 2026-10-01). Caps Lock toggles rather than
+/// being held and keeps its key events.
+fn injected_key_type(keycode: u16, down: bool) -> CGEventType {
+    match keycode {
+        54 | 55 | 56 | 58 | 59 | 60 | 61 | 62 => CGEventType::FlagsChanged,
+        _ if down => CGEventType::KeyDown,
+        _ => CGEventType::KeyUp,
+    }
+}
+
 fn extract_modifiers(flags: CGEventFlags) -> Modifiers {
     Modifiers {
         shift: flags.contains(CGEventFlags::CGEventFlagShift),
@@ -996,6 +1011,9 @@ impl InputInjector for MacOSInjector {
                 debug!("Injecting KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
                 let cg_event = CGEvent::new_keyboard_event(source, *keycode, true)
                     .map_err(|_| anyhow::anyhow!("Failed to create keyboard event"))?;
+                cg_event.set_type(injected_key_type(*keycode, true));
+                // For a modifier, the flags after the change: Command set on
+                // press, clear on release — what tells macOS it is held.
                 cg_event.set_flags(modifiers_to_cg_flags(*modifiers));
                 tag(&cg_event);
                 cg_event.post(CGEventTapLocation::HID);
@@ -1004,6 +1022,9 @@ impl InputInjector for MacOSInjector {
                 debug!("Injecting KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
                 let cg_event = CGEvent::new_keyboard_event(source, *keycode, false)
                     .map_err(|_| anyhow::anyhow!("Failed to create keyboard event"))?;
+                cg_event.set_type(injected_key_type(*keycode, false));
+                // For a modifier, the flags after the change: Command set on
+                // press, clear on release — what tells macOS it is held.
                 cg_event.set_flags(modifiers_to_cg_flags(*modifiers));
                 tag(&cg_event);
                 cg_event.post(CGEventTapLocation::HID);
@@ -1247,5 +1268,26 @@ mod warp_tests {
     #[test]
     fn no_warp_is_a_no_op() {
         assert_eq!(strip_warp(7, -3, 0, 0), (7, -3));
+    }
+}
+
+#[cfg(test)]
+mod injected_key_tests {
+    use super::*;
+
+    #[test]
+    fn held_modifiers_are_injected_as_flags_changed() {
+        for keycode in [54, 55, 56, 58, 59, 60, 61, 62] {
+            assert!(matches!(injected_key_type(keycode, true), CGEventType::FlagsChanged), "{keycode} down");
+            assert!(matches!(injected_key_type(keycode, false), CGEventType::FlagsChanged), "{keycode} up");
+        }
+    }
+
+    #[test]
+    fn other_keys_and_caps_lock_stay_key_events() {
+        for keycode in [48, 0, 53, 57] {
+            assert!(matches!(injected_key_type(keycode, true), CGEventType::KeyDown), "{keycode}");
+            assert!(matches!(injected_key_type(keycode, false), CGEventType::KeyUp), "{keycode}");
+        }
     }
 }
