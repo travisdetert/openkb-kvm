@@ -4,7 +4,7 @@ Date: 2026-10-01
 
 ## Status
 
-Accepted.
+Accepted — **Implemented 2026-10-01**.
 
 ## Context
 

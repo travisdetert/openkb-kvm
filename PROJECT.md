@@ -57,6 +57,11 @@ v1 is done when all of these are true.
   anything else (ADR 0015), silent background clipboard with trust gating
   (ADR 0019), the app draws the flash on every OS (ADR 0020), the controlling
   Mac hides its cursor, and the mDNS name clash that renamed framework.
+  2026-10-01: media keys follow focus; normalized machines (ADR 0023) —
+  framework reports its logical 1440×900 (it reported XWayland's 2880×1800,
+  so the cursor crossed it at half speed), plus pointer speed per machine and
+  opt-in physical-size and cursor-size matching; driven machines are now told
+  when they stop being driven (`FocusLeave`).
 - **Next:** Add the Developer ID secrets and tag `v0.2.0` for signed installers,
   then validate onboarding on a fresh machine of each OS; decide framework's
   install (repo build vs `.deb`).
