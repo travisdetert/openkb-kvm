@@ -153,17 +153,26 @@ if [[ "$OS" == "Darwin" ]]; then
     # starting". Comparing timestamps with the moment this script launched the
     # app missed a daemon that had already started (reported as ungranted on
     # both Macs while the tap was running fine).
-    current_run() { sed -E 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null | awk '/input capture starting/ {buf=""} {buf = buf $0 "\n"} END {printf "%s", buf}'; }
+    # (Found by line number: buffering the run in awk was quadratic, and on a
+    # 23 MB log one check took 14 s — the wait ran out before it could succeed
+    # and the installer asked for a permission that was already granted.)
+    current_run() {
+        local n
+        n="$(grep -n "input capture starting" "$LOG" 2>/dev/null | tail -1 | cut -d: -f1)"
+        [[ -n "$n" ]] && tail -n +"$n" "$LOG" | sed -E 's/\x1b\[[0-9;]*m//g'
+    }
     # A daemon from the installed bundle that started after the old copy was
     # stopped — whoever launched it (the app, or a quitting app respawning it).
     # Otherwise the log's last run could still be the old daemon's.
     new_daemon() {
         local pid age
-        pid="$(pgrep -f "/Applications/OpenKB-KVM.app/Contents/Resources/bin/openkb-kvm-daemon" | head -1)"
-        [[ -n "$pid" ]] || return 1
-        # etime is [[dd-]hh:]mm:ss
-        age="$(ps -o etime= -p "$pid" | awk -F'[-:]' '{n=NF; s=$n+60*$(n-1); if (n>=3) s+=3600*$(n-2); if (n==4) s+=86400*$1; print s}')"
-        (( $(date +%s) - age >= STOPPED_AT - 1 ))
+        # Any of them: an old daemon still exiting must not hide the new one.
+        for pid in $(pgrep -f "/Applications/OpenKB-KVM.app/Contents/Resources/bin/openkb-kvm-daemon"); do
+            # etime is [[dd-]hh:]mm:ss
+            age="$(ps -o etime= -p "$pid" | awk -F'[-:]' '{n=NF; s=$n+60*$(n-1); if (n>=3) s+=3600*$(n-2); if (n==4) s+=86400*$1; print s}')"
+            [[ -n "$age" ]] && (( $(date +%s) - age >= STOPPED_AT - 1 )) && return 0
+        done
+        return 1
     }
     granted() { new_daemon && current_run | grep -q "CGEventTap created successfully"; }
     for _ in $(seq 20); do granted && break; sleep 1; done

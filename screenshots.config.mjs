@@ -34,5 +34,19 @@ export default {
       localStorage: { 'okb.theme': 'light' },
       settle: 6000,
     },
+    // This machine's panel, opened by clicking its screen: the measured
+    // display and cursor, and the normalize switches (ADR 0023).
+    {
+      name: 'device-panel-dark',
+      localStorage: { 'okb.theme': 'dark' },
+      settle: 6000,
+      steps: [{ click: 'rect.svg-screen-rect.local' }, { wait: 800 }],
+    },
+    {
+      name: 'device-panel-light',
+      localStorage: { 'okb.theme': 'light' },
+      settle: 6000,
+      steps: [{ click: 'rect.svg-screen-rect.local' }, { wait: 800 }],
+    },
   ],
 };
