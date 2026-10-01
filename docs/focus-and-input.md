@@ -161,6 +161,12 @@ sequenceDiagram
     CoordA->>CoordA: DaemonEvent::Flash{arrive} to the app
 ```
 
+The arrival cue is a glow and a ring closing in on the pointer, on its
+display only; `DaemonEvent::Flash` carries `at` (where the daemon placed the
+cursor) for Wayland, where the app cannot read the pointer. A whole-screen
+flash is only the fallback when neither knows
+([ADR 0024](adr/0024-arrival-cue-at-the-pointer.md)).
+
 **Arrival order is fixed: cursor, then flash, then everything else.** Nothing
 runs between the coordinator deciding the handoff and the pointer being placed
 and shown — no clipboard work, no UI notification, no waiting. The flash starts

@@ -102,7 +102,12 @@ pub enum DaemonEvent {
     FocusChanged { focus: String },
     /// Flash this machine's displays: the cursor just arrived here, or the
     /// user shook the mouse to find it. Drawn by the UI app (ADR 0020).
-    Flash { kind: FlashKind },
+    ///
+    /// `at`: where the cursor was just placed, in this machine's desktop
+    /// coordinates, when the daemon placed it. The UI uses it only where it
+    /// cannot read the pointer itself (Wayland), so the cue is drawn at the
+    /// pointer there too.
+    Flash { kind: FlashKind, at: Option<(i32, i32)> },
     /// Remote peer requested we show the debug/config panel.
     ShowDebugPanel,
     /// Normalization settings and measurements (ADR 0023).

@@ -10,7 +10,7 @@ Software KVM switch that lets you share a keyboard and mouse across multiple com
 
 ## How It Works
 
-Push your cursor through the edge of one screen and it appears on the next machine — a deliberate push, so reaching for a menu bar never sends your keyboard away. Keyboard and mouse input follow, the arriving screen flashes, and the machine you left hides its cursor. Clipboard text and images sync silently in the background, so a paste never waits. Files can be sent between machines with drag-and-drop.
+Push your cursor through the edge of one screen and it appears on the next machine — a deliberate push, so reaching for a menu bar never sends your keyboard away. Keyboard and mouse input follow, a soft glow and a ring close in on the cursor where it lands, and the machine you left hides its cursor. Clipboard text and images sync silently in the background, so a paste never waits. Files can be sent between machines with drag-and-drop.
 
 All traffic is encrypted over TLS with Trust-On-First-Use (TOFU) authentication: the first time a peer connects you're prompted to verify and accept its fingerprint, and **input is never forwarded to or injected from an unaccepted peer**. Peers discover each other automatically via mDNS — no configuration needed for basic LAN use.
 
@@ -24,9 +24,9 @@ All traffic is encrypted over TLS with Trust-On-First-Use (TOFU) authentication:
 | Focus reclaim (touch local input to take back control) | ✅ | ✅ | ✅ |
 | File transfer | ✅ | ✅ | ✅ |
 | Daemon ↔ UI IPC | Unix socket | Unix socket | named pipe |
-| Arrival / locate flash (drawn by the app) | ✅ | ✅ | ✅ |
+| Arrival / locate cue at the pointer (drawn by the app) | ✅ | ✅ | ✅ |
 
-The arrival and locate flashes are drawn by the app's own overlay windows on every OS (ADR 0020).
+The arrival and locate cues are drawn at the pointer by the app's own overlay windows on every OS (ADR 0020, ADR 0024); on Wayland, where the app cannot read the pointer, the daemon tells it where it placed the cursor.
 Linux works on both X11 and Wayland. On Wayland, edges are detected through the
 desktop's **InputCapture portal** (GNOME 45+, KDE Plasma 6.1+), which asks you to
 **Allow** input capture each time the daemon starts — see

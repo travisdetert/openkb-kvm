@@ -76,6 +76,7 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
 | `ArrangementUpdated` | `{ screens: ScreenRect[] }` | Screen layout changed |
 | `FocusChanged` | `{ focus }` | Focus state changed (e.g., `"Local"`, `"Remote(peer-abc)"`) |
 | `ShowDebugPanel` | none | Remote peer requested debug panel |
+| `Flash` | `{ kind: "arrive" \| "locate", at: [x, y] \| null }` | Draw the arrival or locate cue (ADR 0020, 0024); intercepted by the app's main process, never reaches the renderer. `at` is where the daemon placed the cursor, used where the app cannot read the pointer (Wayland) |
 | `Normalization` | `NormalizationInfo` | Settings plus measurements: our points/mm and cursor mm, and per peer its speed, points/mm, cursor mm and effective `motion_factor` ([ADR 0023](adr/0023-normalize-machines.md)) |
 
 ## Data Types

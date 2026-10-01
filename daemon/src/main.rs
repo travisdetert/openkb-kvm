@@ -213,9 +213,9 @@ fn message_kind(message: &WireMessage) -> String {
 
 /// Ask the UI app to flash this machine's displays (ADR 0020). Never waits: a
 /// full UI channel drops the flash rather than delay the cursor.
-fn flash(broadcast_tx: &mpsc::Sender<DaemonEvent>, kind: ipc::protocol::FlashKind) {
+fn flash(broadcast_tx: &mpsc::Sender<DaemonEvent>, kind: ipc::protocol::FlashKind, at: Option<(i32, i32)>) {
     timing::mark("flash_requested", format_args!("kind={:?}", kind));
-    let _ = broadcast_tx.try_send(DaemonEvent::Flash { kind });
+    let _ = broadcast_tx.try_send(DaemonEvent::Flash { kind, at });
 }
 
 /// What motion forwarded to `target` is multiplied by (ADR 0023): its speed
@@ -657,7 +657,7 @@ async fn main() -> Result<()> {
                                     set_focus!(focus, FocusState::Local, broadcast_tx);
                                     let _ = platform.release();
                                     last_edge_transition = Instant::now();
-                                    flash(&broadcast_tx, FlashKind::Arrive);
+                                    flash(&broadcast_tx, FlashKind::Arrive, None);
                                     info!("Focus returned to local (peer disconnected)");
                                 }
                             }
@@ -1271,7 +1271,7 @@ async fn main() -> Result<()> {
                                     set_focus!(focus, FocusState::Local, broadcast_tx);
                                     let _ = platform.release();
                                     last_edge_transition = Instant::now();
-                                    flash(&broadcast_tx, FlashKind::Arrive);
+                                    flash(&broadcast_tx, FlashKind::Arrive, None);
                                     info!("Focus returned to local (peer disconnected)");
                                 }
                             }
@@ -1411,7 +1411,7 @@ async fn main() -> Result<()> {
                                 // once.
                                 let _ = platform.warp_cursor(x, y);
                                 let _ = platform.release();
-                                flash(&broadcast_tx, FlashKind::Arrive);
+                                flash(&broadcast_tx, FlashKind::Arrive, Some((x, y)));
                                 timing::mark("cursor_placed", format_args!("x={} y={}", x, y));
                                 first_move_pending = true;
                                 controlled_by = Some(machine_id.clone());
@@ -1436,7 +1436,7 @@ async fn main() -> Result<()> {
                                         set_focus!(focus, FocusState::Local, broadcast_tx);
                                         let _ = platform.release();
                                         last_edge_transition = Instant::now();
-                                        flash(&broadcast_tx, FlashKind::Arrive);
+                                        flash(&broadcast_tx, FlashKind::Arrive, None);
                                         info!("Focus returned to local (remote user reclaimed)");
                                     }
                                 }
@@ -1458,7 +1458,7 @@ async fn main() -> Result<()> {
                             }
                             WireMessage::LocateCursor => {
                                 info!("LocateCursor from {} — flashing this screen", machine_id);
-                                flash(&broadcast_tx, FlashKind::Locate);
+                                flash(&broadcast_tx, FlashKind::Locate, None);
                             }
                             WireMessage::RestartRequest => {
                                 info!("RestartRequest received from peer {} — re-execing", machine_id);
@@ -1974,7 +1974,7 @@ async fn main() -> Result<()> {
                                 match &focus {
                                     FocusState::Local => {
                                         info!("Mouse shake detected — flashing local screen");
-                                        flash(&broadcast_tx, FlashKind::Locate);
+                                        flash(&broadcast_tx, FlashKind::Locate, None);
                                     }
                                     FocusState::Remote(target_id) => {
                                         info!("Mouse shake detected — asking {} to flash", target_id);
@@ -2096,7 +2096,7 @@ async fn main() -> Result<()> {
                                             // logging or UI notification.
                                             let _ = platform.release();
                                             let _ = platform.warp_cursor(x, y);
-                                            flash(&broadcast_tx, FlashKind::Arrive);
+                                            flash(&broadcast_tx, FlashKind::Arrive, Some((x, y)));
                                             timing::mark("cursor_placed", format_args!("x={} y={}", x, y));
                                             last_edge_transition = Instant::now();
                                             info!("Remote cursor left {} at ({}, {}) — focus returns here at ({}, {})",

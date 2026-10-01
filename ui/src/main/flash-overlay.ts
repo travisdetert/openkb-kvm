@@ -16,6 +16,9 @@ export type FlashKind = 'arrive' | 'locate';
 /** A pulse: ms to rise, peak opacity, ms to fall. */
 type Pulse = [rise: number, peak: number, fall: number];
 
+// The whole-screen flash. Only a last resort now: where the pointer position
+// is unknown to both this app and the daemon. Wherever it is known, the cue is
+// drawn at the pointer instead (GLOW + RINGS).
 const PATTERNS: Record<FlashKind, { pulses: Pulse[]; gap: number }> = {
   // Confirms a handover the user just made: soft.
   arrive: { pulses: [[100, 0.15, 150]], gap: 0 },
@@ -33,6 +36,24 @@ const RINGS: Record<FlashKind, { count: number; duration: number; start: number 
   arrive: { count: 1, duration: 420, start: 4 },
   locate: { count: 2, duration: 650, start: 7 },
 };
+
+/**
+ * The arrival glow: a soft light that closes in on the pointer with the ring,
+ * on the pointer's display only. It replaced a flash of every display, which
+ * the owner found distracting next to the ring ("attentive enough but not too
+ * annoying" — 2026-10-01). `size` px across at rest, starting `start` times
+ * that, peaking at `peak` opacity.
+ */
+export const GLOW = { size: 360, duration: 480, start: 1.8, peak: 0.9 };
+
+/** Keyframes for the glow: it closes in, brightens, then fades as it settles. Pure; tested. */
+export function glowKeyframes(): { transform: string; opacity: number; offset?: number }[] {
+  return [
+    { transform: `scale(${GLOW.start})`, opacity: 0 },
+    { transform: 'scale(1.15)', opacity: GLOW.peak, offset: 0.45 },
+    { transform: 'scale(0.9)', opacity: 0 },
+  ];
+}
 
 /** Web Animations keyframes and total duration for a pattern. Pure; tested. */
 export function keyframes(kind: FlashKind): { frames: { offset: number; opacity: number }[]; duration: number } {
@@ -56,13 +77,19 @@ const PAGE =
       '#f{position:fixed;inset:0;background:#fff;opacity:0}' +
       '.ring{position:fixed;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;' +
       'border:4px solid #fff;box-shadow:0 0 0 3px rgba(0,0,0,.55),inset 0 0 0 3px rgba(0,0,0,.55);pointer-events:none}' +
+      // White light with a faint dark rim, so it also reads on a white page.
+      '.glow{position:fixed;border-radius:50%;pointer-events:none;opacity:0;background:radial-gradient(circle,' +
+      'rgba(255,255,255,.5) 0,rgba(255,255,255,.2) 32%,rgba(255,255,255,0) 56%,rgba(0,0,0,.12) 63%,rgba(0,0,0,0) 71%)}' +
       '</style><div id="f"></div>' +
       '<script>window.flash=(frames,duration)=>{const f=document.getElementById("f");' +
       'f.getAnimations().forEach(a=>a.cancel());f.animate(frames,{duration,easing:"linear"});};' +
       'window.ring=(x,y,count,duration,start)=>{for(let i=0;i<count;i++){const r=document.createElement("div");' +
       'r.className="ring";r.style.left=x+"px";r.style.top=y+"px";r.style.opacity="0";document.body.appendChild(r);' +
       'r.animate([{transform:"scale("+start+")",opacity:0},{transform:"scale(1.5)",opacity:1,offset:.65},' +
-      '{transform:"scale(1)",opacity:0}],{duration,delay:i*duration*.6,easing:"ease-out"}).onfinish=()=>r.remove();}}</script>',
+      '{transform:"scale(1)",opacity:0}],{duration,delay:i*duration*.6,easing:"ease-out"}).onfinish=()=>r.remove();}};' +
+      'window.glow=(x,y,size,frames,duration)=>{const g=document.createElement("div");g.className="glow";' +
+      'g.style.cssText="left:"+(x-size/2)+"px;top:"+(y-size/2)+"px;width:"+size+"px;height:"+size+"px";' +
+      'document.body.appendChild(g);g.animate(frames,{duration,easing:"ease-out"}).onfinish=()=>g.remove();};</script>',
   );
 
 let windows: BrowserWindow[] = [];
@@ -120,35 +147,39 @@ function show(win: BrowserWindow, script: string): void {
 }
 
 /**
- * Play a cue. Arrival: a soft flash on every display plus a ring at the
- * pointer. Locate: rings at the pointer, on its display only. Where the
- * pointer position is unknown (Wayland), the flash alone. Returns immediately.
+ * Play a cue, drawn at the pointer on its display only. Arrival: a glow that
+ * closes in with a ring. Locate: rings. The pointer comes from Electron, or —
+ * where Electron cannot read it (Wayland) — from `at`, where the daemon just
+ * placed it. Only when neither knows does it fall back to a soft flash of
+ * every display. Returns immediately.
  */
-export function flash(kind: FlashKind): void {
-  const { frames, duration } = keyframes(kind);
+export function flash(kind: FlashKind, at?: [number, number] | null): void {
   const rings = RINGS[kind];
   const tUs = Math.round((performance.timeOrigin + performance.now()) * 1000);
   const displays = screen.getAllDisplays();
-  const withRing = !pointerUnknown();
-  console.log(`t_us=${tUs} stage=flash_start overlay kind=${kind} displays=${windows.length} ring=${withRing}`);
+  const p = pointerUnknown() ? (at ? { x: at[0], y: at[1] } : null) : screen.getCursorScreenPoint();
+  console.log(
+    `t_us=${tUs} stage=flash_start overlay kind=${kind} displays=${windows.length} at=${p ? `${p.x},${p.y}` : 'unknown'}`,
+  );
 
   let longest = 0;
-  if (kind === 'arrive' || !withRing) {
+  const d = p ? screen.getDisplayNearestPoint(p) : null;
+  const win = d ? windows[displays.findIndex((x) => x.id === d.id)] : undefined;
+  if (p && d && win) {
+    const x = p.x - d.bounds.x;
+    const y = p.y - d.bounds.y;
+    let script = `window.ring && window.ring(${x}, ${y}, ${rings.count}, ${rings.duration}, ${rings.start});`;
+    longest = rings.duration * (1 + 0.6 * (rings.count - 1));
+    if (kind === 'arrive') {
+      script += `window.glow && window.glow(${x}, ${y}, ${GLOW.size}, ${JSON.stringify(glowKeyframes())}, ${GLOW.duration});`;
+      longest = Math.max(longest, GLOW.duration);
+    }
+    show(win, script);
+  } else {
+    const { frames, duration } = keyframes(kind);
     const script = `window.flash && window.flash(${JSON.stringify(frames)}, ${duration})`;
     for (const w of windows) show(w, script);
     longest = duration;
-  }
-  if (withRing) {
-    const p = screen.getCursorScreenPoint();
-    const d = screen.getDisplayNearestPoint(p);
-    const i = displays.findIndex((x) => x.id === d.id);
-    const win = windows[i];
-    if (win) {
-      const x = p.x - d.bounds.x;
-      const y = p.y - d.bounds.y;
-      show(win, `window.ring && window.ring(${x}, ${y}, ${rings.count}, ${rings.duration}, ${rings.start})`);
-      longest = Math.max(longest, rings.duration * (1 + 0.6 * (rings.count - 1)));
-    }
   }
   if (hideTimer) clearTimeout(hideTimer);
   hideTimer = setTimeout(() => {

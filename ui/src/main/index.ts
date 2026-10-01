@@ -90,7 +90,12 @@ function createWindow() {
   // Forward daemon events to renderer.
   ipcBridge.on('event', (event) => {
     if (event?.type === 'Flash') {
-      flash(event.payload?.kind === 'locate' ? 'locate' : 'arrive');
+      const at = event.payload?.at;
+      const point =
+        Array.isArray(at) && at.length === 2 && at.every((n: unknown) => Number.isFinite(n))
+          ? ([at[0], at[1]] as [number, number])
+          : null;
+      flash(event.payload?.kind === 'locate' ? 'locate' : 'arrive', point);
       return;
     }
     mainWindow?.webContents.send('daemon-event', event);
