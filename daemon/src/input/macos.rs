@@ -903,6 +903,14 @@ fn convert_event(
             })
         }
         CGEventType::ScrollWheel => {
+            // A trackpad or Magic Mouse scrolls continuously: its line deltas
+            // are rounded and mostly 0 for a slow drag, so it travels in points
+            // (ADR 0026). A wheel mouse travels in notches.
+            if event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS) != 0 {
+                let dy = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1) as i32;
+                let dx = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2) as i32;
+                return (dx != 0 || dy != 0).then_some(InputEvent::ScrollSmooth { dx, dy });
+            }
             let dy = event
                 .get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1)
                 as i32;
@@ -1083,11 +1091,18 @@ impl InputInjector for MacOSInjector {
                 tag(&cg_event);
                 cg_event.post(CGEventTapLocation::HID);
             }
-            InputEvent::ScrollWheel { dx, dy } => {
+            InputEvent::ScrollWheel { dx, dy } | InputEvent::ScrollSmooth { dx, dy } => {
+                // Notches are lines; points are pixels. Before 2026-10-01 notches
+                // went out as pixels (unit 0, mislabelled "line"): one wheel
+                // notch scrolled one pixel, and a trackpad's mostly-zero line
+                // deltas scrolled next to nothing (ADR 0026).
+                const UNIT_PIXEL: u32 = 0; // kCGScrollEventUnitPixel
+                const UNIT_LINE: u32 = 1; // kCGScrollEventUnitLine
+                let unit = if matches!(event, InputEvent::ScrollSmooth { .. }) { UNIT_PIXEL } else { UNIT_LINE };
                 unsafe {
                     let cg_event = CGEventCreateScrollWheelEvent(
                         source.as_ptr() as *const _,
-                        0, // kCGScrollEventUnitLine
+                        unit,
                         2, // wheelCount
                         *dy,
                         *dx,

@@ -252,7 +252,8 @@ enum InputEvent {
     MouseMoveAbsolute { x: i32, y: i32 },     // Absolute position
     MouseButtonDown { button: MouseButton },
     MouseButtonUp { button: MouseButton },
-    ScrollWheel { dx: i32, dy: i32 },
+    ScrollWheel { dx: i32, dy: i32 },   // whole notches
+    ScrollSmooth { dx: i32, dy: i32 },  // points (trackpad), ADR 0026
 }
 
 struct Modifiers {
@@ -294,6 +295,7 @@ Source: `daemon/src/input/macos.rs`
 - **The tap callback never blocks.** macOS holds every click and keystroke on the machine while it runs, and disables a tap that is too slow ("disabled by timeout"; the daemon re-enables it). It hands events on with `try_send` — an event is dropped, and counted, if the coordinator is 1024 behind — and it does not log on hot paths. A `tap-health` thread reports timeouts, drops and the slowest callback every 5 s when there were any (`CGEventTap health …` in the log). It used `blocking_send`, and macbook2019 lost keyboard and mouse for seconds at a time
 - Requires the `foreign_types_shared::ForeignType` trait for `CGEvent::from_ptr`
 - Scroll events use raw FFI (`CGEventCreateScrollWheelEvent`) since the safe API doesn't expose scroll creation
+- Scrolling travels as `ScrollWheel` (whole notches, from a wheel) or `ScrollSmooth` (points, from a trackpad or Magic Mouse — `IsContinuous`); macOS injects them as line and pixel units, Linux/Windows as high-resolution wheel units at 50 points per notch (`input/scroll.rs`, [ADR 0026](adr/0026-scroll-in-points-and-notches.md))
 - `FlagsChanged` events (modifier-only key presses) are converted to `KeyDown`/`KeyUp` based on the modifier state delta. One without a modifier keycode (54–63) is dropped: it is macOS re-announcing the modifier state (it sends one, untagged, after an injected modifier), not a key — read as "A released" it reclaimed focus mid-shortcut
 - On injection, a held modifier (Command, Shift, Option, Control) is posted as `FlagsChanged` with the post-change flags, as a keyboard sends it. Posted as a key-down, macOS never saw Command held, so the app switcher committed on every Tab and holding Command to walk the list only flipped between two apps
 - `set_receiving_remote(true)` enables physical input detection — any local mouse/keyboard event triggers a reclaim signal; for the first 500 ms after control arrives, pointer **movement** does not count (`reclaims()`): placing the arriving cursor is a warp, and macOS reports that jump as an untagged mouse move — on macbook2019 about 250 ms later — which bounced control straight back. Keys and clicks still reclaim at once

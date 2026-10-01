@@ -332,7 +332,14 @@ pub struct LinuxInjector {
     x11_conn: Option<x11rb::rust_connection::RustConnection>,
     x11_screen: usize,
     wayland: bool,
+    /// Scroll remainders, vertical and horizontal (`input::scroll`).
+    scroll: std::sync::Mutex<(crate::input::scroll::WheelAxis, crate::input::scroll::WheelAxis)>,
 }
+
+/// High-resolution wheel axes (linux/input-event-codes.h), 120 per notch;
+/// uinput-sys predates them.
+const REL_WHEEL_HI_RES: u16 = 0x0b;
+const REL_HWHEEL_HI_RES: u16 = 0x0c;
 
 impl LinuxInjector {
     /// `desktop`: the logical desktop size, when known — the absolute pointer
@@ -354,6 +361,7 @@ impl LinuxInjector {
             x11_conn,
             x11_screen,
             wayland,
+            scroll: Default::default(),
         };
         if wayland {
             let (w, h) = desktop.or_else(|| injector.screen_size().ok()).unwrap_or((1920, 1080));
@@ -457,6 +465,9 @@ impl LinuxInjector {
                 uinput_sys::REL_Y as u64,
                 uinput_sys::REL_WHEEL as u64,
                 uinput_sys::REL_HWHEEL as u64,
+                // A trackpad's smooth scrolling arrives as fractions of a notch.
+                REL_WHEEL_HI_RES as u64,
+                REL_HWHEEL_HI_RES as u64,
             ] {
                 uinput_sys::ui_set_relbit(fd, axis)
                     .map_err(|e| anyhow::anyhow!("ui_set_relbit({}) failed: {}", axis, e))?;
@@ -593,12 +604,26 @@ impl InputInjector for LinuxInjector {
                 self.write_event(uinput_sys::EV_KEY as u16, code, 0)?;
                 self.syn()?;
             }
-            InputEvent::ScrollWheel { dx, dy } => {
-                if *dy != 0 {
-                    self.write_event(uinput_sys::EV_REL as u16, uinput_sys::REL_WHEEL as u16, *dy)?;
-                }
-                if *dx != 0 {
-                    self.write_event(uinput_sys::EV_REL as u16, uinput_sys::REL_HWHEEL as u16, *dx)?;
+            InputEvent::ScrollWheel { dx, dy } | InputEvent::ScrollSmooth { dx, dy } => {
+                // The device advertises high-resolution wheels, so libinput reads
+                // those; the legacy notch axes go out alongside whenever a whole
+                // notch has built up, as the kernel's own drivers do (ADR 0026).
+                let smooth = matches!(event, InputEvent::ScrollSmooth { .. });
+                let ((vy, ny), (vx, nx)) = {
+                    let mut axes = self.scroll.lock().map_err(|_| anyhow::anyhow!("scroll state poisoned"))?;
+                    let (v, h) = &mut *axes;
+                    if smooth { (v.smooth(*dy), h.smooth(*dx)) } else { (v.wheel(*dy), h.wheel(*dx)) }
+                };
+                let rel = uinput_sys::EV_REL as u16;
+                for (code, value) in [
+                    (REL_WHEEL_HI_RES, vy),
+                    (uinput_sys::REL_WHEEL as u16, ny),
+                    (REL_HWHEEL_HI_RES, vx),
+                    (uinput_sys::REL_HWHEEL as u16, nx),
+                ] {
+                    if value != 0 {
+                        self.write_event(rel, code, value)?;
+                    }
                 }
                 self.syn()?;
             }

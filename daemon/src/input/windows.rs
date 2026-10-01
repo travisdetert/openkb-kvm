@@ -301,11 +301,14 @@ fn current_modifiers() -> Modifiers {
 }
 
 /// Windows input injection using SendInput.
-pub struct WindowsInjector;
+pub struct WindowsInjector {
+    /// Smooth-scroll remainders, vertical and horizontal (`input::scroll`).
+    scroll: std::sync::Mutex<(crate::input::scroll::WheelAxis, crate::input::scroll::WheelAxis)>,
+}
 
 impl WindowsInjector {
     pub fn new() -> Self {
-        Self
+        Self { scroll: Default::default() }
     }
 }
 
@@ -462,40 +465,32 @@ impl InputInjector for WindowsInjector {
                     
                     SendInput(&[input], mem::size_of::<INPUT>() as i32);
                 }
-                InputEvent::ScrollWheel { dx, dy } => {
-                    if *dy != 0 {
+                InputEvent::ScrollWheel { dx, dy } | InputEvent::ScrollSmooth { dx, dy } => {
+                    // Wheel data is in 1/120 notch, so a trackpad's points go out
+                    // at full resolution (ADR 0026).
+                    let smooth = matches!(event, InputEvent::ScrollSmooth { .. });
+                    let ((vy, _), (vx, _)) = {
+                        let mut axes = self.scroll.lock().map_err(|_| anyhow::anyhow!("scroll state poisoned"))?;
+                        let (v, h) = &mut *axes;
+                        if smooth { (v.smooth(*dy), h.smooth(*dx)) } else { (v.wheel(*dy), h.wheel(*dx)) }
+                    };
+                    for (amount, flag) in [(vy, MOUSEEVENTF_WHEEL), (vx, MOUSEEVENTF_HWHEEL)] {
+                        if amount == 0 {
+                            continue;
+                        }
                         let input = INPUT {
                             r#type: INPUT_MOUSE,
                             Anonymous: INPUT_0 {
                                 mi: MOUSEINPUT {
                                     dx: 0,
                                     dy: 0,
-                                    mouseData: (*dy * 120) as u32,
-                                    dwFlags: MOUSEEVENTF_WHEEL,
+                                    mouseData: amount as u32,
+                                    dwFlags: flag,
                                     time: 0,
                                     dwExtraInfo: 0,
                                 },
                             },
                         };
-                        
-                        SendInput(&[input], mem::size_of::<INPUT>() as i32);
-                    }
-                    
-                    if *dx != 0 {
-                        let input = INPUT {
-                            r#type: INPUT_MOUSE,
-                            Anonymous: INPUT_0 {
-                                mi: MOUSEINPUT {
-                                    dx: 0,
-                                    dy: 0,
-                                    mouseData: (*dx * 120) as u32,
-                                    dwFlags: MOUSEEVENTF_HWHEEL,
-                                    time: 0,
-                                    dwExtraInfo: 0,
-                                },
-                            },
-                        };
-                        
                         SendInput(&[input], mem::size_of::<INPUT>() as i32);
                     }
                 }

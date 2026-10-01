@@ -18,6 +18,10 @@ pub enum InputEvent {
     /// injected in the target's native form (`input::media`). Appended last so
     /// every earlier variant keeps its wire index.
     MediaKey { key: MediaKey, down: bool },
+    /// Continuous scrolling (trackpad, Magic Mouse) in points, same direction
+    /// convention as `ScrollWheel`. `ScrollWheel` counts whole notches, which
+    /// rounds a slow two-finger drag to nothing (`input::scroll`, ADR 0026).
+    ScrollSmooth { dx: i32, dy: i32 },
 }
 
 /// The media keys a KVM forwards.

@@ -4,6 +4,7 @@ pub mod compat;
 pub mod inject;
 pub mod keymap;
 pub mod media;
+pub mod scroll;
 pub mod shake;
 pub mod translate;
 
