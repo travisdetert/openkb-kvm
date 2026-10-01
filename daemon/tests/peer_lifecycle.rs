@@ -284,6 +284,7 @@ async fn test_saved_position_restored_on_connect() {
             writer_id: "user".into(),
             timestamp: 500,
         }],
+        ..Config::default()
     };
 
     // Build arrangement with local and newly connected peer (auto-positioned).

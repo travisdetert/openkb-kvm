@@ -6,6 +6,7 @@ mod discovery;
 mod input;
 mod ipc;
 mod net;
+mod normalize;
 mod onboarding;
 mod platform;
 mod screen;
@@ -215,6 +216,64 @@ fn message_kind(message: &WireMessage) -> String {
 fn flash(broadcast_tx: &mpsc::Sender<DaemonEvent>, kind: ipc::protocol::FlashKind) {
     timing::mark("flash_requested", format_args!("kind={:?}", kind));
     let _ = broadcast_tx.try_send(DaemonEvent::Flash { kind });
+}
+
+/// What motion forwarded to `target` is multiplied by (ADR 0023): its speed
+/// setting and, with physical matching on, the density ratio.
+fn motion_factor(
+    config: &Config,
+    own: normalize::DisplayInfo,
+    peer_display: &HashMap<String, (normalize::DisplayInfo, bool)>,
+    target: &str,
+) -> f64 {
+    let speed = config.pointer_speed.get(target).copied().map(normalize::clamp_speed).unwrap_or(1.0);
+    let ratio = if config.match_physical_size {
+        normalize::physical_ratio(own.points_per_mm, peer_display.get(target).and_then(|(d, _)| d.points_per_mm))
+    } else {
+        1.0
+    };
+    speed * ratio
+}
+
+fn normalization_info(
+    config: &Config,
+    own: normalize::DisplayInfo,
+    peer_display: &HashMap<String, (normalize::DisplayInfo, bool)>,
+    peer_ids: impl Iterator<Item = String>,
+) -> ipc::protocol::NormalizationInfo {
+    let peers = peer_ids
+        .map(|id| {
+            let display = peer_display.get(&id).map(|(d, _)| *d).unwrap_or_default();
+            ipc::protocol::PeerNormalization {
+                pointer_speed: config.pointer_speed.get(&id).copied().map(normalize::clamp_speed).unwrap_or(1.0),
+                points_per_mm: display.points_per_mm,
+                cursor_mm: display.cursor_mm(),
+                motion_factor: motion_factor(config, own, peer_display, &id),
+                machine_id: id,
+            }
+        })
+        .collect();
+    ipc::protocol::NormalizationInfo {
+        match_physical_size: config.match_physical_size,
+        match_cursor_size: config.match_cursor_size,
+        points_per_mm: own.points_per_mm,
+        cursor_mm: own.cursor_mm(),
+        peers,
+    }
+}
+
+/// Resolves when the process is asked to terminate (SIGTERM — how the UI app
+/// and the installer stop the daemon). Never on Windows.
+async fn terminate_requested() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            term.recv().await;
+            return;
+        }
+    }
+    std::future::pending::<()>().await
 }
 
 /// Re-exec the daemon binary. Spawns a new process from the same exe path,
@@ -439,6 +498,14 @@ async fn main() -> Result<()> {
     }
     // Which peer is currently forwarding input to us (if any).
     let mut controlled_by: Option<String> = None;
+    // Normalization (ADR 0023): our display, each peer's (and whether it asks
+    // for cursor-size matching while it drives us), and the cursor scale now
+    // applied here.
+    let own_display = platform.display_info();
+    info!("Main display: {:?} points/mm, cursor {:?} points", own_display.points_per_mm, own_display.cursor_points);
+    let mut peer_display: HashMap<String, (normalize::DisplayInfo, bool)> = HashMap::new();
+    let mut motion = normalize::MotionScaler::default();
+    let mut cursor_scale_applied: f64 = 1.0;
     // Virtual cursor position on the remote screen (tracked by the controller).
     // Used to detect when the cursor exits the remote screen so we can reclaim focus.
     let mut remote_cursor_x: i32 = 0;
@@ -558,6 +625,43 @@ async fn main() -> Result<()> {
                             peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id }).await;
                         }
+                    }
+                    UiRequest::GetNormalization => {
+                        let info = normalization_info(&config, own_display, &peer_display, connections.keys().cloned());
+                        let _ = broadcast_tx.send(DaemonEvent::Normalization(info)).await;
+                    }
+                    UiRequest::SetPointerSpeed { machine_id, speed } => {
+                        let speed = normalize::clamp_speed(*speed);
+                        if (speed - 1.0).abs() < 1e-3 {
+                            config.pointer_speed.remove(machine_id);
+                        } else {
+                            config.pointer_speed.insert(machine_id.clone(), speed);
+                        }
+                        if let Err(e) = config.save() {
+                            warn!("Could not save pointer speed: {}", e);
+                        }
+                        info!("Pointer speed for {}: {:.2}", machine_id, speed);
+                        let info = normalization_info(&config, own_display, &peer_display, connections.keys().cloned());
+                        let _ = broadcast_tx.send(DaemonEvent::Normalization(info)).await;
+                    }
+                    UiRequest::SetNormalization { match_physical_size, match_cursor_size } => {
+                        config.match_physical_size = *match_physical_size;
+                        config.match_cursor_size = *match_cursor_size;
+                        if let Err(e) = config.save() {
+                            warn!("Could not save normalization settings: {}", e);
+                        }
+                        info!("Normalization: physical size {}, cursor size {}", match_physical_size, match_cursor_size);
+                        // Peers we drive learn whether to match our cursor.
+                        let (points_per_mm, cursor_points) = own_display.to_wire();
+                        for handle in connections.values() {
+                            let _ = handle.send(WireMessage::DisplayInfo {
+                                points_per_mm,
+                                cursor_points,
+                                match_cursor_size: config.match_cursor_size,
+                            }).await;
+                        }
+                        let info = normalization_info(&config, own_display, &peer_display, connections.keys().cloned());
+                        let _ = broadcast_tx.send(DaemonEvent::Normalization(info)).await;
                     }
                     UiRequest::BroadcastShowDebugPanel => {
                         info!("BroadcastShowDebugPanel requested — notifying all peers");
@@ -963,6 +1067,13 @@ async fn main() -> Result<()> {
                             framed,
                             peer_event_tx.clone(),
                         );
+                        // Tell the peer our display and cursor (ADR 0023).
+                        let (points_per_mm, cursor_points) = own_display.to_wire();
+                        let _ = handle.send(WireMessage::DisplayInfo {
+                            points_per_mm,
+                            cursor_points,
+                            match_cursor_size: config.match_cursor_size,
+                        }).await;
                         connections.insert(machine_id.clone(), handle);
                         connecting.remove(&machine_id);
                         // A stream from a previous session for this peer is stale.
@@ -1303,6 +1414,14 @@ async fn main() -> Result<()> {
                             WireMessage::ShowDebugPanel => {
                                 info!("ShowDebugPanel received from peer {}", machine_id);
                                 let _ = broadcast_tx.send(DaemonEvent::ShowDebugPanel).await;
+                            }
+                            WireMessage::DisplayInfo { points_per_mm, cursor_points, match_cursor_size } => {
+                                let theirs = normalize::DisplayInfo::from_wire(points_per_mm, cursor_points);
+                                info!("Display of {}: {:?} points/mm, cursor {:?} points, asks to match cursor: {}",
+                                    machine_id, theirs.points_per_mm, theirs.cursor_points, match_cursor_size);
+                                peer_display.insert(machine_id.clone(), (theirs, match_cursor_size));
+                                let info = normalization_info(&config, own_display, &peer_display, connections.keys().cloned());
+                                let _ = broadcast_tx.send(DaemonEvent::Normalization(info)).await;
                             }
                             WireMessage::ClipboardUpdate { content } => {
                                 // Security gate: clipboard content flows only between paired peers —
@@ -1867,6 +1986,17 @@ async fn main() -> Result<()> {
                                 // Local focus: input events are processed locally (nothing to do).
                             }
                             FocusState::Remote(target_id) => {
+                                // Speed and physical-size matching (ADR 0023), applied
+                                // before the virtual cursor so it and the forwarded
+                                // motion always agree.
+                                let input_event = match input_event {
+                                    InputEvent::MouseMove { dx, dy } => {
+                                        let factor = motion_factor(&config, own_display, &peer_display, target_id);
+                                        let (dx, dy) = motion.scale(dx, dy, factor);
+                                        InputEvent::MouseMove { dx, dy }
+                                    }
+                                    other => other,
+                                };
                                 // Track virtual cursor on remote screen.
                                 if let InputEvent::MouseMove { dx, dy } = &input_event {
                                     remote_cursor_x += dx;
@@ -2262,15 +2392,43 @@ async fn main() -> Result<()> {
                 }
             }
 
-            // Ctrl+C shutdown.
-            _ = tokio::signal::ctrl_c() => {
+            // Ctrl+C or SIGTERM shutdown.
+            _ = async {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate_requested() => {}
+                }
+            } => {
                 info!("Shutting down...");
                 // Always release grab before exiting to prevent stuck input.
                 let _ = platform.release();
+                if (cursor_scale_applied - 1.0).abs() > 0.01 {
+                    let _ = platform.set_cursor_scale(1.0);
+                }
                 let _ = std::fs::remove_file(&config.ipc_socket_path);
                 remove_pid_file();
                 break;
             }
+        }
+
+        // Cursor-size matching (ADR 0023): while a peer that asks for it drives
+        // this machine, show the cursor at that peer's physical size; put the
+        // user's own size back as soon as it stops.
+        let wanted = controlled_by
+            .as_ref()
+            .filter(|c| connections.contains_key(*c))
+            .and_then(|c| peer_display.get(c))
+            .filter(|(_, asks)| *asks)
+            .and_then(|(display, _)| normalize::cursor_scale_for(own_display, *display))
+            .unwrap_or(1.0);
+        if (wanted - cursor_scale_applied).abs() > 0.01 {
+            match platform.set_cursor_scale(wanted) {
+                Ok(()) => info!("Cursor scale {:.2} → {:.2}", cursor_scale_applied, wanted),
+                Err(e) => debug!("Cursor scale not changed: {}", e),
+            }
+            // Recorded either way, so a platform without it is not asked again
+            // on every loop.
+            cursor_scale_applied = wanted;
         }
     }
 

@@ -737,3 +737,43 @@ input[type="text"]:focus {
 .no-peers-check {
   font-size: 12px;
 }
+
+/* Normalize machines (ADR 0023) */
+
+.detail-toggle {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 13px;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+.detail-toggle input {
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.detail-toggle small {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.detail-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.detail-slider input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.detail-section .detail-list {
+  margin-top: 10px;
+}

@@ -58,6 +58,21 @@ pub trait PlatformAdapter: Send {
     /// Get the current cursor position.
     fn cursor_position(&self) -> Result<(i32, i32)>;
 
+    // -- Normalization (ADR 0023) --
+
+    /// The main display's density and the cursor's size, where measurable.
+    fn display_info(&self) -> crate::normalize::DisplayInfo {
+        crate::normalize::DisplayInfo::default()
+    }
+
+    /// Scale the cursor relative to the user's own size (1.0 puts it back).
+    /// Implementations record the user's size with
+    /// `normalize::remember_original` before changing it and clear it once
+    /// restored, so a crash is undone at the next start.
+    fn set_cursor_scale(&self, _scale: f64) -> Result<()> {
+        Err(anyhow::anyhow!("cursor scaling is not supported on this platform"))
+    }
+
     // Visual feedback (the arrival and locate flashes) is drawn by the UI app,
     // not here: the coordinator sends `DaemonEvent::Flash` (ADR 0020).
 
@@ -105,6 +120,8 @@ pub trait PlatformAdapter: Send {
 mod macos;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub mod gnome_display;
 #[cfg(target_os = "windows")]
 mod windows;
 

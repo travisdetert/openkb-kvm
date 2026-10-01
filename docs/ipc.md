@@ -50,6 +50,9 @@ Source: `daemon/src/ipc/protocol.rs`
 | `BroadcastShowDebugPanel` | none | Coordinator | Sends `ShowDebugPanel` to all peers |
 | `SimulatePeer` | `{ hostname, address, screen_width, screen_height }` | RequestHandler | Test only: adds fake peer to peer map |
 | `SimulatePeerDisconnect` | `{ machine_id }` | RequestHandler | Test only: removes fake peer |
+| `GetNormalization` | none | Coordinator | Returns `Normalization` |
+| `SetPointerSpeed` | `{ machine_id, speed }` | Coordinator | Pointer speed for one peer (clamped 0.5–2), saved to config |
+| `SetNormalization` | `{ match_physical_size, match_cursor_size }` | Coordinator | Saved to config; peers are sent our `DisplayInfo` again |
 
 Requests not explicitly matched in the coordinator's `tokio::select!` loop fall through to `RequestHandler::handle()`. The coordinator handles: `GetStatus`, `GetDevices`, `GetDiagnostics`, `UpdateArrangement`, `ConnectPeer`, `DisconnectPeer`, `BroadcastRestart`, `BroadcastShowDebugPanel`.
 
@@ -73,6 +76,7 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
 | `ArrangementUpdated` | `{ screens: ScreenRect[] }` | Screen layout changed |
 | `FocusChanged` | `{ focus }` | Focus state changed (e.g., `"Local"`, `"Remote(peer-abc)"`) |
 | `ShowDebugPanel` | none | Remote peer requested debug panel |
+| `Normalization` | `NormalizationInfo` | Settings plus measurements: our points/mm and cursor mm, and per peer its speed, points/mm, cursor mm and effective `motion_factor` ([ADR 0023](adr/0023-normalize-machines.md)) |
 
 ## Data Types
 

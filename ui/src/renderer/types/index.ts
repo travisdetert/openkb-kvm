@@ -52,7 +52,26 @@ export type DaemonEvent =
   | { type: 'DeviceList'; payload: { devices: PeerInfo[] } }
   | { type: 'ArrangementUpdated'; payload: { screens: ScreenRect[] } }
   | { type: 'FocusChanged'; payload: { focus: string } }
-  | { type: 'ShowDebugPanel' };
+  | { type: 'ShowDebugPanel' }
+  | { type: 'Normalization'; payload: NormalizationInfo };
+
+// Normalization settings and measurements (ADR 0023).
+export interface PeerNormalization {
+  machine_id: string;
+  pointer_speed: number;
+  points_per_mm: number | null;
+  cursor_mm: number | null;
+  /** What motion to this peer is multiplied by, all settings applied. */
+  motion_factor: number;
+}
+
+export interface NormalizationInfo {
+  match_physical_size: boolean;
+  match_cursor_size: boolean;
+  points_per_mm: number | null;
+  cursor_mm: number | null;
+  peers: PeerNormalization[];
+}
 
 // UI request types (matching Rust UiRequest enum).
 export type UiRequest =
@@ -65,4 +84,7 @@ export type UiRequest =
   | { type: 'RejectPeer'; payload: { machine_id: string } }
   | { type: 'UpdateArrangement'; payload: { screens: ScreenRect[] } }
   | { type: 'SendFile'; payload: { peer_id: string; path: string } }
-  | { type: 'BroadcastShowDebugPanel' };
+  | { type: 'BroadcastShowDebugPanel' }
+  | { type: 'GetNormalization' }
+  | { type: 'SetPointerSpeed'; payload: { machine_id: string; speed: number } }
+  | { type: 'SetNormalization'; payload: { match_physical_size: boolean; match_cursor_size: boolean } };

@@ -4,6 +4,7 @@ pub mod discovery;
 pub mod input;
 pub mod ipc;
 pub mod net;
+pub mod normalize;
 pub mod onboarding;
 pub mod platform;
 pub mod screen;

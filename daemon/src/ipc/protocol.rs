@@ -37,6 +37,11 @@ pub enum UiRequest {
     BroadcastRestart,
     /// Broadcast "show debug panel" to all peers.
     BroadcastShowDebugPanel,
+    /// Report the normalization settings and measurements (ADR 0023).
+    GetNormalization,
+    /// Pointer speed for one peer, 0.5–2.0.
+    SetPointerSpeed { machine_id: String, speed: f64 },
+    SetNormalization { match_physical_size: bool, match_cursor_size: bool },
 }
 
 /// Which flash the UI should draw.
@@ -100,6 +105,28 @@ pub enum DaemonEvent {
     Flash { kind: FlashKind },
     /// Remote peer requested we show the debug/config panel.
     ShowDebugPanel,
+    /// Normalization settings and measurements (ADR 0023).
+    Normalization(NormalizationInfo),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NormalizationInfo {
+    pub match_physical_size: bool,
+    pub match_cursor_size: bool,
+    /// This machine's main display, logical points per mm.
+    pub points_per_mm: Option<f32>,
+    pub cursor_mm: Option<f32>,
+    pub peers: Vec<PeerNormalization>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerNormalization {
+    pub machine_id: String,
+    pub pointer_speed: f64,
+    pub points_per_mm: Option<f32>,
+    pub cursor_mm: Option<f32>,
+    /// What motion to this peer is multiplied by, all settings applied.
+    pub motion_factor: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

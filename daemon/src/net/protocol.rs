@@ -198,6 +198,15 @@ pub enum WireMessage {
     ClipboardRequest {
         id: u64,
     },
+    /// The sender's main display and cursor, for normalizing motion and
+    /// cursor size (ADR 0023). 0 means unknown. `match_cursor_size`: while
+    /// the sender drives the receiver, the receiver should scale its cursor
+    /// to the sender's physical cursor size.
+    DisplayInfo {
+        points_per_mm: f32,
+        cursor_points: f32,
+        match_cursor_size: bool,
+    },
 }
 
 impl WireMessage {

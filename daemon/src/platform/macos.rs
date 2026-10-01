@@ -26,6 +26,9 @@ pub struct MacOSAdapter {
     displays: Vec<(i32, i32, i32, i32)>,
     screen_width: u32,
     screen_height: u32,
+    /// The user's own cursor scale (1.0 unless they enlarged the pointer in
+    /// Accessibility); `set_cursor_scale` is relative to it.
+    own_cursor_scale: f64,
 }
 
 impl MacOSAdapter {
@@ -45,6 +48,18 @@ impl MacOSAdapter {
             origin_x, origin_y,
             core_graphics::display::CGDisplay::active_displays().map(|d| d.len()).unwrap_or(1));
 
+        // A previous run that changed the cursor and never put it back.
+        let own_cursor_scale = match crate::normalize::pending_restore() {
+            Some(own) => {
+                if cursor_scale::set(own).is_ok() {
+                    info!("Cursor size restored to {} (left changed by an earlier run)", own);
+                    crate::normalize::clear_restore();
+                }
+                own
+            }
+            None => cursor_scale::get().unwrap_or(1.0),
+        };
+
         Self {
             capture,
             injector,
@@ -54,6 +69,7 @@ impl MacOSAdapter {
             displays,
             screen_width,
             screen_height,
+            own_cursor_scale,
         }
     }
 }
@@ -150,6 +166,29 @@ impl PlatformAdapter for MacOSAdapter {
         self.injector.warp_cursor(x + self.origin_x, y + self.origin_y)
     }
 
+    fn display_info(&self) -> crate::normalize::DisplayInfo {
+        let main = core_graphics::display::CGDisplay::main();
+        let mm = main.screen_size();
+        let points = main.bounds().size.width;
+        crate::normalize::DisplayInfo {
+            points_per_mm: (mm.width > 0.0).then(|| (points / mm.width) as f32),
+            // The arrow is drawn in a 24-point box at scale 1, like GNOME's
+            // default cursor-size of 24.
+            cursor_points: Some((24.0 * self.own_cursor_scale) as f32),
+        }
+    }
+
+    fn set_cursor_scale(&self, scale: f64) -> Result<()> {
+        if (scale - 1.0).abs() < 1e-3 {
+            cursor_scale::set(self.own_cursor_scale)?;
+            crate::normalize::clear_restore();
+        } else {
+            crate::normalize::remember_original(self.own_cursor_scale);
+            cursor_scale::set((self.own_cursor_scale * scale).clamp(1.0, 4.0))?;
+        }
+        Ok(())
+    }
+
     fn cursor_position(&self) -> Result<(i32, i32)> {
         let (x, y) = self.injector.cursor_position()?;
         // Against an outer edge of a display smaller than the desktop's bounding
@@ -196,5 +235,54 @@ impl PlatformAdapter for MacOSAdapter {
     fn modifier_release_keycodes(&self) -> Vec<u16> {
         // macOS keycodes: Left/Right Shift, Control, Command, Option
         vec![56, 60, 59, 62, 55, 54, 58, 61]
+    }
+}
+
+/// The system cursor's scale, through SkyLight — the same setting as
+/// Accessibility → Pointer size, but for this session only: no preference is
+/// written (ADR 0023). Looked up at run time so a macOS without it only loses
+/// cursor matching.
+mod cursor_scale {
+    use std::ffi::c_void;
+
+    extern "C" {
+        fn dlopen(path: *const u8, mode: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
+    }
+
+    fn symbol(name: &std::ffi::CStr) -> Option<*mut c_void> {
+        unsafe {
+            let sky = dlopen(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr().cast(), 0x1);
+            if sky.is_null() {
+                return None;
+            }
+            let f = dlsym(sky, name.as_ptr().cast());
+            (!f.is_null()).then_some(f)
+        }
+    }
+
+    fn connection() -> anyhow::Result<i32> {
+        let f = symbol(c"CGSMainConnectionID").ok_or_else(|| anyhow::anyhow!("CGSMainConnectionID missing"))?;
+        let f: extern "C" fn() -> i32 = unsafe { std::mem::transmute(f) };
+        Ok(f())
+    }
+
+    pub fn get() -> anyhow::Result<f64> {
+        let f = symbol(c"CGSGetCursorScale").ok_or_else(|| anyhow::anyhow!("CGSGetCursorScale missing"))?;
+        let f: extern "C" fn(i32, *mut f32) -> i32 = unsafe { std::mem::transmute(f) };
+        let mut scale = 0f32;
+        match f(connection()?, &mut scale) {
+            0 if scale > 0.0 => Ok(scale as f64),
+            err => Err(anyhow::anyhow!("CGSGetCursorScale failed ({})", err)),
+        }
+    }
+
+    pub fn set(scale: f64) -> anyhow::Result<()> {
+        let f = symbol(c"CGSSetCursorScale").ok_or_else(|| anyhow::anyhow!("CGSSetCursorScale missing"))?;
+        let f: extern "C" fn(i32, f32) -> i32 = unsafe { std::mem::transmute(f) };
+        match f(connection()?, scale as f32) {
+            0 => Ok(()),
+            err => Err(anyhow::anyhow!("CGSSetCursorScale failed ({})", err)),
+        }
     }
 }

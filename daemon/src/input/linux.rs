@@ -335,7 +335,9 @@ pub struct LinuxInjector {
 }
 
 impl LinuxInjector {
-    pub fn new(wayland: bool) -> Self {
+    /// `desktop`: the logical desktop size, when known — the absolute pointer
+    /// then takes coordinates in logical points.
+    pub fn new(wayland: bool, desktop: Option<(u32, u32)>) -> Self {
         let uinput_fd = match Self::create_uinput_device() {
             Ok(fd) => Some(fd),
             Err(e) => {
@@ -354,7 +356,7 @@ impl LinuxInjector {
             wayland,
         };
         if wayland {
-            let (w, h) = injector.screen_size().unwrap_or((1920, 1080));
+            let (w, h) = desktop.or_else(|| injector.screen_size().ok()).unwrap_or((1920, 1080));
             injector.abs_fd = match Self::create_abs_pointer(w, h) {
                 Ok(fd) => Some(fd),
                 Err(e) => {

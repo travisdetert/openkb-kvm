@@ -25,6 +25,28 @@ pub struct LinuxAdapter {
     driven: std::sync::Mutex<Option<(i32, i32)>>,
     screen_width: u32,
     screen_height: u32,
+    /// Main display density, logical points per mm (GNOME + EDID).
+    points_per_mm: Option<f32>,
+    /// The user's own GNOME cursor-size; `set_cursor_scale` is relative to it.
+    own_cursor_size: Option<u32>,
+}
+
+/// GNOME's cursor size, in logical pixels (`gsettings`, the supported
+/// interface to it; fixed arguments only).
+fn gnome_cursor_size() -> Option<u32> {
+    let out = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "cursor-size"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+fn set_gnome_cursor_size(size: u32) -> Result<()> {
+    let status = std::process::Command::new("gsettings")
+        .args(["set", "org.gnome.desktop.interface", "cursor-size", &size.to_string()])
+        .status()?;
+    anyhow::ensure!(status.success(), "gsettings set cursor-size failed");
+    Ok(())
 }
 
 /// Apply a forwarded move to the driven pointer, clamped to the screen.
@@ -42,11 +64,38 @@ impl LinuxAdapter {
             info!("Wayland session: edges via the InputCapture portal (ADR 0007)");
         }
         let capture = LinuxCapture::new();
-        let injector = LinuxInjector::new(is_wayland);
+        // Under Wayland the desktop is measured in logical points, as GNOME
+        // lays it out; XWayland's root is that scaled up (ADR 0023).
+        let logical = if is_wayland { super::gnome_display::logical_layout() } else { None };
+        let logical_size = logical.as_ref().map(|l| (l.width, l.height));
+        let injector = LinuxInjector::new(is_wayland, logical_size);
 
-        let (screen_width, screen_height) = injector
-            .screen_size()
+        let (screen_width, screen_height) = logical_size
+            .or_else(|| injector.screen_size().ok())
             .unwrap_or((1920, 1080));
+        let points_per_mm = logical.as_ref().and_then(|l| {
+            let m = l.primary()?;
+            let (mm_w, _) = super::gnome_display::edid_size_mm(&m.connector)?;
+            Some(m.width as f32 / mm_w as f32)
+        });
+        // A previous run that changed the cursor and never put it back.
+        let own_cursor_size = match crate::normalize::pending_restore() {
+            Some(own) => {
+                let own = own.round() as u32;
+                if set_gnome_cursor_size(own).is_ok() {
+                    info!("Cursor size restored to {} (left changed by an earlier run)", own);
+                    crate::normalize::clear_restore();
+                }
+                Some(own)
+            }
+            None => gnome_cursor_size(),
+        };
+        info!(
+            "Desktop: {}x{} ({})",
+            screen_width,
+            screen_height,
+            if logical_size.is_some() { "logical points, from GNOME" } else { "X11 root" }
+        );
 
         Self {
             capture,
@@ -56,6 +105,8 @@ impl LinuxAdapter {
             driven: std::sync::Mutex::new(None),
             screen_width,
             screen_height,
+            points_per_mm,
+            own_cursor_size,
         }
     }
 }
@@ -177,6 +228,25 @@ impl PlatformAdapter for LinuxAdapter {
             if let Ok(mut driven) = self.driven.lock() {
                 *driven = Some((x, y));
             }
+        }
+        Ok(())
+    }
+
+    fn display_info(&self) -> crate::normalize::DisplayInfo {
+        crate::normalize::DisplayInfo {
+            points_per_mm: self.points_per_mm,
+            cursor_points: self.own_cursor_size.map(|s| s as f32),
+        }
+    }
+
+    fn set_cursor_scale(&self, scale: f64) -> Result<()> {
+        let own = self.own_cursor_size.ok_or_else(|| anyhow::anyhow!("GNOME cursor size unknown"))?;
+        if (scale - 1.0).abs() < 1e-3 {
+            set_gnome_cursor_size(own)?;
+            crate::normalize::clear_restore();
+        } else {
+            crate::normalize::remember_original(own as f64);
+            set_gnome_cursor_size(((own as f64 * scale).round() as u32).clamp(8, 256))?;
         }
         Ok(())
     }

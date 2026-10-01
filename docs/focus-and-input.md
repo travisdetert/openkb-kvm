@@ -485,6 +485,46 @@ They travel as `InputEvent::MediaKey { key, down }` with a platform-neutral
 for every key). An Apple keyboard's next/previous keys send `NX_KEYTYPE_FAST`
 / `REWIND`; both those and `NEXT`/`PREVIOUS` are recognised.
 
+## Normalizing the Machines
+
+[ADR 0023](adr/0023-normalize-machines.md). Every machine reports its desktop in
+**logical points**, the unit its windows are laid out in. On GNOME under
+Wayland, the size comes from Mutter's `DisplayConfig`
+(`platform/gnome_display.rs`), because XWayland's root window is the logical
+desktop scaled up (framework: 1440×900 at 133 %, reported as 2880×1800 before
+2026-10-01). The absolute pointer's axis range is the same logical size.
+
+Motion to a driven machine passes through `normalize::MotionScaler` on the
+controller *before* the virtual cursor is updated, so the cursor and the
+forwarded event agree:
+
+```mermaid
+flowchart LR
+    M[captured dx,dy] --> S[x pointer_speed for the peer]
+    S --> P{match_physical_size}
+    P -- on --> R[x peer pt/mm ÷ own pt/mm<br/>clamped 0.25–4]
+    P -- off --> C
+    R --> C[carry the fraction]
+    C --> V[virtual cursor] & F[forwarded MouseMove]
+```
+
+After connecting, each side sends `WireMessage::DisplayInfo` for its main
+display:
+
+| OS | points per mm | cursor points |
+|---|---|---|
+| macOS | `CGDisplayScreenSize` of the main display | 24 × the SkyLight cursor scale |
+| GNOME | primary logical monitor width ÷ EDID width (`/sys/class/drm/*/edid`) | `org.gnome.desktop.interface cursor-size` |
+| Windows | not measured (ratio 1) | not measured |
+
+**Cursor matching:** while a peer whose `DisplayInfo` asks for it drives this
+machine, the coordinator sets the cursor scale to *controller cursor mm ×
+own pt/mm ÷ own cursor points*. It puts the user's own size back as soon as
+control ends, and on Ctrl+C or SIGTERM. macOS uses `CGSSetCursorScale`
+(session only). GNOME rewrites `cursor-size`, which persists, so the user's
+own value is saved to `cursor-size-restore` first and put back at the next
+start if the daemon died mid-change.
+
 ## Shake to Locate
 
 Source: `daemon/src/input/shake.rs`; the flash itself: `ui/src/main/flash-overlay.ts`

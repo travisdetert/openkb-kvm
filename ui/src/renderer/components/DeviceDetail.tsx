@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
 import { useAppStore } from '../store';
+import { LocalNormalization, PeerPointer } from './Normalize';
 
 export function DeviceDetail() {
   const selectedDevice = useAppStore((s) => s.selectedDevice);
@@ -58,6 +59,9 @@ export function DeviceDetail() {
             <dd>{screenWidth} &times; {screenHeight}</dd>
           </dl>
         </section>
+
+        {isLocal && <LocalNormalization />}
+        {!isLocal && peer && <PeerPointer machineId={selectedDevice} />}
 
         {!isLocal && peer?.connected && (
           <section className="detail-section">

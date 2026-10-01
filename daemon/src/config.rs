@@ -33,6 +33,15 @@ pub struct Config {
     pub download_dir: String,
     #[serde(default = "default_source_model")]
     pub source_model: String,
+    /// Scale motion to every peer by its density relative to ours (ADR 0023).
+    #[serde(default)]
+    pub match_physical_size: bool,
+    /// Ask peers we drive to show their cursor at our physical cursor size.
+    #[serde(default)]
+    pub match_cursor_size: bool,
+    /// Pointer speed per peer machine id, 0.5–2.0; absent means 1.
+    #[serde(default)]
+    pub pointer_speed: std::collections::BTreeMap<String, f64>,
 }
 
 impl Default for Config {
@@ -46,6 +55,9 @@ impl Default for Config {
             saved_screens: Vec::new(),
             download_dir: default_download_dir(),
             source_model: default_source_model(),
+            match_physical_size: false,
+            match_cursor_size: false,
+            pointer_speed: Default::default(),
         }
     }
 }
@@ -215,7 +227,19 @@ mod tests {
             saved_screens: Vec::new(),
             download_dir: "/tmp/downloads".to_string(),
             source_model: "macos".to_string(),
+            ..Config::default()
         }
+    }
+
+    #[test]
+    fn normalization_settings_round_trip_through_toml() {
+        let mut config = make_config("local");
+        config.match_physical_size = true;
+        config.pointer_speed.insert("peer-a".into(), 1.5);
+        let text = toml::to_string(&config).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert!(back.match_physical_size && !back.match_cursor_size);
+        assert_eq!(back.pointer_speed.get("peer-a"), Some(&1.5));
     }
 
     fn make_screen(id: &str, x: i32, y: i32) -> ScreenPosition {

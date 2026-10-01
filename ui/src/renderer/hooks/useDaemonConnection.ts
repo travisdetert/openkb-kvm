@@ -25,6 +25,7 @@ export function useDaemonConnection() {
       if (connected) {
         window.daemon.sendRequest({ type: 'GetStatus' });
         window.daemon.sendRequest({ type: 'GetDevices' });
+        window.daemon.sendRequest({ type: 'GetNormalization' });
       }
     });
 
@@ -34,6 +35,7 @@ export function useDaemonConnection() {
       log(connected ? 'success' : 'error', connected ? 'Daemon connection established' : 'Daemon connection lost');
       if (connected) {
         window.daemon.sendRequest({ type: 'GetStatus' });
+        window.daemon.sendRequest({ type: 'GetNormalization' });
       }
     });
 
@@ -57,6 +59,7 @@ export function useDaemonConnection() {
         case 'PeerConnected': {
           const p = event.payload;
           store.addPeer({ ...p, connected: true });
+          window.daemon.sendRequest({ type: 'GetNormalization' });
           log('success', `Peer connected: ${p.hostname} (${p.machine_id.slice(0, 8)}) at ${p.address} ${p.screen_width}x${p.screen_height}`);
           break;
         }
@@ -103,6 +106,9 @@ export function useDaemonConnection() {
           break;
         case 'ShowDebugPanel':
           store.setSelectedDevice(store.status?.machine_id ?? null);
+          break;
+        case 'Normalization':
+          store.setNormalization(event.payload);
           break;
         case 'Pong':
           break;

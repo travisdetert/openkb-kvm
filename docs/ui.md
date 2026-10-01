@@ -309,6 +309,8 @@ Slide-out panel on the right side showing details for the selected device:
 - **Header**: hostname, machine ID (truncated)
 - **Connection**: address and status (remote peers only)
 - **Resolution**: screen dimensions
+- **Normalize machines** (this machine only, `Normalize.tsx`): *Match physical size* and *Match cursor size* switches, with this machine's measured density and cursor size ([ADR 0023](adr/0023-normalize-machines.md))
+- **Pointer** (peers only): speed slider 0.5–2×, sent as `SetPointerSpeed` when released; the peer's density, and the factor motion to it is multiplied by
 - **File Transfers**: inline progress bars for active transfers (filtered by selected device)
 - **Debug**: "Show Debug Panel on All Peers" button (broadcasts `BroadcastShowDebugPanel`)
 

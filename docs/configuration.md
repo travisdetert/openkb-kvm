@@ -70,6 +70,14 @@ timestamp = 1709123400000
 | `screen_width` | u32 | `1920` | Local screen width in pixels |
 | `screen_height` | u32 | `1080` | Local screen height in pixels |
 | `saved_screens` | Array | `[]` | Persisted screen arrangement with CRDT metadata |
+| `match_physical_size` | bool | `false` | Scale motion to each peer by its display density relative to ours ([ADR 0023](adr/0023-normalize-machines.md)) |
+| `match_cursor_size` | bool | `false` | Peers we drive show their cursor at our physical cursor size, and put their own back after |
+| `pointer_speed` | table | `{}` | Pointer speed per peer machine id, 0.5–2.0; an absent peer is 1.0 |
+
+Two more files can appear in the config directory: `input-capture-restore-token`
+(0600; GNOME's remembered input-capture grant, portal v2+ only) and
+`cursor-size-restore` (the user's own cursor size while cursor matching has
+changed it; restored and removed at the next start if the daemon died first).
 
 ### Socket Path Resolution
 

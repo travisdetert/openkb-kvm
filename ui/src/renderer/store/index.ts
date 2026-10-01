@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { DaemonStatus, PeerInfo, ScreenRect, FileTransferProgress } from '../types';
+import type { DaemonStatus, PeerInfo, ScreenRect, FileTransferProgress, NormalizationInfo } from '../types';
 
 export interface LogEntry {
   id: number;
@@ -48,6 +48,10 @@ interface AppState {
   // Focus state from daemon.
   focusState: string;
   setFocusState: (focus: string) => void;
+
+  // Pointer speed, physical-size and cursor-size matching (ADR 0023).
+  normalization: NormalizationInfo | null;
+  setNormalization: (info: NormalizationInfo) => void;
 
   // Selected device (for detail panel).
   selectedDevice: string | null;
@@ -144,6 +148,9 @@ export const useAppStore = create<AppState>((set) => ({
 
   focusState: 'local',
   setFocusState: (focus) => set({ focusState: focus }),
+
+  normalization: null,
+  setNormalization: (info) => set({ normalization: info }),
 
   selectedDevice: null,
   setSelectedDevice: (id) => set({ selectedDevice: id }),

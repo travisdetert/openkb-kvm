@@ -97,7 +97,7 @@ fn test_macos_injector_key_injection() {
 #[test]
 #[ignore = "injects real keystrokes into whatever app has focus on this machine; run with --ignored deliberately"]
 fn test_linux_injector_basic_functionality() {
-    let injector = LinuxInjector::new(false);
+    let injector = LinuxInjector::new(false, None);
     
     // Test basic key injection (may fail without permissions)
     let events = vec![

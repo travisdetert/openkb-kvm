@@ -158,6 +158,7 @@ fn test_overlap_detection_on_restore() {
             writer_id: "user".into(),
             timestamp: 100,
         }],
+        ..Config::default()
     };
 
     // Add peer to arrangement first so apply_saved_screens can find it.
