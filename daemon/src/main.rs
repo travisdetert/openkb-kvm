@@ -506,6 +506,13 @@ async fn main() -> Result<()> {
     let mut peer_display: HashMap<String, (normalize::DisplayInfo, bool)> = HashMap::new();
     let mut motion = normalize::MotionScaler::default();
     let mut cursor_scale_applied: f64 = 1.0;
+    // The machine this one drove as of the last loop pass, so the one it stops
+    // driving is told (`FocusLeave`) whichever path moved focus away.
+    let mut was_driving: Option<String> = None;
+    // One SIGTERM listener for the daemon's life: re-created each pass, a
+    // signal arriving between passes would find no listener, and with the
+    // default action replaced the daemon would not exit.
+    let mut terminate = std::pin::pin!(terminate_requested());
     // Virtual cursor position on the remote screen (tracked by the controller).
     // Used to detect when the cursor exits the remote screen so we can reclaim focus.
     let mut remote_cursor_x: i32 = 0;
@@ -593,6 +600,43 @@ async fn main() -> Result<()> {
     info!("Daemon ready, entering coordinator loop");
 
     loop {
+        // Reconciled at the top of every pass (select! arms `continue`), from
+        // the state the previous pass left.
+        //
+        // Tell a machine we stopped driving it.
+        let driving = match &focus {
+            FocusState::Remote(id) => Some(id.clone()),
+            FocusState::Local => None,
+        };
+        if driving != was_driving {
+            if let Some(left) = was_driving.take() {
+                if let Some(handle) = connections.get(&left) {
+                    let _ = handle.send(WireMessage::FocusLeave).await;
+                }
+            }
+            was_driving = driving;
+        }
+
+        // Cursor-size matching (ADR 0023): while a peer that asks for it drives
+        // this machine, show the cursor at that peer's physical size; put the
+        // user's own size back as soon as it stops.
+        let wanted = controlled_by
+            .as_ref()
+            .filter(|c| connections.contains_key(*c))
+            .and_then(|c| peer_display.get(c))
+            .filter(|(_, asks)| *asks)
+            .and_then(|(display, _)| normalize::cursor_scale_for(own_display, *display))
+            .unwrap_or(1.0);
+        if (wanted - cursor_scale_applied).abs() > 0.01 {
+            match platform.set_cursor_scale(wanted) {
+                Ok(()) => info!("Cursor scale {:.2} → {:.2}", cursor_scale_applied, wanted),
+                Err(e) => debug!("Cursor scale not changed: {}", e),
+            }
+            // Recorded either way, so a platform without it is not asked again
+            // on every loop.
+            cursor_scale_applied = wanted;
+        }
+
         tokio::select! {
             // UI requests.
             Some(request) = ui_request_rx.recv() => {
@@ -1398,7 +1442,19 @@ async fn main() -> Result<()> {
                                 }
                             }
                             WireMessage::FocusLeave => {
-                                debug!("FocusLeave from {}", machine_id);
+                                // Our controller stopped driving us. Until this was
+                                // sent (2026-10-01), the driven machine kept believing
+                                // it was driven until someone touched it: it would not
+                                // start a crossing of its own, and a cursor matched to
+                                // the controller kept its size.
+                                if controlled_by.as_ref() == Some(&machine_id) {
+                                    info!("{} stopped driving this machine", machine_id);
+                                    controlled_by = None;
+                                    arm_reclaim_at = None;
+                                    platform.set_receiving_remote(false);
+                                } else {
+                                    debug!("FocusLeave from {} (not our controller)", machine_id);
+                                }
                             }
                             WireMessage::LocateCursor => {
                                 info!("LocateCursor from {} — flashing this screen", machine_id);
@@ -2396,7 +2452,7 @@ async fn main() -> Result<()> {
             _ = async {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => {}
-                    _ = terminate_requested() => {}
+                    _ = &mut terminate => {}
                 }
             } => {
                 info!("Shutting down...");
@@ -2411,25 +2467,6 @@ async fn main() -> Result<()> {
             }
         }
 
-        // Cursor-size matching (ADR 0023): while a peer that asks for it drives
-        // this machine, show the cursor at that peer's physical size; put the
-        // user's own size back as soon as it stops.
-        let wanted = controlled_by
-            .as_ref()
-            .filter(|c| connections.contains_key(*c))
-            .and_then(|c| peer_display.get(c))
-            .filter(|(_, asks)| *asks)
-            .and_then(|(display, _)| normalize::cursor_scale_for(own_display, *display))
-            .unwrap_or(1.0);
-        if (wanted - cursor_scale_applied).abs() > 0.01 {
-            match platform.set_cursor_scale(wanted) {
-                Ok(()) => info!("Cursor scale {:.2} → {:.2}", cursor_scale_applied, wanted),
-                Err(e) => debug!("Cursor scale not changed: {}", e),
-            }
-            // Recorded either way, so a platform without it is not asked again
-            // on every loop.
-            cursor_scale_applied = wanted;
-        }
     }
 
     Ok(())

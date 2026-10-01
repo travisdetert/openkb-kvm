@@ -43,7 +43,7 @@ stateDiagram-v2
 | Message | Direction | Purpose |
 |---------|-----------|---------|
 | `FocusEnter { x, y }` | Sender -> Receiver | Transfer focus with entry coordinates. Carries no clipboard payload — the clipboard syncs continuously in the background, so this path does no clipboard work at all |
-| `FocusLeave` | Sender -> Receiver | Release control (unused — FocusReclaim preferred) |
+| `FocusLeave` | Controller -> driven machine | The controller stopped driving it (focus came home or moved to another machine). The receiver clears `controlled_by`: it starts its own crossings again and puts back a matched cursor size. Sent since 2026-10-01; before that the driven machine believed it was driven until it was touched |
 | `FocusReclaim` | Receiver -> Sender | Physical input detected, reclaim local control |
 | `LocateCursor` | Controller -> Cursor owner | The user shook the mouse; flash that machine's screen |
 
