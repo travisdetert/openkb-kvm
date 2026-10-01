@@ -833,6 +833,14 @@ fn convert_event(
             // Convert modifier press/release into KeyDown/KeyUp with the actual keycode,
             // so the remote side can inject a proper key event instead of a synthetic FlagsChanged.
             let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
+            // A real modifier key carries its keycode. Without one this is macOS
+            // re-announcing the modifier state — it does so, untagged, after an
+            // injected modifier — not a key: read as one it became "A released",
+            // which on a driven machine reclaimed focus mid-shortcut
+            // (macbook2019, 2026-10-01).
+            if !is_modifier_keycode(keycode) {
+                return None;
+            }
             let flags = event.get_flags();
             let modifiers = extract_modifiers(flags);
             let pressed = is_modifier_pressed(keycode, flags);
@@ -909,6 +917,12 @@ fn convert_event(
 
 /// Determine if a modifier key was pressed or released based on its keycode and current flags.
 /// Maps each modifier keycode to the flag it controls and checks if that flag is set.
+/// Keycodes of the physical modifier keys: Command, Shift, Caps Lock, Option,
+/// Control (both sides), and Fn.
+fn is_modifier_keycode(keycode: u16) -> bool {
+    (54..=63).contains(&keycode)
+}
+
 fn is_modifier_pressed(keycode: u16, flags: CGEventFlags) -> bool {
     let flag = match keycode {
         56 | 60 => CGEventFlags::CGEventFlagShift,         // Left/Right Shift
@@ -1280,6 +1294,16 @@ mod injected_key_tests {
         for keycode in [54, 55, 56, 58, 59, 60, 61, 62] {
             assert!(matches!(injected_key_type(keycode, true), CGEventType::FlagsChanged), "{keycode} down");
             assert!(matches!(injected_key_type(keycode, false), CGEventType::FlagsChanged), "{keycode} up");
+        }
+    }
+
+    #[test]
+    fn a_flags_change_without_a_modifier_key_is_not_a_key() {
+        // macOS's own state sync after an injected modifier comes with keycode 0.
+        assert!(!is_modifier_keycode(0));
+        assert!(!is_modifier_keycode(48));
+        for keycode in 54..=63 {
+            assert!(is_modifier_keycode(keycode), "{keycode}");
         }
     }
 
