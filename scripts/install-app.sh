@@ -174,7 +174,10 @@ if [[ "$OS" == "Darwin" ]]; then
         done
         return 1
     }
-    granted() { new_daemon && current_run | grep -q "CGEventTap created successfully"; }
+    # Not `current_run | grep -q`: grep stops at the first match, the writer
+    # then dies of SIGPIPE, and with pipefail the match counts as a failure —
+    # on any log big enough that sed was still writing.
+    granted() { new_daemon && grep -q "CGEventTap created successfully" < <(current_run); }
     for _ in $(seq 20); do granted && break; sleep 1; done
     if granted; then
         echo "    ✓ input permission already granted"
