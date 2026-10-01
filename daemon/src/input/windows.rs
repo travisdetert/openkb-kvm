@@ -203,7 +203,13 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
                     return LRESULT(1);
                 }
 
-                if let Some(keycode) = windows_vk_to_macos(vk) {
+                if let Some(key) = crate::input::types::MediaKey::from_windows_vk(vk) {
+                    // Media keys travel as their own event (input::media).
+                    let down = is_down;
+                    if down || msg == WM_KEYUP || msg == WM_SYSKEYUP {
+                        let _ = g.tx.try_send(InputEvent::MediaKey { key, down });
+                    }
+                } else if let Some(keycode) = windows_vk_to_macos(vk) {
                     let modifiers = current_modifiers();
                     let event = if is_down {
                         Some(InputEvent::KeyDown { keycode, modifiers })
@@ -307,6 +313,25 @@ impl InputInjector for WindowsInjector {
     fn inject(&self, event: &InputEvent) -> Result<()> {
         unsafe {
             match event {
+                InputEvent::MediaKey { key, down } => {
+                    // Windows has no brightness virtual key; those are dropped.
+                    if let Some(vk) = key.windows_vk() {
+                        let flags = if *down { KEYEVENTF_EXTENDEDKEY } else { KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY };
+                        let input = INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: VIRTUAL_KEY(vk),
+                                    wScan: 0,
+                                    dwFlags: flags,
+                                    time: 0,
+                                    dwExtraInfo: 0,
+                                },
+                            },
+                        };
+                        SendInput(&[input], mem::size_of::<INPUT>() as i32);
+                    }
+                }
                 InputEvent::KeyDown { keycode, modifiers } => {
                     debug!("Injecting Windows KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
                     

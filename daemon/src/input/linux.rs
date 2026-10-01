@@ -235,6 +235,14 @@ fn read_device_events(
                         continue;
                     }
 
+                    // Media keys travel as their own event (input::media). A held
+                    // volume key repeats: forward each repeat as another press,
+                    // since the target does not auto-repeat an injected media key.
+                    if let Some(key) = crate::input::types::MediaKey::from_evdev(evdev_code) {
+                        let _ = tx.blocking_send(InputEvent::MediaKey { key, down: pressed || repeat });
+                        continue;
+                    }
+
                     if repeat {
                         continue;
                     }
@@ -540,6 +548,11 @@ fn write_input_event(fd: &File, type_: u16, code: u16, value: i32) -> Result<()>
 impl InputInjector for LinuxInjector {
     fn inject(&self, event: &InputEvent) -> Result<()> {
         match event {
+            InputEvent::MediaKey { key, down } => {
+                // The virtual keyboard registers codes 0..256, media keys included.
+                self.write_event(uinput_sys::EV_KEY as u16, key.evdev(), if *down { 1 } else { 0 })?;
+                self.syn()?;
+            }
             InputEvent::KeyDown { keycode, .. } => {
                 if let Some(evdev_code) = keymap::macos_to_evdev(*keycode) {
                     self.write_event(uinput_sys::EV_KEY as u16, evdev_code, 1)?;

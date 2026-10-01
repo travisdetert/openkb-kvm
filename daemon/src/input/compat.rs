@@ -297,6 +297,16 @@ mod tests {
     use openkb_core::mapping::embedded_mappings;
 
     #[test]
+    fn media_keys_pass_through_translation_unchanged() {
+        let config = openkb_core::Config::default_for_model(SourceModel::MacOS);
+        let translator = Translator::for_current_platform(config, embedded_mappings());
+        let event = InputEvent::MediaKey { key: crate::input::types::MediaKey::Mute, down: true };
+        for target in [Platform::MacOS, Platform::Linux, Platform::Windows] {
+            assert_eq!(translate_input_event(&event, &translator, SourceModel::MacOS, target), event);
+        }
+    }
+
+    #[test]
     fn keycode_roundtrip_letters() {
         for (code, key) in [(0, Key::A), (1, Key::S), (8, Key::C)] {
             assert_eq!(macos_keycode_to_key(code), Some(key.clone()));

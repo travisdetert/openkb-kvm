@@ -11,6 +11,26 @@ pub enum InputEvent {
     MouseButtonDown { button: MouseButton },
     MouseButtonUp { button: MouseButton },
     ScrollWheel { dx: i32, dy: i32 },
+    /// A media key — play/pause, track, volume, mute, brightness — pressed
+    /// (`down`) or released. Each OS delivers these outside its normal key
+    /// events (macOS: a system-defined event; Linux: dedicated evdev codes;
+    /// Windows: media virtual keys), so they travel as their own event and are
+    /// injected in the target's native form (`input::media`). Appended last so
+    /// every earlier variant keeps its wire index.
+    MediaKey { key: MediaKey, down: bool },
+}
+
+/// The media keys a KVM forwards.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MediaKey {
+    PlayPause,
+    Next,
+    Previous,
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    BrightnessUp,
+    BrightnessDown,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

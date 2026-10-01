@@ -3,6 +3,7 @@ pub mod capture;
 pub mod compat;
 pub mod inject;
 pub mod keymap;
+pub mod media;
 pub mod shake;
 pub mod translate;
 

@@ -457,6 +457,25 @@ This replaced a broadcast to every machine as a self-contained burst, which
 opened and closed the switcher on each tap (it looked suppressed; only the most
 recent app was reachable) and switched apps on machines nobody was using.
 
+## Media Keys
+
+Play/pause, next/previous track, volume up/down, mute and brightness follow
+focus like any other key: while this machine drives another one, they act on
+the machine being driven and not here. They were never forwarded before
+2026-10-01 — each OS delivers them outside its normal key events, and only
+key, mouse and scroll events were captured.
+
+| OS | Captured from | Injected as |
+|---|---|---|
+| macOS | system-defined events (type 14, subtype 8), decoded through `NSEvent` `data1` — added to the tap's mask; swallowed while grabbing | the same, posted with the injection tag |
+| Linux | evdev `KEY_PLAYPAUSE`, `KEY_NEXTSONG`, `KEY_VOLUMEUP`, … (repeats sent as further presses, so a held volume key keeps going) | the same codes on the uinput keyboard |
+| Windows | `VK_MEDIA_*` / `VK_VOLUME_*` in the keyboard hook | `SendInput` with the same virtual keys; Windows has no brightness key, so those are dropped |
+
+They travel as `InputEvent::MediaKey { key, down }` with a platform-neutral
+`MediaKey`; the native codes are mapped in `input/media.rs` (tested both ways
+for every key). An Apple keyboard's next/previous keys send `NX_KEYTYPE_FAST`
+/ `REWIND`; both those and `NEXT`/`PREVIOUS` are recognised.
+
 ## Shake to Locate
 
 Source: `daemon/src/input/shake.rs`; the flash itself: `ui/src/main/flash-overlay.ts`

@@ -20,6 +20,110 @@ use super::types::{InputEvent, Modifiers, MouseButton};
 /// Physical hardware events have userData=0, so we can distinguish them.
 const INJECTED_EVENT_TAG: i64 = 0x4F4B_4B56_4D00; // "OKKVM\0"
 
+/// NX_SYSDEFINED: the event type macOS uses for media keys.
+const NX_SYSDEFINED: u64 = 14;
+/// kCGEventSourceUserData, where injected events carry INJECTED_EVENT_TAG.
+const SOURCE_USER_DATA_FIELD: u32 = 42;
+
+/// Media keys on macOS. Their payload lives in the `NSEvent` view of a
+/// system-defined event (`subtype` 8, `data1`), which CoreGraphics does not
+/// expose, so this goes through the Objective-C runtime — the only way; the
+/// key tables themselves are platform-neutral (`input::media`).
+mod media_macos {
+    use std::ffi::c_void;
+
+    use crate::input::media::{decode_macos_aux, encode_macos_aux};
+    use crate::input::types::MediaKey;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+
+    #[link(name = "AppKit", kind = "framework")]
+    extern "C" {}
+    extern "C" {
+        fn objc_getClass(name: *const u8) -> *mut c_void;
+        fn sel_registerName(name: *const u8) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
+        fn objc_autoreleasePoolPush() -> *mut c_void;
+        fn objc_autoreleasePoolPop(pool: *mut c_void);
+        fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+
+    /// `objc_msgSend`, looked up rather than declared: each call casts it to the
+    /// exact signature of the method it sends (required on arm64), and another
+    /// module already declares it with a variadic signature.
+    fn msg_send_ptr() -> *const c_void {
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        unsafe { dlsym(RTLD_DEFAULT, b"objc_msgSend\0".as_ptr()) as *const c_void }
+    }
+
+    const AUX_CONTROL_BUTTONS: i16 = 8;
+    const SYSTEM_DEFINED: usize = 14;
+
+    /// The media key a system-defined event carries, if it is one.
+    pub unsafe fn decode(cg_event: *mut c_void) -> Option<(MediaKey, bool)> {
+        let pool = objc_autoreleasePoolPush();
+        let msg_id: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(msg_send_ptr());
+        let msg_i16: extern "C" fn(*mut c_void, *mut c_void) -> i16 = std::mem::transmute(msg_send_ptr());
+        let msg_isize: extern "C" fn(*mut c_void, *mut c_void) -> isize = std::mem::transmute(msg_send_ptr());
+        let ns = msg_id(
+            objc_getClass(b"NSEvent\0".as_ptr()),
+            sel_registerName(b"eventWithCGEvent:\0".as_ptr()),
+            cg_event,
+        );
+        let out = if ns.is_null() || msg_i16(ns, sel_registerName(b"subtype\0".as_ptr())) != AUX_CONTROL_BUTTONS {
+            None
+        } else {
+            decode_macos_aux(msg_isize(ns, sel_registerName(b"data1\0".as_ptr())) as i64)
+        };
+        objc_autoreleasePoolPop(pool);
+        out
+    }
+
+    /// Post a media key press or release, tagged as ours.
+    pub unsafe fn post(key: MediaKey, down: bool) -> anyhow::Result<()> {
+        let pool = objc_autoreleasePoolPush();
+        type Make = extern "C" fn(
+            *mut c_void, *mut c_void, usize, Point, usize, f64, isize, *mut c_void, i16, isize, isize,
+        ) -> *mut c_void;
+        let make: Make = std::mem::transmute(msg_send_ptr());
+        let msg_ptr: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(msg_send_ptr());
+        let ns = make(
+            objc_getClass(b"NSEvent\0".as_ptr()),
+            sel_registerName(b"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:\0".as_ptr()),
+            SYSTEM_DEFINED,
+            Point { x: 0.0, y: 0.0 },
+            if down { 0xA00 } else { 0xB00 },
+            0.0,
+            0,
+            std::ptr::null_mut(),
+            AUX_CONTROL_BUTTONS,
+            encode_macos_aux(key, down) as isize,
+            -1,
+        );
+        let result = if ns.is_null() {
+            Err(anyhow::anyhow!("could not create media key event"))
+        } else {
+            let cg = msg_ptr(ns, sel_registerName(b"CGEvent\0".as_ptr()));
+            if cg.is_null() {
+                Err(anyhow::anyhow!("media key event has no CGEvent"))
+            } else {
+                CGEventSetIntegerValueField(cg, super::SOURCE_USER_DATA_FIELD, super::INJECTED_EVENT_TAG);
+                CGEventPost(0, cg); // kCGHIDEventTap
+                Ok(())
+            }
+        };
+        objc_autoreleasePoolPop(pool);
+        result
+    }
+}
+
 /// The desktop as the KVM sees it: the union of every active display, in points.
 ///
 /// Returned as `(origin_x, origin_y, width, height)` in global CoreGraphics
@@ -403,6 +507,7 @@ mod ffi {
         ) -> CFMachPortRef;
 
         pub fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+        pub fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     }
 
     extern "C" {
@@ -482,7 +587,10 @@ fn run_event_tap(
         | (1 << CGEventType::ScrollWheel as u64)
         | (1 << CGEventType::LeftMouseDragged as u64)
         | (1 << CGEventType::RightMouseDragged as u64)
-        | (1 << CGEventType::OtherMouseDragged as u64);
+        | (1 << CGEventType::OtherMouseDragged as u64)
+        // Media keys (play/pause, volume, brightness …) arrive as system-defined
+        // events, not key events; without this they never left this machine.
+        | (1 << NX_SYSDEFINED);
 
     // Allocate state with a null tap initially - we'll fill it in after creating the tap.
     let state = Box::new(TapState {
@@ -527,6 +635,22 @@ fn run_event_tap(
 
         // kCGEventTapDisabledByUserInput = 0xFFFFFFFF - just pass through.
         if event_type_raw == 0xFFFFFFFF {
+            return cg_event;
+        }
+
+        // Media keys: a system-defined event, decoded before the transmute below
+        // (14 is not a CGEventType variant the binding knows).
+        if event_type_raw as u64 == NX_SYSDEFINED {
+            let user_data = ffi::CGEventGetIntegerValueField(cg_event, SOURCE_USER_DATA_FIELD);
+            if user_data == INJECTED_EVENT_TAG {
+                return cg_event; // our own injection on a driven machine
+            }
+            if let Some((key, down)) = media_macos::decode(cg_event) {
+                let _ = state.tx.try_send(InputEvent::MediaKey { key, down });
+                if state.grabbing.load(Ordering::SeqCst) {
+                    return std::ptr::null_mut(); // it belongs to the driven machine
+                }
+            }
             return cg_event;
         }
 
@@ -863,6 +987,11 @@ impl InputInjector for MacOSInjector {
         }
 
         match event {
+            InputEvent::MediaKey { key, down } => {
+                debug!("Injecting media key {:?} down={}", key, down);
+                // SAFETY: Objective-C runtime calls with the exact signatures of the NSEvent methods.
+                unsafe { media_macos::post(*key, *down)? };
+            }
             InputEvent::KeyDown { keycode, modifiers } => {
                 debug!("Injecting KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
                 let cg_event = CGEvent::new_keyboard_event(source, *keycode, true)
