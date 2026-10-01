@@ -25,7 +25,6 @@ pub struct Config {
     pub machine_id: String,
     pub listen_port: u16,
     pub ipc_socket_path: String,
-    pub group_id: Option<Uuid>,
     pub screen_width: u32,
     pub screen_height: u32,
     #[serde(default)]
@@ -42,7 +41,6 @@ impl Default for Config {
             machine_id: Uuid::new_v4().to_string(),
             listen_port: 29800,
             ipc_socket_path: default_socket_path(),
-            group_id: None,
             screen_width: 1920,
             screen_height: 1080,
             saved_screens: Vec::new(),
@@ -212,7 +210,6 @@ mod tests {
             machine_id: machine_id.to_string(),
             listen_port: 29800,
             ipc_socket_path: "/tmp/test.sock".to_string(),
-            group_id: None,
             screen_width: 1920,
             screen_height: 1080,
             saved_screens: Vec::new(),
@@ -389,12 +386,24 @@ mod tests {
     // --- Config serde & defaults ---
 
     #[test]
+    fn a_config_from_before_groups_were_removed_still_loads() {
+        // Groups were removed (ADR 0021); a config written earlier may still
+        // carry `group_id`. Unknown keys must be ignored, not fail the load.
+        let saved = Config::default();
+        let old = format!(
+            "group_id = \"550e8400-e29b-41d4-a716-446655440000\"\n{}",
+            toml::to_string(&saved).unwrap()
+        );
+        let cfg: Config = toml::from_str(&old).unwrap();
+        assert_eq!(cfg.machine_id, saved.machine_id);
+    }
+
+    #[test]
     fn config_default_values() {
         let cfg = Config::default();
         assert_eq!(cfg.listen_port, 29800);
         assert_eq!(cfg.screen_width, 1920);
         assert_eq!(cfg.screen_height, 1080);
-        assert!(cfg.group_id.is_none());
         assert!(cfg.saved_screens.is_empty());
         assert!(!cfg.machine_id.is_empty());
     }
@@ -419,7 +428,7 @@ mod tests {
 
     #[test]
     fn config_serde_missing_optional_fields() {
-        // Minimal TOML without saved_screens, group_id, or CRDT fields
+        // Minimal TOML without saved_screens or CRDT fields
         let toml_str = r#"
 machine_id = "test"
 listen_port = 29800
@@ -435,7 +444,6 @@ width = 1920
 height = 1080
 "#;
         let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert!(cfg.group_id.is_none());
         assert_eq!(cfg.saved_screens.len(), 1);
         // CRDT fields default to 0/empty when missing
         assert_eq!(cfg.saved_screens[0].edit_epoch, 0);

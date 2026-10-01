@@ -49,7 +49,6 @@ impl RequestHandler {
                     running: true,
                     machine_id: self.machine_id.clone(),
                     hostname: self.hostname.clone(),
-                    groups: vec![],
                     connected_peers,
                     screen_width: 0,
                     screen_height: 0,
@@ -70,43 +69,6 @@ impl RequestHandler {
                     .send(DaemonEvent::DeviceList { devices })
                     .await;
             }
-            UiRequest::CreateGroup { name } => {
-                let group_id = uuid::Uuid::new_v4();
-                let group_info = super::protocol::GroupInfo {
-                    id: group_id,
-                    name,
-                    members: vec![self.machine_id.clone()],
-                };
-                let _ = self
-                    .broadcast_tx
-                    .send(DaemonEvent::GroupUpdated(group_info))
-                    .await;
-            }
-            UiRequest::JoinGroup { group_id } => {
-                // Groups are a lightweight membership label (they do not gate
-                // connections). Reflect the join back to the UI.
-                let group_info = super::protocol::GroupInfo {
-                    id: group_id,
-                    name: format!("Group {}", &group_id.to_string()[..8]),
-                    members: vec![self.machine_id.clone()],
-                };
-                let _ = self
-                    .broadcast_tx
-                    .send(DaemonEvent::GroupUpdated(group_info))
-                    .await;
-            }
-            UiRequest::LeaveGroup { group_id } => {
-                // Reflect the leave: broadcast the group with no local membership.
-                let group_info = super::protocol::GroupInfo {
-                    id: group_id,
-                    name: String::new(),
-                    members: vec![],
-                };
-                let _ = self
-                    .broadcast_tx
-                    .send(DaemonEvent::GroupUpdated(group_info))
-                    .await;
-            }
             UiRequest::SimulatePeer {
                 hostname,
                 address,
@@ -119,7 +81,6 @@ impl RequestHandler {
                     hostname: hostname.clone(),
                     address,
                     connected: true,
-                    group_id: None,
                     screen_width,
                     screen_height,
                 };
@@ -262,20 +223,6 @@ mod tests {
         let binding = handler.peers();
         let peers = binding.lock().await;
         assert!(peers.is_empty());
-    }
-
-    #[tokio::test]
-    async fn handle_create_group() {
-        let (handler, mut rx) = setup().await;
-        handler.handle(UiRequest::CreateGroup { name: "test-group".into() }).await;
-        match rx.recv().await.unwrap() {
-            DaemonEvent::GroupUpdated(info) => {
-                assert_eq!(info.name, "test-group");
-                assert_eq!(info.members.len(), 1);
-                assert_eq!(info.members[0], "test-machine");
-            }
-            other => panic!("expected GroupUpdated, got {:?}", other),
-        }
     }
 
     #[tokio::test]

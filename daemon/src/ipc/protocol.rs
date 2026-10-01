@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 /// Messages sent from the UI to the daemon.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -7,12 +6,6 @@ use uuid::Uuid;
 pub enum UiRequest {
     /// Request current daemon status.
     GetStatus,
-    /// Create or join a group.
-    CreateGroup { name: String },
-    /// Join an existing group by ID.
-    JoinGroup { group_id: Uuid },
-    /// Leave the current group.
-    LeaveGroup { group_id: Uuid },
     /// Update screen arrangement.
     UpdateArrangement { screens: Vec<ScreenRect> },
     /// Connect to a specific peer.
@@ -76,8 +69,6 @@ pub enum DaemonEvent {
         hostname: String,
         fingerprint: String,
     },
-    /// Group membership changed.
-    GroupUpdated(GroupInfo),
     /// File transfer progress.
     FileTransferProgress {
         transfer_id: String,
@@ -116,7 +107,6 @@ pub struct DaemonStatus {
     pub running: bool,
     pub machine_id: String,
     pub hostname: String,
-    pub groups: Vec<GroupInfo>,
     pub connected_peers: Vec<PeerInfo>,
     pub screen_width: u32,
     pub screen_height: u32,
@@ -163,16 +153,8 @@ pub struct PeerInfo {
     pub hostname: String,
     pub address: String,
     pub connected: bool,
-    pub group_id: Option<Uuid>,
     pub screen_width: u32,
     pub screen_height: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GroupInfo {
-    pub id: Uuid,
-    pub name: String,
-    pub members: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,26 +194,6 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["type"], "GetStatus");
         assert!(v.get("payload").is_none());
-    }
-
-    #[test]
-    fn create_group_shape() {
-        let req = UiRequest::CreateGroup { name: "test".to_string() };
-        let json = serde_json::to_string(&req).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(v["type"], "CreateGroup");
-        assert_eq!(v["payload"]["name"], "test");
-    }
-
-    #[test]
-    fn join_group_roundtrip() {
-        let id = Uuid::new_v4();
-        let req = UiRequest::JoinGroup { group_id: id };
-        let rt = roundtrip_request(&req);
-        match rt {
-            UiRequest::JoinGroup { group_id } => assert_eq!(group_id, id),
-            _ => panic!("wrong variant"),
-        }
     }
 
     #[test]
@@ -311,7 +273,6 @@ mod tests {
             hostname: "host".to_string(),
             address: "1.2.3.4:29800".to_string(),
             connected: false,
-            group_id: None,
             screen_width: 1920,
             screen_height: 1080,
         });
@@ -328,7 +289,6 @@ mod tests {
             running: true,
             machine_id: "m1".to_string(),
             hostname: "myhost".to_string(),
-            groups: vec![],
             connected_peers: vec![],
             screen_width: 1920,
             screen_height: 1080,

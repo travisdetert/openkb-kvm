@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { DaemonStatus, PeerInfo, GroupInfo, ScreenRect, FileTransferProgress } from '../types';
+import type { DaemonStatus, PeerInfo, ScreenRect, FileTransferProgress } from '../types';
 
 export interface LogEntry {
   id: number;
@@ -30,10 +30,6 @@ interface AppState {
   removePeer: (machineId: string) => void;
   updatePeer: (machineId: string, update: Partial<PeerInfo>) => void;
   setPeers: (peers: PeerInfo[]) => void;
-
-  // Groups.
-  groups: GroupInfo[];
-  updateGroup: (group: GroupInfo) => void;
 
   // Screen arrangement.
   screens: ScreenRect[];
@@ -113,19 +109,6 @@ export const useAppStore = create<AppState>((set) => ({
       // Update existing and add new peers from the device list.
       peerList.forEach((p) => peers.set(p.machine_id, p));
       return { peers };
-    }),
-
-  groups: [],
-  updateGroup: (group) =>
-    set((state) => {
-      const idx = state.groups.findIndex((g) => g.id === group.id);
-      const groups = [...state.groups];
-      if (idx >= 0) {
-        groups[idx] = group;
-      } else {
-        groups.push(group);
-      }
-      return { groups };
     }),
 
   screens: [],

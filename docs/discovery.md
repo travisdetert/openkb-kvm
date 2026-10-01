@@ -20,7 +20,6 @@ Each daemon registers an mDNS service on startup:
 |----------|-------------|
 | `machine_id` | Full UUID identifying this machine |
 | `hostname` | Local hostname |
-| `group_id` | Group UUID (only if machine belongs to a group) |
 
 The service record's **host** is `openkb-<first 12 of machine_id>.local.`
 (`service_host_name()`), never the machine's own name. It used to be the first
@@ -70,7 +69,6 @@ struct DiscoveredPeer {
     machine_id: String,
     hostname: String,
     addresses: Vec<String>, // "ip:port" / "[v6]:port", best first
-    group_id: Option<Uuid>,
 }
 ```
 

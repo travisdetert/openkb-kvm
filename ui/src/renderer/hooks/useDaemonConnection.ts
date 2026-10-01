@@ -68,10 +68,6 @@ export function useDaemonConnection() {
           store.addAuthRequest(event.payload);
           log('warn', `Auth request from ${event.payload.hostname} (${event.payload.fingerprint.slice(0, 20)}...)`);
           break;
-        case 'GroupUpdated':
-          store.updateGroup(event.payload);
-          log('info', `Group updated: ${event.payload.name} (${event.payload.members?.length ?? 0} members)`);
-          break;
         case 'FileTransferProgress': {
           const existing = store.transfers.get(event.payload.transfer_id);
           if (!existing) {

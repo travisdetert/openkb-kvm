@@ -81,7 +81,6 @@ async fn setup_connected_pair(
             screen_width: 2560,
             screen_height: 1440,
             cert_fingerprint: String::new(),
-            group_id: None,
         })
         .await
         .unwrap();

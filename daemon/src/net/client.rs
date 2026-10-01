@@ -221,7 +221,6 @@ async fn handshake(
             screen_width: local_screen_width,
             screen_height: local_screen_height,
             cert_fingerprint: local_fingerprint.to_string(),
-            group_id: None,
             os: PeerOs::local(),
         })
         .await?;

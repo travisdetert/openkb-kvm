@@ -1,7 +1,6 @@
 pub mod clipboard;
 pub mod config;
 pub mod discovery;
-pub mod group;
 pub mod input;
 pub mod ipc;
 pub mod net;

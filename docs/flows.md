@@ -10,14 +10,14 @@ sequenceDiagram
 
     Note over D1: Start: generate/load TLS cert,<br/>compute SHA-256 fingerprint
 
-    D1->>mDNS: Register _openkb-kvm._tcp.local.<br/>(machine_id, port, group_id)
+    D1->>mDNS: Register _openkb-kvm._tcp.local.<br/>(machine_id, port)
     D2->>mDNS: Register _openkb-kvm._tcp.local.
     D2->>mDNS: Browse _openkb-kvm._tcp.local.
     mDNS-->>D2: Resolved: Daemon A (host, port, machine_id)
     D2->>D1: TCP connect (set nodelay)
     D1-->>D2: Accept connection
 
-    D2->>D1: Hello {machine_id, hostname,<br/>screen_width, screen_height,<br/>cert_fingerprint, group_id}
+    D2->>D1: Hello {machine_id, hostname,<br/>screen_width, screen_height,<br/>cert_fingerprint}
     D1->>D2: HelloAck {machine_id, hostname,<br/>screen_width, screen_height,<br/>cert_fingerprint}
 
     loop Heartbeat (every few seconds)
@@ -129,9 +129,9 @@ sequenceDiagram
     Note over UI,IPC: Newline-delimited JSON protocol
 
     par UI sends requests
-        UI->>IPC: CreateGroup {name}
-        IPC->>H: handle(CreateGroup)
-        H->>BC: GroupUpdated {id, name, members}
+        UI->>IPC: UpdateArrangement {screens}
+        IPC->>H: handle(UpdateArrangement)
+        H->>BC: ArrangementUpdated {screens}
     and Daemon pushes events
         Note over H: Peer discovered via mDNS
         H->>BC: PeerDiscovered {machine_id, hostname}

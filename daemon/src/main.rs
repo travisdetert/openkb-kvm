@@ -3,7 +3,6 @@
 mod clipboard;
 mod config;
 mod discovery;
-mod group;
 mod input;
 mod ipc;
 mod net;
@@ -379,7 +378,6 @@ async fn main() -> Result<()> {
             config.machine_id.clone(),
             hostname.clone(),
             config.listen_port,
-            config.group_id,
         );
         match discovery.run(disc_tx).await {
             Ok(()) => {
@@ -583,7 +581,6 @@ async fn main() -> Result<()> {
                                 hostname: h.hostname.clone(),
                                 address: h.address.clone(),
                                 connected: true,
-                                group_id: None,
                                 screen_width: h.screen_width,
                                 screen_height: h.screen_height,
                             }
@@ -596,7 +593,6 @@ async fn main() -> Result<()> {
                             running: true,
                             machine_id: config.machine_id.clone(),
                             hostname: hostname.clone(),
-                            groups: vec![],
                             connected_peers,
                             screen_width,
                             screen_height,
@@ -1032,7 +1028,6 @@ async fn main() -> Result<()> {
                             hostname: peer_hostname.clone(),
                             address,
                             connected: true,
-                            group_id: None,
                             screen_width: peer_sw,
                             screen_height: peer_sh,
                         };
@@ -1680,7 +1675,6 @@ async fn main() -> Result<()> {
                             hostname: peer.hostname.clone(),
                             address: address.clone(),
                             connected: false,
-                            group_id: peer.group_id,
                             screen_width: 0,
                             screen_height: 0,
                         };

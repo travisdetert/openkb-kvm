@@ -4,7 +4,6 @@ use anyhow::Result;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use tokio::sync::mpsc;
 use tracing::{debug, info};
-use uuid::Uuid;
 
 const SERVICE_TYPE: &str = "_openkb-kvm._tcp.local.";
 
@@ -16,7 +15,6 @@ pub struct DiscoveredPeer {
     /// Every usable `ip:port` the peer advertised, best first (see
     /// [`rank_addresses`]). Connecting tries them in order.
     pub addresses: Vec<String>,
-    pub group_id: Option<Uuid>,
 }
 
 impl DiscoveredPeer {
@@ -72,16 +70,14 @@ pub struct DiscoveryService {
     machine_id: String,
     hostname: String,
     port: u16,
-    group_id: Option<Uuid>,
 }
 
 impl DiscoveryService {
-    pub fn new(machine_id: String, hostname: String, port: u16, group_id: Option<Uuid>) -> Self {
+    pub fn new(machine_id: String, hostname: String, port: u16) -> Self {
         Self {
             machine_id,
             hostname,
             port,
-            group_id,
         }
     }
 
@@ -94,13 +90,10 @@ impl DiscoveryService {
 
         // Register our service.
         let instance_name = format!("openkb-{}", &self.machine_id[..8]);
-        let mut properties = vec![
+        let properties = vec![
             ("machine_id".to_string(), self.machine_id.clone()),
             ("hostname".to_string(), self.hostname.clone()),
         ];
-        if let Some(ref gid) = self.group_id {
-            properties.push(("group_id".to_string(), gid.to_string()));
-        }
 
         let mdns_hostname = service_host_name(&self.machine_id);
 
@@ -136,11 +129,6 @@ impl DiscoveryService {
                             continue; // Skip ourselves.
                         }
 
-                        let group_id = info
-                            .get_properties()
-                            .get("group_id")
-                            .and_then(|v| Uuid::parse_str(v.val_str()).ok());
-
                         let addresses = rank_addresses(info.get_addresses(), info.get_port());
                         if addresses.is_empty() {
                             debug!("Peer {} advertised no usable address", peer_machine_id);
@@ -157,8 +145,7 @@ impl DiscoveryService {
                             machine_id: peer_machine_id,
                             hostname: peer_hostname,
                             addresses,
-                            group_id,
-                        };
+                                        };
 
                         info!("Discovered peer: {} at {}", peer.hostname, peer.addresses.join(", "));
                         let _ = discovered_tx.blocking_send(DiscoveryEvent::Found(peer));

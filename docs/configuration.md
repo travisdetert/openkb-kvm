@@ -38,9 +38,6 @@ ipc_socket_path = "/tmp/openkb-kvm.sock"
 screen_width = 2560
 screen_height = 1440
 
-# Optional: group membership
-group_id = "550e8400-e29b-41d4-a716-446655440000"
-
 # Saved screen positions (one entry per peer)
 [[saved_screens]]
 machine_id = "peer-abc-123"
@@ -70,7 +67,6 @@ timestamp = 1709123400000
 | `machine_id` | String | Random UUID v4 | Unique identifier for this machine, generated on first run |
 | `listen_port` | u16 | `29800` | TCP port for TLS peer connections |
 | `ipc_socket_path` | String | `$TMPDIR/openkb-kvm.sock` | Unix socket path for UI communication |
-| `group_id` | UUID (optional) | none | Group this machine belongs to |
 | `screen_width` | u32 | `1920` | Local screen width in pixels |
 | `screen_height` | u32 | `1080` | Local screen height in pixels |
 | `saved_screens` | Array | `[]` | Persisted screen arrangement with CRDT metadata |
@@ -133,7 +129,6 @@ struct Config {
     machine_id: String,
     listen_port: u16,
     ipc_socket_path: String,
-    group_id: Option<Uuid>,
     screen_width: u32,
     screen_height: u32,
     saved_screens: Vec<SavedScreen>,
@@ -149,33 +144,10 @@ impl Config {
 
 `Config::load()` creates the config directory and a default config file if they don't exist. The `machine_id` is a random UUID v4 generated once and persisted.
 
-## Groups
+## Groups (removed)
 
-> **Status: Partially implemented.** The `GroupManager` state, IPC messages (`CreateGroup`, `JoinGroup`, `LeaveGroup`), and wire messages (`GroupJoin`, `GroupLeave`, `GroupMemberList`) are all defined. The `RequestHandler` has a stub `CreateGroup` handler that generates a UUID and broadcasts `GroupUpdated`. However, the coordinator does not handle `GroupJoin`/`GroupLeave`/`GroupMemberList` wire messages from peers — they are logged as unhandled. Group membership is not persisted or synced across the mesh.
+There are no groups. The machines that share a desk are the ones you have
+paired (TOFU, see [security](security.md)); a partial "groups" feature that
+would have labelled them a second way was removed (ADR 0021). An old config
+file's `group_id` line is ignored.
 
-Source: `daemon/src/group/state.rs`
-
-Group membership is managed in-memory by `GroupManager`:
-
-```rust
-struct GroupManager {
-    groups: HashMap<Uuid, GroupState>,
-}
-
-struct GroupState {
-    id: Uuid,
-    name: String,
-    members: Vec<String>,
-    lamport_clock: u64,
-}
-```
-
-| Method | Description |
-|--------|-------------|
-| `create_group(name)` | Creates a new group with a random UUID |
-| `join_group(id, name)` | Joins a group, creating it if it doesn't exist |
-| `leave_group(id)` | Removes the group from local state |
-| `get_group(id)` | Returns group state if it exists |
-| `all_groups()` | Returns all known groups |
-
-Group changes are broadcast to peers via `GroupJoin`, `GroupLeave`, and `GroupMemberList` wire messages. The `group_id` is also included in mDNS service properties and the `Hello` handshake message.

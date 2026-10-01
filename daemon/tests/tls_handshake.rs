@@ -94,7 +94,6 @@ async fn test_client_server_handshake() {
             screen_width: 2560,
             screen_height: 1440,
             cert_fingerprint: String::new(),
-            group_id: None,
         })
         .await
         .unwrap();
@@ -147,7 +146,6 @@ async fn test_handshake_machine_id_exchange() {
             screen_width: 3840,
             screen_height: 2160,
             cert_fingerprint: "AA:BB:CC".into(),
-            group_id: None,
         })
         .await
         .unwrap();
@@ -227,7 +225,6 @@ async fn test_message_exchange_after_handshake() {
             screen_width: 1920,
             screen_height: 1080,
             cert_fingerprint: String::new(),
-            group_id: None,
         })
         .await
         .unwrap();
@@ -305,7 +302,6 @@ async fn test_peer_disconnect_sends_event() {
             screen_width: 1920,
             screen_height: 1080,
             cert_fingerprint: String::new(),
-            group_id: None,
         })
         .await
         .unwrap();
@@ -603,7 +599,6 @@ async fn handshake_completes_over_ipv6() {
             screen_width: 1920,
             screen_height: 1080,
             cert_fingerprint: "DD:EE:FF".into(),
-            group_id: None,
         })
         .await
         .unwrap();

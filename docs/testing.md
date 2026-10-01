@@ -27,15 +27,14 @@ Unit tests are embedded in source files via `#[cfg(test)] mod tests` blocks. The
 |--------|-------|---------------|
 | `config.rs` | 13 | `update_saved_screens` (add/overwrite/preserve absent/CRDT metadata/empty), `apply_saved_screens` (restore/skip local/ignore absent/advance epoch), Config serde roundtrip, default values, missing optional fields, update-then-apply roundtrip |
 | `ipc/protocol.rs` | 17 | JSON serde roundtrips for all `UiRequest` and `DaemonEvent` variants |
-| `ipc/handler.rs` | 8 | RequestHandler Ping→Pong, GetStatus, GetDevices, SimulatePeer (add/disconnect), CreateGroup, status with connected peers, disconnect nonexistent peer |
-| `net/protocol.rs` | 24 | Bincode roundtrips for all `WireMessage` variants (handshake, input, focus, heartbeat, file transfer, group, clipboard, screen, lifecycle) |
+| `ipc/handler.rs` | 8 | RequestHandler Ping→Pong, GetStatus, GetDevices, SimulatePeer (add/disconnect), status with connected peers, disconnect nonexistent peer |
+| `net/protocol.rs` | 24 | Bincode roundtrips for all `WireMessage` variants (handshake, input, focus, heartbeat, file transfer, clipboard, screen, lifecycle) |
 | `net/codec.rs` | 11 | Length-prefixed frame encoding/decoding, oversized frame rejection, incomplete frame handling, zero-length frame, exact 10MB boundary, corrupted payload, encode length prefix, multiple messages in buffer |
 | `net/server.rs` | 8 | `parse_certs` (valid/empty/garbage PEM), `parse_key` (valid/empty/garbage PEM), `PeerServer::new` (valid certs, invalid cert) |
 | `screen/arrangement.rs` | 25 | CRDT merge (higher/lower/same epoch, timestamp tie-break, writer_id tie-break, empty remote, idempotent, multiple screens), `set_screen` variants, `set_screens_from_ui` (atomic epoch, empty list, overwrites), `set_screen_from_saved` (metadata, counter advance/no-lower), `remote_wins` dedicated (all 7 comparison paths), remove |
 | `screen/edge.rs` | 19 | Edge detection for all four edges, no-adjacent cases, entry point calculation for all edges, clamping to target bounds (x/y), gap tolerance, overlap handling, single screen, three screens nearest, cursor far outside |
 | `input/types.rs` | 6 | InputEvent serialization, Modifiers default/equality, MouseButton variants |
 | `input/keymap.rs` | 15 | macOS-to-evdev and evdev-to-macOS roundtrips, specific key mappings (letters, numbers, modifiers, function keys, arrows, navigation) |
-| `group/state.rs` | 10 | Create/join/leave group, get missing, all_groups, lamport_clock initialization, join idempotency, leave nonexistent, unique IDs |
 | `transfer/progress.rs` | 6 | TransferProgress new/update/percent/is_complete/zero_total |
 | `transfer/sender.rs` | 5 | `prepare_file` (filename/size/hash, empty, nonexistent), `FileChunkReader` (small/large/empty files) |
 | `transfer/receiver.rs` | 6 | `FileReceiver` write+finalize, multiple chunks, hash mismatch, size mismatch, empty file, bytes_written tracking |

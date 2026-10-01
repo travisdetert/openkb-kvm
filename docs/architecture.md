@@ -178,7 +178,7 @@ crossing. Promises were removed — ADR 0019.)
 enum WireMessage {
     // Handshake
     // `os` drives cross-platform shortcut translation (ADR 0005).
-    Hello { machine_id, hostname, screen_width, screen_height, cert_fingerprint, group_id, os },
+    Hello { machine_id, hostname, screen_width, screen_height, cert_fingerprint, os },
     HelloAck { machine_id, hostname, screen_width, screen_height, cert_fingerprint, os },
 
     // Input
@@ -201,10 +201,6 @@ enum WireMessage {
     FileChunk { transfer_id, offset, data },
     FileComplete { transfer_id },
 
-    // Group
-    GroupJoin { group_id },
-    GroupLeave { group_id },
-    GroupMemberList { group_id, members },
 
     // Clipboard
     ClipboardUpdate { content },
@@ -232,9 +228,6 @@ enum UiRequest {
     GetDevices,
     GetDiagnostics,
     Ping,
-    CreateGroup { name },
-    JoinGroup { group_id },
-    LeaveGroup { group_id },
     UpdateArrangement { screens: Vec<ScreenRect> },
     ConnectPeer { address },
     DisconnectPeer { machine_id },
@@ -254,7 +247,6 @@ enum DaemonEvent {
     PeerConnected(PeerInfo),
     PeerDisconnected { machine_id },
     PeerAuthRequest { machine_id, hostname, fingerprint },
-    GroupUpdated(GroupInfo),
     FileTransferProgress { transfer_id, filename, bytes_sent, bytes_total },
     FileTransferComplete { transfer_id, filename },
     Diagnostics(DiagnosticInfo),
@@ -390,7 +382,7 @@ stateDiagram-v2
 
 - **Service type:** `_openkb-kvm._tcp.local.`
 - **Instance name:** `openkb-{machine_id[0..8]}`
-- **Properties:** `machine_id`, `hostname`, `group_id`
+- **Properties:** `machine_id`, `hostname`
 - **Stale cleanup:** If same hostname discovered with different machine_id, old entries pruned
 
 ### Input System
@@ -504,7 +496,6 @@ sequenceDiagram
 │ daemonConnected: boolean                     │
 │ status: DaemonStatus | null                  │
 │ peers: Map<string, PeerInfo>                 │
-│ groups: GroupInfo[]                           │
 │ screens: ScreenRect[]                        │
 │ transfers: Map<string, FileTransferProgress>  │
 │ authRequests: { machine_id, hostname, fp }[] │
@@ -527,11 +518,11 @@ App
 ├── <header> — status bar (connection indicator, hostname)
 ├── <div.main-content>
 │   ├── ScreenArrangement — SVG canvas, drag-and-drop screens
-│   └── DeviceDetail — slide-out right panel (device info, groups, debug)
+│   └── DeviceDetail — slide-out right panel (device info, file transfer, debug)
 └── AuthDialog — modal for TOFU fingerprint verification (conditional)
 ```
 
-**Unused/available components:** `DeviceList`, `FileTransfer`, `GroupPanel`, `Settings`
+Also mounted: `FileTransfer`, `EventLog`, `AuthDialog`, `ThemeToggle`, `NoPeersHint`.
 
 **ScreenArrangement** key details:
 - Fixed-scale viewBox: `FIXED_SCALE = 7.5` logical units per CSS pixel
@@ -688,7 +679,6 @@ stateDiagram-v2
 | `DisconnectPeer` | Drop connection, cleanup | `PeerDisconnected` |
 | `BroadcastRestart` | Send RestartRequest to all peers, re-exec | _(daemon restarts)_ |
 | `BroadcastShowDebugPanel` | Send ShowDebugPanel to all peers | _(peers get ShowDebugPanel)_ |
-| `CreateGroup` | Create UUID, broadcast | `GroupUpdated` |
 | `AcceptPeer` / `RejectPeer` | TOFU auth decision | _(connection proceeds or drops)_ |
 | `SendFile` | Start file transfer | `FileTransferProgress` (ongoing) |
 | `Ping` | Heartbeat check | `Pong` |
@@ -768,8 +758,6 @@ daemon/src/
 │   ├── sender.rs           # File transfer sender
 │   ├── receiver.rs         # File transfer receiver
 │   └── progress.rs         # Transfer progress tracking
-└── group/
-    └── ...                 # Group membership state
 
 ui/src/
 ├── main/
@@ -790,13 +778,11 @@ ui/src/
     ├── hooks/
     │   ├── useDaemonConnection.ts  # Event routing → store updates
     │   ├── useDiscovery.ts         # Device polling (5s interval)
-    │   └── useGroups.ts            # Group management actions
     └── components/
         ├── ScreenArrangement.tsx   # SVG drag-and-drop layout canvas
         ├── DeviceDetail.tsx        # Slide-out device info panel
         ├── AuthDialog.tsx          # TOFU fingerprint verification modal
         ├── DeviceList.tsx          # Peer list (unused in current layout)
         ├── FileTransfer.tsx        # Transfer progress (unused in current layout)
-        ├── GroupPanel.tsx          # Group management (unused in current layout)
         └── Settings.tsx            # Local device info (unused in current layout)
 ```

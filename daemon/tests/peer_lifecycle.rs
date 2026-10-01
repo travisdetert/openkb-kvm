@@ -86,7 +86,6 @@ async fn handshake_as_client(
             screen_width: sw,
             screen_height: sh,
             cert_fingerprint: String::new(),
-            group_id: None,
         })
         .await
         .unwrap();
@@ -271,7 +270,6 @@ async fn test_saved_position_restored_on_connect() {
         machine_id: "local".into(),
         listen_port: 29800,
         ipc_socket_path: "/tmp/test.sock".into(),
-        group_id: None,
         screen_width: 1920,
         screen_height: 1080,
         download_dir: "/tmp/downloads".into(),

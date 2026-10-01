@@ -558,14 +558,7 @@ input[type="text"]:focus {
   margin-bottom: 10px;
 }
 
-.detail-section-toggle {
-  cursor: pointer;
-  user-select: none;
-}
 
-.detail-section-toggle:hover {
-  color: var(--text-primary);
-}
 
 .detail-list {
   display: grid;
@@ -592,32 +585,10 @@ input[type="text"]:focus {
   vertical-align: middle;
 }
 
-.detail-groups {
-  margin-top: 8px;
-}
 
-.detail-group-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 6px 0;
-  font-size: 13px;
-}
 
-.detail-group-create {
-  display: flex;
-  gap: 8px;
-  margin-top: 8px;
-}
 
-.detail-group-create input {
-  flex: 1;
-}
 
-.detail-empty {
-  font-size: 13px;
-  color: var(--text-secondary);
-}
 
 /* Event log */
 

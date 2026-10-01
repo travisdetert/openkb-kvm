@@ -3,15 +3,8 @@ export interface PeerInfo {
   hostname: string;
   address: string;
   connected: boolean;
-  group_id?: string;
   screen_width: number;
   screen_height: number;
-}
-
-export interface GroupInfo {
-  id: string;
-  name: string;
-  members: string[];
 }
 
 export interface ScreenRect {
@@ -26,7 +19,6 @@ export interface DaemonStatus {
   running: boolean;
   machine_id: string;
   hostname: string;
-  groups: GroupInfo[];
   connected_peers: PeerInfo[];
   screen_width: number;
   screen_height: number;
@@ -52,7 +44,6 @@ export type DaemonEvent =
   | { type: 'PeerConnected'; payload: PeerInfo }
   | { type: 'PeerDisconnected'; payload: { machine_id: string } }
   | { type: 'PeerAuthRequest'; payload: { machine_id: string; hostname: string; fingerprint: string } }
-  | { type: 'GroupUpdated'; payload: GroupInfo }
   | { type: 'FileTransferProgress'; payload: FileTransferProgress }
   | { type: 'FileTransferComplete'; payload: { transfer_id: string; filename: string } }
   | { type: 'Error'; payload: { message: string } }
@@ -68,9 +59,6 @@ export type UiRequest =
   | { type: 'GetStatus' }
   | { type: 'Ping' }
   | { type: 'GetDevices' }
-  | { type: 'CreateGroup'; payload: { name: string } }
-  | { type: 'JoinGroup'; payload: { group_id: string } }
-  | { type: 'LeaveGroup'; payload: { group_id: string } }
   | { type: 'ConnectPeer'; payload: { address: string } }
   | { type: 'DisconnectPeer'; payload: { machine_id: string } }
   | { type: 'AcceptPeer'; payload: { machine_id: string; fingerprint: string } }

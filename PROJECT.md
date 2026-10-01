@@ -32,7 +32,8 @@ v1 is done when all of these are true.
       (green 2026-09-29); Mac signing waits on the Developer ID secrets
       (`docs/releasing.md`); Windows never run on hardware
 - [ ] Fresh-machine onboarding (permissions, first connect) validated end-to-end
-- [ ] Groups feature completed (currently partial) or explicitly cut from v1
+- [x] Groups feature completed or explicitly cut from v1 — cut and removed
+      2026-09-30: pairing already defines the desk (ADR 0021)
 - [x] Runs/builds from a fresh checkout (README documents how) — verified
       2026-09-30: clone from GitHub, `scripts/setup.sh`, all daemon (693) and UI
       tests pass, typecheck clean, `npm run package` builds the .dmg
@@ -43,10 +44,11 @@ v1 is done when all of these are true.
       RUSTSEC-2026-0285 (Medium, bumped to 0.23.45); 2026-09-30: Electron
       22 → 44.5.1 (EOL runtime, 38 advisories) and build tooling updated — npm
       advisories 143 → 2 (Medium, vitest dev-only, fix needs vitest 4)
-- [ ] Notable decisions recorded (docs/adr/) — 0001–0020 cover identity,
-      clipboard, Wayland, crossing rules, packaging, signing, releases, handoff
-      timing, push-through, the app-drawn flash; the original Rust/Electron split,
-      CRDT and IPC boundary are still to backfill
+- [x] Notable decisions recorded as they are made (docs/adr/) — 0001–0021.
+      The original architecture (Rust/Electron split, CRDT arrangement, IPC
+      boundary) is not backfilled: per the portfolio rule a retrospective batch
+      manufactures plausible history, so each gets an ADR when that area is
+      next changed or argued with (decided 2026-09-30)
 
 ## Now / Next
 - **Now:** Daily use on the three-machine desk (studio + macbook2019 on macOS,
@@ -55,9 +57,9 @@ v1 is done when all of these are true.
   anything else (ADR 0015), silent background clipboard with trust gating
   (ADR 0019), the app draws the flash on every OS (ADR 0020), the controlling
   Mac hides its cursor, and the mDNS name clash that renamed framework.
-- **Next:** Add the Developer ID secrets and tag `v0.2.0` for signed installers;
-  regenerate screenshots; decide framework's install (repo build vs `.deb`);
-  finish or cut groups; backfill the remaining ADRs.
+- **Next:** Add the Developer ID secrets and tag `v0.2.0` for signed installers,
+  then validate onboarding on a fresh machine of each OS; decide framework's
+  install (repo build vs `.deb`).
 - **Known limits:** GNOME asks to Allow input capture on every app start
   (ADR 0007); with Handoff on, Apple's Universal Clipboard runs a second,
   blocking clipboard sync between the Macs — turning Handoff off is advised.

@@ -31,7 +31,7 @@ Source: `daemon/src/net/protocol.rs`
 enum WireMessage {
     // Handshake
     // `os` drives cross-platform shortcut translation (ADR 0005).
-    Hello { machine_id, hostname, screen_width, screen_height, cert_fingerprint, group_id, os },
+    Hello { machine_id, hostname, screen_width, screen_height, cert_fingerprint, os },
     HelloAck { machine_id, hostname, screen_width, screen_height, cert_fingerprint, os },
 
     // Input forwarding
@@ -59,10 +59,6 @@ enum WireMessage {
     FileChunk { transfer_id, offset, data: Vec<u8> },
     FileComplete { transfer_id },
 
-    // Group membership
-    GroupJoin { group_id },
-    GroupLeave { group_id },
-    GroupMemberList { group_id, members },
 
     // Clipboard
     ClipboardUpdate { content },
@@ -148,7 +144,7 @@ stateDiagram-v2
    first to answer wins (with `nodelay`). A dead address costs 3 s, not the OS's
    ~2-minute SYN timeout.
 2. TLS handshake using `tokio_rustls::TlsConnector` with `AcceptAnyCertVerifier` (TOFU at app layer)
-3. Send `Hello` message (includes local machine info, fingerprint, optional group ID)
+3. Send `Hello` message (includes local machine info and fingerprint)
 4. Wait for `HelloAck` response
 5. Emit `PeerEvent::HandshakeComplete` with `is_initiator: true`
 

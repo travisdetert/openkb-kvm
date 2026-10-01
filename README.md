@@ -56,7 +56,7 @@ desktop's **InputCapture portal** (GNOME 45+, KDE Plasma 6.1+), which asks you t
 | [Clipboard & File Transfer](docs/clipboard-and-transfer.md) | Clipboard sync, echo suppression, file transfer protocol |
 | [Security](docs/security.md) | Ed25519 TLS certificates, enforced TOFU authentication, known peers |
 | [IPC Protocol](docs/ipc.md) | Unix-socket / named-pipe JSON protocol, UiRequest/DaemonEvent reference, handler routing |
-| [Configuration](docs/configuration.md) | Config file format, saved screens, paths, defaults, groups (partially implemented) |
+| [Configuration](docs/configuration.md) | Config file format, saved screens, paths, defaults |
 | [UI](docs/ui.md) | Electron main process, daemon lifecycle, IPC bridge, system tray, Zustand store, React components |
 | [Testing](docs/testing.md) | 500+ daemon unit + integration tests, UI store tests (Vitest), simulation tool, test strategy |
 | [Releasing and installing](docs/releasing.md) | Standalone installers, GitHub Releases, signing secrets |
@@ -139,7 +139,6 @@ daemon/
     screen/       # Screen arrangement CRDT & edge detection
     input/        # Platform input capture & injection (macOS, Linux, Windows)
     discovery/    # mDNS service discovery (mdns-sd)
-    group/        # Group membership management
     transfer/     # File transfer (sender, receiver, progress tracking)
     ipc/          # Unix socket JSON IPC with the UI
     security/     # TLS certificates (rcgen) & TOFU peer auth

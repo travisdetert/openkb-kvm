@@ -144,7 +144,6 @@ fn test_overlap_detection_on_restore() {
         machine_id: "local".into(),
         listen_port: 29800,
         ipc_socket_path: "/tmp/test.sock".into(),
-        group_id: None,
         screen_width: 1920,
         screen_height: 1080,
         download_dir: "/tmp/downloads".into(),

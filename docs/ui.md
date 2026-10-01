@@ -216,7 +216,6 @@ Single store with all application state. Components read via selectors — no pr
 | `daemonConnected` | `boolean` | `daemon-connection` IPC |
 | `status` | `DaemonStatus \| null` | `Status` event |
 | `peers` | `Map<string, PeerInfo>` | `PeerDiscovered`, `PeerConnected`, `PeerDisconnected`, `PeerLost`, `DeviceList` |
-| `groups` | `GroupInfo[]` | `GroupUpdated` |
 | `screens` | `ScreenRect[]` | `ArrangementUpdated` |
 | `transfers` | `Map<string, FileTransferProgress>` | `FileTransferProgress`, `FileTransferComplete` |
 | `authRequests` | `Array<{ machine_id, hostname, fingerprint }>` | `PeerAuthRequest` |
@@ -242,7 +241,6 @@ The `useDaemonConnection` hook:
 | `PeerConnected` | `addPeer({ ...payload, connected: true })` |
 | `PeerDisconnected` | `updatePeer(id, { connected: false })` |
 | `PeerAuthRequest` | `addAuthRequest(payload)` |
-| `GroupUpdated` | `updateGroup(payload)` |
 | `FileTransferProgress` | `updateTransfer(payload)` |
 | `FileTransferComplete` | `removeTransfer(transfer_id)` |
 | `Error` | `setError(message)` |
@@ -311,7 +309,6 @@ Slide-out panel on the right side showing details for the selected device:
 - **Header**: hostname, machine ID (truncated)
 - **Connection**: address and status (remote peers only)
 - **Resolution**: screen dimensions
-- **Groups**: list current groups, create new group, join group, leave group
 - **File Transfers**: inline progress bars for active transfers (filtered by selected device)
 - **Debug**: "Show Debug Panel on All Peers" button (broadcasts `BroadcastShowDebugPanel`)
 
@@ -331,7 +328,6 @@ Modal dialog for TOFU fingerprint verification. Appears when `authRequests` is n
 |-----------|---------|
 | `DeviceList` | Peer list with connection status |
 | `FileTransfer` | Transfer progress display |
-| `GroupPanel` | Group management |
 | `Settings` | Local device info |
 
 These were part of an earlier UI layout and may be reintegrated in the future.

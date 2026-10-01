@@ -76,7 +76,6 @@ async fn connected_pair() -> (Framed<PeerStream, MessageCodec>, PeerConnectionHa
             screen_width: 1920,
             screen_height: 1080,
             cert_fingerprint: "DD:EE:FF".into(),
-            group_id: None,
             os: PeerOs::local(),
         })
         .await

@@ -86,7 +86,6 @@ async fn connected_pair_with_peer_os(
             screen_width: 1920,
             screen_height: 1080,
             cert_fingerprint: "DD:EE:FF".into(),
-            group_id: None,
             os: peer_os,
         })
         .await

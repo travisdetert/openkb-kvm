@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::input::translate::PeerOs;
 use crate::input::types::InputEvent;
@@ -89,7 +88,6 @@ pub enum WireMessage {
         screen_width: u32,
         screen_height: u32,
         cert_fingerprint: String,
-        group_id: Option<Uuid>,
         /// The sender's OS. Keyboard shortcuts mean different things on
         /// different platforms, so the peer needs this to translate what it
         /// forwards — see `input::translate`.
@@ -149,18 +147,6 @@ pub enum WireMessage {
     },
     FileComplete {
         transfer_id: String,
-    },
-
-    // -- Group --
-    GroupJoin {
-        group_id: Uuid,
-    },
-    GroupLeave {
-        group_id: Uuid,
-    },
-    GroupMemberList {
-        group_id: Uuid,
-        members: Vec<String>,
     },
 
     // -- Clipboard --
@@ -347,29 +333,7 @@ mod tests {
     // -- Handshake --
 
     #[test]
-    fn hello_with_group() {
-        let gid = Uuid::new_v4();
-        let msg = WireMessage::Hello {
-            os: PeerOs::MacOs,
-            machine_id: "m1".into(),
-            hostname: "host1".into(),
-            screen_width: 1920,
-            screen_height: 1080,
-            cert_fingerprint: "AA:BB".into(),
-            group_id: Some(gid),
-        };
-        let rt = bincode_roundtrip(&msg);
-        match rt {
-            WireMessage::Hello { machine_id, group_id, .. } => {
-                assert_eq!(machine_id, "m1");
-                assert_eq!(group_id, Some(gid));
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn hello_without_group() {
+    fn hello_roundtrip() {
         let msg = WireMessage::Hello {
             os: PeerOs::MacOs,
             machine_id: "m1".into(),
@@ -377,12 +341,11 @@ mod tests {
             screen_width: 2560,
             screen_height: 1440,
             cert_fingerprint: "CC:DD".into(),
-            group_id: None,
         };
         let rt = bincode_roundtrip(&msg);
         match rt {
-            WireMessage::Hello { group_id, screen_width, .. } => {
-                assert_eq!(group_id, None);
+            WireMessage::Hello { machine_id, screen_width, .. } => {
+                assert_eq!(machine_id, "m1");
                 assert_eq!(screen_width, 2560);
             }
             _ => panic!("wrong variant"),
@@ -617,45 +580,6 @@ mod tests {
         let rt = bincode_roundtrip(&msg);
         match rt {
             WireMessage::FileComplete { transfer_id } => assert_eq!(transfer_id, "t3"),
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    // -- Group --
-
-    #[test]
-    fn group_join_roundtrip() {
-        let gid = Uuid::new_v4();
-        let rt = bincode_roundtrip(&WireMessage::GroupJoin { group_id: gid });
-        match rt {
-            WireMessage::GroupJoin { group_id } => assert_eq!(group_id, gid),
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn group_leave_roundtrip() {
-        let gid = Uuid::new_v4();
-        let rt = bincode_roundtrip(&WireMessage::GroupLeave { group_id: gid });
-        match rt {
-            WireMessage::GroupLeave { group_id } => assert_eq!(group_id, gid),
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn group_member_list_roundtrip() {
-        let gid = Uuid::new_v4();
-        let msg = WireMessage::GroupMemberList {
-            group_id: gid,
-            members: vec!["a".into(), "b".into()],
-        };
-        let rt = bincode_roundtrip(&msg);
-        match rt {
-            WireMessage::GroupMemberList { group_id, members } => {
-                assert_eq!(group_id, gid);
-                assert_eq!(members, vec!["a", "b"]);
-            }
             _ => panic!("wrong variant"),
         }
     }

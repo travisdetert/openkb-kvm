@@ -26,7 +26,7 @@ Messages use Serde's internally tagged enum format:
 
 **With payload:**
 ```json
-{"type": "CreateGroup", "payload": {"name": "My Group"}}
+{"type": "ConnectPeer", "payload": {"address": "192.168.1.20:29800"}}
 {"type": "FocusChanged", "payload": {"focus": "Remote(peer-abc)"}}
 ```
 
@@ -40,9 +40,6 @@ Source: `daemon/src/ipc/protocol.rs`
 | `GetDevices` | none | Coordinator | Returns peer list with live connection state |
 | `GetDiagnostics` | none | Coordinator | Returns warnings, peer health, uptime |
 | `Ping` | none | RequestHandler | Returns `Pong` |
-| `CreateGroup` | `{ name }` | RequestHandler | Creates group with UUID, broadcasts `GroupUpdated` |
-| `JoinGroup` | `{ group_id }` | RequestHandler | *Not yet implemented* |
-| `LeaveGroup` | `{ group_id }` | RequestHandler | *Not yet implemented* |
 | `UpdateArrangement` | `{ screens: ScreenRect[] }` | Coordinator | CRDT batch update, persist, broadcast to peers |
 | `ConnectPeer` | `{ address }` | Coordinator | Spawns TLS client task |
 | `DisconnectPeer` | `{ machine_id }` | Coordinator | Drops connection, cleans up focus/arrangement |
@@ -66,7 +63,6 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
 | `PeerConnected` | `PeerInfo` | TLS connection established |
 | `PeerDisconnected` | `{ machine_id }` | Peer connection dropped |
 | `PeerAuthRequest` | `{ machine_id, hostname, fingerprint }` | TOFU: prompt user to verify fingerprint |
-| `GroupUpdated` | `GroupInfo` | Group membership changed |
 | `FileTransferProgress` | `{ transfer_id, filename, bytes_sent, bytes_total }` | Transfer progress update |
 | `FileTransferComplete` | `{ transfer_id, filename }` | Transfer finished |
 | `Diagnostics` | `DiagnosticInfo` | Health report response |
@@ -87,7 +83,6 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
     "running": true,
     "machine_id": "abc-123",
     "hostname": "my-macbook",
-    "groups": [],
     "connected_peers": [],
     "screen_width": 2560,
     "screen_height": 1440,
@@ -104,7 +99,6 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
     "hostname": "work-desktop",
     "address": "192.168.1.50:29800",
     "connected": true,
-    "group_id": null,
     "screen_width": 1920,
     "screen_height": 1080
 }
@@ -147,16 +141,6 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
 }
 ```
 
-### GroupInfo
-
-```json
-{
-    "id": "550e8400-e29b-41d4-a716-446655440000",
-    "name": "Home Office",
-    "members": ["abc-123", "def-456"]
-}
-```
-
 ## Request -> Action -> Event Mapping
 
 | UiRequest | Coordinator Action | DaemonEvent(s) |
@@ -168,7 +152,6 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
 | `UpdateArrangement` | CRDT update, persist, broadcast | peers get `ScreenLayoutUpdate` wire message |
 | `ConnectPeer` | Spawn TLS client task | `PeerConnected` on success |
 | `DisconnectPeer` | Drop connection, cleanup | `PeerDisconnected` |
-| `CreateGroup` | Create UUID, broadcast | `GroupUpdated` |
 | `AcceptPeer` | TOFU auth decision | connection proceeds |
 | `RejectPeer` | TOFU auth decision | connection dropped |
 | `SendFile` | Start file transfer | `FileTransferProgress` (ongoing) |

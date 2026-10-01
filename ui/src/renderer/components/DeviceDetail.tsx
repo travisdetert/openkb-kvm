@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import { useAppStore } from '../store';
 
 export function DeviceDetail() {
@@ -6,10 +6,7 @@ export function DeviceDetail() {
   const setSelectedDevice = useAppStore((s) => s.setSelectedDevice);
   const status = useAppStore((s) => s.status);
   const peers = useAppStore((s) => s.peers);
-  const groups = useAppStore((s) => s.groups);
   const transfers = useAppStore((s) => s.transfers);
-  const [groupsExpanded, setGroupsExpanded] = useState(false);
-  const [groupName, setGroupName] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!selectedDevice) return null;
@@ -27,10 +24,6 @@ export function DeviceDetail() {
   // File transfers for this device
   const deviceTransfers = Array.from(transfers.values()).filter(
     (t) => t.transfer_id.includes(selectedDevice)
-  );
-
-  const deviceGroups = groups.filter(
-    (g) => g.members.includes(selectedDevice)
   );
 
   return (
@@ -64,54 +57,6 @@ export function DeviceDetail() {
             <dt>Resolution</dt>
             <dd>{screenWidth} &times; {screenHeight}</dd>
           </dl>
-        </section>
-
-        <section className="detail-section">
-          <h3
-            className="detail-section-toggle"
-            onClick={() => setGroupsExpanded(!groupsExpanded)}
-          >
-            Groups {groupsExpanded ? '\u25BE' : '\u25B8'}
-          </h3>
-          {groupsExpanded && (
-            <div className="detail-groups">
-              {deviceGroups.length > 0 ? (
-                deviceGroups.map((g) => (
-                  <div key={g.id} className="detail-group-item">
-                    <span>{g.name}</span>
-                    <button
-                      className="btn btn-sm btn-danger"
-                      onClick={() =>
-                        window.daemon.sendRequest({ type: 'LeaveGroup', payload: { group_id: g.id } })
-                      }
-                    >
-                      Leave
-                    </button>
-                  </div>
-                ))
-              ) : (
-                <p className="detail-empty">Not in any groups</p>
-              )}
-              <div className="detail-group-create">
-                <input
-                  type="text"
-                  placeholder="New group name"
-                  value={groupName}
-                  onChange={(e) => setGroupName(e.target.value)}
-                />
-                <button
-                  className="btn btn-sm btn-primary"
-                  disabled={!groupName.trim()}
-                  onClick={() => {
-                    window.daemon.sendRequest({ type: 'CreateGroup', payload: { name: groupName.trim() } });
-                    setGroupName('');
-                  }}
-                >
-                  Create
-                </button>
-              </div>
-            </div>
-          )}
         </section>
 
         {!isLocal && peer?.connected && (
