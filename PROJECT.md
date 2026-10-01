@@ -61,7 +61,9 @@ v1 is done when all of these are true.
   framework reports its logical 1440×900 (it reported XWayland's 2880×1800,
   so the cursor crossed it at half speed), plus pointer speed per machine and
   opt-in physical-size and cursor-size matching; driven machines are now told
-  when they stop being driven (`FocusLeave`).
+  when they stop being driven (`FocusLeave`). Only the app can use the
+  daemon's control socket (ADR 0025: per-launch token over stdin, 0600 + uid
+  check, Electron fuses off, page CSP); cut-off transfers leave no files.
 - **Next:** Add the Developer ID secrets and tag `v0.2.0` for signed installers,
   then validate onboarding on a fresh machine of each OS; decide framework's
   install (repo build vs `.deb`).
