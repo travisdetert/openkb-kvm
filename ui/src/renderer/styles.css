@@ -280,10 +280,17 @@ body {
 }
 
 .svg-lock-toggle {
-  font-size: 70px;
   cursor: pointer;
-  opacity: 0.4;
+  opacity: 0.7;
   transition: opacity 0.15s;
+}
+
+.svg-lock-toggle path {
+  stroke: var(--text-secondary);
+}
+
+.svg-lock-toggle rect:last-of-type {
+  fill: var(--text-secondary);
 }
 
 .svg-lock-toggle:hover {
@@ -291,7 +298,7 @@ body {
 }
 
 .svg-screen-rect.unlocked ~ .svg-lock-toggle {
-  opacity: 0.8;
+  opacity: 1;
 }
 
 .empty-state {

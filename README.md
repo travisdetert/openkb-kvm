@@ -70,7 +70,7 @@ desktop's **InputCapture portal** (GNOME 45+, KDE Plasma 6.1+), which asks you t
 ## Prerequisites
 
 - Rust toolchain (stable)
-- Node.js 18+
+- Node.js 22.12+ (Electron 44 requires it)
 - On Linux: xcb headers for clipboard support
   (`sudo apt install libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`)
 

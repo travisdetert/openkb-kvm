@@ -33,7 +33,9 @@ v1 is done when all of these are true.
       (`docs/releasing.md`); Windows never run on hardware
 - [ ] Fresh-machine onboarding (permissions, first connect) validated end-to-end
 - [ ] Groups feature completed (currently partial) or explicitly cut from v1
-- [ ] Runs/builds from a fresh checkout (README documents how)
+- [x] Runs/builds from a fresh checkout (README documents how) — verified
+      2026-09-30: clone from GitHub, `scripts/setup.sh`, all daemon (693) and UI
+      tests pass, typecheck clean, `npm run package` builds the .dmg
 - [x] Security pass run; findings fixed or accepted (SECURITY.md) — TOFU auth
       bypass found and fixed (ADR 0002); semgrep clean; High-severity crate
       advisories cleared (dropped unused aws_lc_rs backend, bumped rustls-webpki);

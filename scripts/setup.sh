@@ -25,6 +25,13 @@ if ! command -v node &> /dev/null; then
     echo "  macOS:  brew install node"
     echo "  Ubuntu: sudo apt install nodejs npm"
     exit 1
+elif ! node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=12)?0:1)'; then
+    # Electron 44 (the UI runtime) needs Node 22.12 or newer to install.
+    echo ""
+    echo "ERROR: Node $(node --version) is too old — OpenKB-KVM needs Node 22.12 or newer."
+    echo "  macOS:  brew install node"
+    echo "  Ubuntu: install Node 22 LTS from https://nodejs.org/ or NodeSource"
+    exit 1
 else
     echo "[ok] Node $(node --version)"
 fi

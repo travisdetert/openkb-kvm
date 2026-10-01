@@ -517,16 +517,25 @@ export function ScreenArrangement() {
               rx={30}
               className={rectClass}
             />
-            {/* Lock toggle */}
-            <text
-              x={screen.x + 40}
-              y={screen.y + 80}
+            {/* Lock toggle: a drawn padlock in the theme's text colour (an emoji
+                keeps its own colours and was nearly invisible on light). The
+                shackle swings open when unlocked. */}
+            <g
               className="svg-lock-toggle"
               data-machine-id={screen.machine_id}
               onClick={toggleLock}
+              transform={`translate(${screen.x + 34}, ${screen.y + 22})`}
             >
-              {isUnlocked ? '\u{1F513}' : '\u{1F512}'}
-            </text>
+              <title>{isUnlocked ? 'Unlocked: moves on its own' : 'Locked: moves with touching screens'}</title>
+              <rect x={0} y={0} width={64} height={70} fill="transparent" />
+              <path
+                d={isUnlocked ? 'M14 34 V20 a16 16 0 0 1 32 0' : 'M14 34 V22 a18 18 0 0 1 36 0 V34'}
+                fill="none"
+                strokeWidth={7}
+                strokeLinecap="round"
+              />
+              <rect x={6} y={32} width={52} height={36} rx={6} />
+            </g>
             {/* Hostname */}
             <text x={cx} y={cy - 20} className="svg-screen-label" textAnchor="middle" dominantBaseline="middle">
               {screen.hostname}
