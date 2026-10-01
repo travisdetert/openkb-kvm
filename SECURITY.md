@@ -25,7 +25,11 @@ concern, not an afterthought.
   machine's clipboard (High; fixed in 9f25083, see docs/security.md).
 - **IPC from the UI** — JSON `UiRequest` messages over the Unix socket / named pipe.
 - **File transfer** — received files: validate paths (no traversal), bound sizes,
-  verify the content hash before finalizing.
+  verify the content hash before finalizing. **Enforced since 2026-10-01**
+  (`transfer/receiver.rs`, 9390d66): before that the peer's filename was joined
+  as given and offers were auto-accepted from any peer — Critical.
+- **Deny by default** — every peer message except the heartbeat requires a
+  paired (trusted) peer; see docs/security.md.
 
 ## Network / IPC / process / filesystem surfaces
 - **Network:** P2P TLS listener + mDNS responder/browser on the LAN.

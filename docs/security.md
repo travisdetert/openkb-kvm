@@ -71,10 +71,22 @@ An unpaired peer's connection comes up — heartbeats and screen layout flow, so
 it can appear in the UI and be accepted — but **nothing that touches this
 machine's input or data** crosses it until the user accepts its fingerprint:
 
+**Deny by default.** The coordinator drops every message from an unpaired
+peer except the heartbeat (`Ping`/`Pong`), before looking at what it is, so a
+new message type is gated without anyone having to remember to.
+
 | Gated on trust | Why |
 |---|---|
-| Injecting its input, forwarding ours to it, focus handoffs | control of the machine |
+| Injecting its input, forwarding ours to it, focus handoffs and reclaims | control of the machine |
 | **Clipboard, both directions** — sending ours (on connect, on every copy, or on request), and accepting its content, offers or requests | the clipboard holds passwords, and content written onto it gets pasted, e.g. into a terminal |
+| **File transfer** — offers, chunks, completion | files land on disk; see the receiver's defences in clipboard-and-transfer.md |
+| Restart, debug panel, locate flash, screen layout | denial of service and layout tampering |
+
+Until 2026-10-01 only input, focus and (from 2026-09-29) the clipboard were
+gated: an unpaired peer that completed the TLS handshake could restart this
+daemon, rewrite the arrangement, and — **Critical** — send a file whose name
+(`../../.zshrc`, or an absolute path) was written anywhere in the user's
+account, accepted automatically (fixed in 9390d66).
 
 Accepting a peer sends it the current clipboard then. Rejecting drops the
 connection and forgets the fingerprint. Until 2026-09-29 the clipboard was
