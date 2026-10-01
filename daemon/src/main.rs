@@ -2251,7 +2251,10 @@ async fn main() -> Result<()> {
                             } else {
                                 "NO LOCAL SCREEN IN ARRANGEMENT".to_string()
                             };
-                            info!("Edge poll: focus={:?} conns={} cursor=({},{}) {} screens={:?}",
+                            // DEBUG, not INFO: a status line on a timer was 52k of the
+                            // log's lines and grew it to 22.5 MB in a day (harness
+                            // ADR-0009). RUST_LOG=openkb_kvm_daemon=debug brings it back.
+                            debug!("Edge poll: focus={:?} conns={} cursor=({},{}) {} screens={:?}",
                                 focus, connections.len(), cx, cy, edges,
                                 arrangement.screens.iter().map(|(id, s)| format!("{}@({},{} {}x{} e={})", &id[..8], s.x, s.y, s.width, s.height, s.edit_epoch)).collect::<Vec<_>>()
                             );

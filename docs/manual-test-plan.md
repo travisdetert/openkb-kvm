@@ -48,11 +48,16 @@ All machines must be on the **same LAN/subnet** with mDNS (UDP 5353) and TCP
 
 ### 0.3 Watching logs (huge time-saver)
 
-Every machine writes one unified log. Tail it in a side terminal:
+Every machine writes one unified log, rotated at 5 MB to `openkb-kvm.log.1`
+(one old generation; harness ADR-0009). Tail it in a side terminal with `-F`,
+which follows the file across a rotation:
 
-- macOS/Linux: `tail -f "$TMPDIR/openkb-kvm.log"` (macOS) or
-  `tail -f /tmp/openkb-kvm.log` (Linux).
+- macOS/Linux: `tail -F "$TMPDIR/openkb-kvm.log"` (macOS) or
+  `tail -F /tmp/openkb-kvm.log` (Linux).
 - Windows: `Get-Content -Wait $env:TEMP\openkb-kvm.log`
+
+The once-a-poll "Edge poll" status line is DEBUG; run the daemon with
+`RUST_LOG=openkb_kvm_daemon=debug` to see it.
 
 Look for `Connected to daemon`, `Peer connected`, `FocusEnter`, `Forwarding …`,
 `Injecting …`, `not trusted`, `FocusReclaim`.
@@ -271,5 +276,5 @@ machine:
 | Cursor jumps to a peer while still on a *second* monitor, or slides onto a second monitor instead of crossing | On macOS the KVM treats every display as one desktop (the union of their bounds), so only the desktop's outer edges cross — restart the app after adding or removing a display. The startup log line `Desktop: WxH at (x, y) across N display(s)` shows what it sees. |
 
 **Log locations:** macOS `"$TMPDIR/openkb-kvm.log"`, Linux `/tmp/openkb-kvm.log`,
-Windows `%TEMP%\openkb-kvm.log`. Daemon-only logs also print to its stdout (dev:
+Windows `%TEMP%\openkb-kvm.log` (plus `.log.1`, the previous 5 MB). Daemon-only logs also print to its stdout (dev:
 visible in the `scripts/dev.sh` terminal, tagged `[daemon]`).
