@@ -184,9 +184,15 @@ packaging the app needs neither the submodule nor any tools.
 
 Node.js tool for testing peer handling without a second machine. See [Testing](testing.md#peer-simulation-tool) for details.
 
+It needs a **debug daemon started by hand**: release builds do not have the
+`SimulatePeer` request, and the app's daemon takes its IPC token privately from
+the app (ADR 0025). A hand-started daemon writes its token to
+`<config dir>/ipc-token`, which the script presents. Point it at another daemon
+with `OPENKB_SOCKET` / `OPENKB_CONFIG_DIR`.
+
 ```bash
-node scripts/simulate-peer.js --count 3
-node scripts/simulate-peer.js --interactive
+cargo run --manifest-path daemon/Cargo.toml -- --socket "$TMPDIR/okb-dev.sock" --config-dir /tmp/okb-dev --no-discovery --port 29896 &
+OPENKB_SOCKET="$TMPDIR/okb-dev.sock" OPENKB_CONFIG_DIR=/tmp/okb-dev node scripts/simulate-peer.js --count 3
 ```
 
 ## Which processes are ours

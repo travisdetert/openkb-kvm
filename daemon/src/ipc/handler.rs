@@ -69,6 +69,7 @@ impl RequestHandler {
                     .send(DaemonEvent::DeviceList { devices })
                     .await;
             }
+            #[cfg(debug_assertions)]
             UiRequest::SimulatePeer {
                 hostname,
                 address,
@@ -97,6 +98,7 @@ impl RequestHandler {
                     .send(DaemonEvent::PeerConnected(peer))
                     .await;
             }
+            #[cfg(debug_assertions)]
             UiRequest::SimulatePeerDisconnect { machine_id } => {
                 if let Some(peer) = self.peers.lock().await.remove(&machine_id) {
                     info!("Simulated peer removed: {} ({})", peer.hostname, machine_id);

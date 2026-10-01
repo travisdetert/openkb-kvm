@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import net from 'net';
-import { getSocketPath } from './daemon-lifecycle';
+import { getIpcToken, getSocketPath } from './daemon-lifecycle';
 
 /**
  * IPC bridge connecting Electron main process to the Rust daemon
@@ -29,6 +29,8 @@ export class IpcBridge extends EventEmitter {
 
       this.socket.on('connect', () => {
         console.log('Connected to daemon');
+        // First line, before anything else can be sent (ADR 0025).
+        this.socket!.write(JSON.stringify({ type: 'Authenticate', payload: { token: getIpcToken() } }) + '\n');
         this.connected = true;
         this.emit('connected');
         this.stopReconnect();

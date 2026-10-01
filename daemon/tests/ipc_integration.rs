@@ -5,6 +5,12 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
+const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn auth_line() -> String {
+    format!("{{\"type\":\"Authenticate\",\"payload\":{{\"token\":\"{}\"}}}}\n", TEST_TOKEN)
+}
+
 /// Helper: find the socket path (matches daemon's default).
 fn socket_path() -> String {
     let tmpdir = std::env::var("TMPDIR")
@@ -26,6 +32,7 @@ async fn start_test_daemon(socket_path: &str) -> tokio::task::JoinHandle<()> {
         let ipc_server = openkb_kvm_daemon::ipc::IpcServer::new(
             socket_path,
             ui_request_tx,
+            openkb_kvm_daemon::ipc::auth::IpcToken::parse(TEST_TOKEN).unwrap(),
         );
 
         tokio::spawn(async move {
@@ -51,6 +58,7 @@ async fn connect_and_send(
 ) -> Vec<serde_json::Value> {
     let stream = UnixStream::connect(socket_path).await.unwrap();
     let (reader, mut writer) = stream.into_split();
+    writer.write_all(auth_line().as_bytes()).await.unwrap();
     let mut buf_reader = BufReader::new(reader);
 
     writer
@@ -127,6 +135,7 @@ async fn test_simulate_peer_appears_in_device_list() {
     // Connect a client.
     let stream = UnixStream::connect(&sock).await.unwrap();
     let (reader, mut writer) = stream.into_split();
+    writer.write_all(auth_line().as_bytes()).await.unwrap();
     let mut buf_reader = BufReader::new(reader);
 
     // Step 1: Simulate a peer.
@@ -272,6 +281,7 @@ async fn test_multiple_peers() {
 
     let stream = UnixStream::connect(&sock).await.unwrap();
     let (reader, mut writer) = stream.into_split();
+    writer.write_all(auth_line().as_bytes()).await.unwrap();
     let mut buf_reader = BufReader::new(reader);
 
     // Add 3 peers.
@@ -335,4 +345,89 @@ async fn test_multiple_peers() {
     assert!(hostnames.contains(&"gamma.local"));
 
     let _ = std::fs::remove_file(&sock);
+}
+
+/// Read whatever the server sends within `ms`, and whether it closed on us.
+async fn read_for(stream: UnixStream, ms: u64) -> (Vec<String>, bool) {
+    let mut reader = BufReader::new(stream);
+    let mut lines = Vec::new();
+    let deadline = tokio::time::sleep(Duration::from_millis(ms));
+    tokio::pin!(deadline);
+    loop {
+        let mut line = String::new();
+        tokio::select! {
+            r = reader.read_line(&mut line) => match r {
+                Ok(0) | Err(_) => return (lines, true),
+                Ok(_) => lines.push(line),
+            },
+            _ = &mut deadline => return (lines, false),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_client_without_the_token_gets_nothing_and_is_closed() {
+    let sock = format!("{}-noauth", socket_path());
+    let _daemon = start_test_daemon(&sock).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Straight to a request, as an outside program would.
+    let mut stream = UnixStream::connect(&sock).await.unwrap();
+    stream.write_all(b"{\"type\":\"GetStatus\"}\n").await.unwrap();
+    let (lines, closed) = read_for(stream, 800).await;
+    assert!(lines.is_empty(), "unauthenticated client got: {lines:?}");
+    assert!(closed, "unauthenticated client was left connected");
+}
+
+#[tokio::test]
+async fn a_wrong_token_is_rejected() {
+    let sock = format!("{}-badauth", socket_path());
+    let _daemon = start_test_daemon(&sock).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut stream = UnixStream::connect(&sock).await.unwrap();
+    let wrong = auth_line().replace("0123", "3210");
+    stream.write_all(wrong.as_bytes()).await.unwrap();
+    stream.write_all(b"{\"type\":\"GetStatus\"}\n").await.unwrap();
+    let (lines, closed) = read_for(stream, 800).await;
+    assert!(lines.is_empty() && closed, "{lines:?} closed={closed}");
+}
+
+#[tokio::test]
+async fn the_right_token_gets_answers() {
+    let sock = format!("{}-goodauth", socket_path());
+    let _daemon = start_test_daemon(&sock).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut stream = UnixStream::connect(&sock).await.unwrap();
+    stream.write_all(auth_line().as_bytes()).await.unwrap();
+    stream.write_all(b"{\"type\":\"GetStatus\"}\n").await.unwrap();
+    let (lines, _) = read_for(stream, 800).await;
+    assert!(lines.iter().any(|l| l.contains("\"Status\"")), "{lines:?}");
+}
+
+#[tokio::test]
+async fn an_endless_line_closes_the_client() {
+    let sock = format!("{}-longline", socket_path());
+    let _daemon = start_test_daemon(&sock).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut stream = UnixStream::connect(&sock).await.unwrap();
+    stream.write_all(auth_line().as_bytes()).await.unwrap();
+    // 2 MiB with no newline: more than the 1 MiB a request may be.
+    let junk = vec![b'x'; 2 * 1024 * 1024];
+    let _ = stream.write_all(&junk).await;
+    let (_, closed) = read_for(stream, 1500).await;
+    assert!(closed, "an over-long request line did not close the client");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_socket_is_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let sock = format!("{}-perms", socket_path());
+    let _daemon = start_test_daemon(&sock).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
 }

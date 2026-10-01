@@ -1,4 +1,5 @@
 import { spawn, ChildProcess, execSync } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import net from 'net';
 import path from 'path';
@@ -13,6 +14,18 @@ const SOCKET_WAIT_MS = 5000;
 const SOCKET_POLL_MS = 200;
 
 let daemonProcess: ChildProcess | null = null;
+
+/**
+ * The control socket's secret for this launch (ADR 0025): handed to the daemon
+ * over its stdin — never an argument, an environment variable or a file, which
+ * another program running as this user could read — and presented first on
+ * every connection.
+ */
+const ipcToken = crypto.randomBytes(32).toString('hex');
+
+export function getIpcToken(): string {
+  return ipcToken;
+}
 
 /**
  * Isolated mode: `OPENKB_KVM_ISOLATED=<dir>` runs this app beside an installed
@@ -127,15 +140,9 @@ export async function startDaemon(): Promise<void> {
   const socketPath = getSocketPath();
   const isWindows = process.platform === 'win32';
 
-  // If a daemon is already listening, reuse it. On Unix we first check for the
-  // socket file; on Windows (named pipe, no file) we probe connectability directly.
-  if (isWindows || fs.existsSync(socketPath)) {
-    if (await isSocketAlive(socketPath)) {
-      console.log('Daemon socket is alive, skipping spawn');
-      return;
-    }
-    if (!isWindows) console.log('Stale socket found, cleaning up...');
-  }
+  // A daemon already listening is never adopted: it holds a token this launch
+  // does not know (ADR 0025). The new daemon stops the previous instance itself
+  // (its PID file), so starting ours is enough.
 
   // Kill any leftover daemon processes from previous runs — never in isolated
   // mode, where the "leftover" would be the live KVM.
@@ -164,18 +171,20 @@ export async function startDaemon(): Promise<void> {
 
   // Pass the exact endpoint the UI will connect to, so the daemon binds there
   // regardless of how Node's os.tmpdir() and Rust's $TMPDIR/runtime_dir resolve.
-  const args = ['--socket', socketPath];
+  const args = ['--socket', socketPath, '--ipc-token-stdin'];
   if (isolated) {
     fs.mkdirSync(path.join(isolated, 'config'), { recursive: true });
     args.push('--config-dir', path.join(isolated, 'config'), '--port', ISOLATED_PORT, '--no-discovery');
   }
   daemonProcess = spawn(daemonPath, args, {
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     env: {
       ...process.env,
       RUST_LOG: process.env.RUST_LOG || 'openkb_kvm_daemon=info',
     },
   });
+
+  daemonProcess.stdin?.end(`${ipcToken}\n`);
 
   daemonProcess.stdout?.on('data', (data) => {
     console.log(`[daemon] ${data.toString().trimEnd()}`);

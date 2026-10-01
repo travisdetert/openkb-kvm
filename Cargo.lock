@@ -1324,6 +1324,7 @@ dependencies = [
  "mdns-sd",
  "openkb-core",
  "rcgen",
+ "ring",
  "rustls",
  "rustls-pemfile",
  "serde",

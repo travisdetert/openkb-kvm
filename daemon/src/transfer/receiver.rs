@@ -179,6 +179,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_transfer_cut_off_midway_leaves_no_file() {
+        // What a peer disconnecting mid-transfer does (cancel_transfers_with).
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = FileReceiver::new(dir.path(), "half.bin", 8, sha256_hex(b"abcdefgh")).await.unwrap();
+        r.write_chunk(b"abcd").await.unwrap();
+        let path = r.path.clone();
+        assert!(path.exists());
+        r.discard().await;
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
     async fn a_failed_transfer_leaves_no_file() {
         let dir = tempfile::tempdir().unwrap();
         let mut r = FileReceiver::new(dir.path(), "f.bin", 4, sha256_hex(b"abcd")).await.unwrap();

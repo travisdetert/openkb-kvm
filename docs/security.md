@@ -186,6 +186,31 @@ If the fingerprint has changed (e.g., the peer regenerated its certificate), `is
 - TLS-level certificate verification is disabled — authentication happens at the application layer via TOFU
 - The cert fingerprint from the `Hello`/`HelloAck` message is checked against `known_peers.toml`
 
+## Control Socket (ADR 0025)
+
+The UI ↔ daemon socket is the daemon's control surface: through it, a client
+can pair a machine (`ConnectPeer` + `AcceptPeer`), which then drives this
+machine's input and receives its clipboard. So only the app may use it:
+
+| Defense | Where |
+|---|---|
+| Per-launch 32-byte token, app → daemon over **stdin** (never argv, env or a file) | `ui/src/main/daemon-lifecycle.ts`, `daemon/src/ipc/auth.rs` |
+| First line must be `Authenticate { token }` within 5 s; constant-time compare; no events before it | `daemon/src/ipc/mod.rs` |
+| Socket mode 0600; clients whose peer uid differs are dropped | `daemon/src/ipc/transport.rs` |
+| Request lines over 1 MiB close the client | `daemon/src/ipc/mod.rs` |
+| `SimulatePeer*` only in debug builds | `daemon/src/ipc/protocol.rs` |
+| Electron fuses RunAsNode / NODE_OPTIONS / inspect **off**, flipped before signing | `ui/build/after-pack.cjs` |
+| Built page CSP: `default-src 'none'`, scripts from the app + the theme script by hash | `ui/vite.config.ts` |
+
+A daemon re-executing itself (`BroadcastRestart`) passes the token to its
+successor over the same kind of pipe. A daemon started by hand (development)
+makes its own token and writes it to `<config dir>/ipc-token` (0600) for tools
+such as `scripts/simulate-peer.js`. The installed app never creates that file.
+
+Out of scope: a same-user attacker who can rewrite the installed app bundle
+(an admin write). Windows: the token applies to the named pipe, but no
+current-user-only DACL is set yet.
+
 ## File Paths
 
 | File | Purpose |
@@ -193,3 +218,4 @@ If the fingerprint has changed (e.g., the peer regenerated its certificate), `is
 | `<config dir>/cert.pem` | Ed25519 TLS certificate |
 | `<config dir>/key.pem` | Ed25519 private key |
 | `<config dir>/known_peers.toml` | Trusted peer fingerprints |
+| `<config dir>/ipc-token` | IPC token of a daemon started by hand (0600; never written by the installed app) |

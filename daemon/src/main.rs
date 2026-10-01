@@ -62,6 +62,12 @@ struct Args {
     /// file. Give each instance its own to run several daemons on one machine.
     #[arg(long)]
     config_dir: Option<PathBuf>,
+
+    /// Read the IPC token from stdin (how the app launches the daemon). Without
+    /// it, the daemon makes its own and writes it to `<config dir>/ipc-token`
+    /// for development tools (ADR 0025).
+    #[arg(long)]
+    ipc_token_stdin: bool,
 }
 
 /// Focus state machine.
@@ -262,6 +268,36 @@ fn normalization_info(
     }
 }
 
+/// Cancel every transfer with a peer whose connection is gone, and delete the
+/// part of any file it was sending us. Called from every path that drops a
+/// connection — the disconnect event, the UI's Disconnect, a heartbeat timeout
+/// — because before 2026-10-01 only the first one cleaned up, and the others
+/// left half-written files in the download folder.
+async fn cancel_transfers_with(
+    peer: &str,
+    active_sends: &mut HashMap<String, (String, PathBuf, TransferProgress)>,
+    active_receives: &mut HashMap<String, (String, FileReceiver, TransferProgress)>,
+    broadcast_tx: &mpsc::Sender<DaemonEvent>,
+) {
+    let sends: Vec<String> = active_sends.iter().filter(|(_, (p, _, _))| p == peer).map(|(t, _)| t.clone()).collect();
+    for tid in sends {
+        if let Some((_, _, progress)) = active_sends.remove(&tid) {
+            let _ = broadcast_tx.send(DaemonEvent::Error {
+                message: format!("Transfer cancelled (peer disconnected): {}", progress.filename),
+            }).await;
+        }
+    }
+    let receives: Vec<String> = active_receives.iter().filter(|(_, (p, _, _))| p == peer).map(|(t, _)| t.clone()).collect();
+    for tid in receives {
+        if let Some((_, receiver, progress)) = active_receives.remove(&tid) {
+            receiver.discard().await;
+            let _ = broadcast_tx.send(DaemonEvent::Error {
+                message: format!("Transfer cancelled (peer disconnected): {}", progress.filename),
+            }).await;
+        }
+    }
+}
+
 /// Resolves when the process is asked to terminate (SIGTERM — how the UI app
 /// and the installer stop the daemon). Never on Windows.
 async fn terminate_requested() {
@@ -279,14 +315,24 @@ async fn terminate_requested() {
 /// Re-exec the daemon binary. Spawns a new process from the same exe path,
 /// then exits. The new process calls `kill_previous_instance()` on startup
 /// for a clean handoff.
-fn restart_daemon() -> ! {
+fn restart_daemon(token: &ipc::auth::IpcToken) -> ! {
     let exe = std::env::current_exe().expect("failed to get current exe path");
     let args: Vec<String> = std::env::args().collect();
     info!("Re-execing: {:?} {:?}", exe, &args[1..]);
-    std::process::Command::new(&exe)
-        .args(&args[1..])
-        .spawn()
-        .expect("failed to spawn new daemon process");
+    let reads_token = args.iter().any(|a| a == "--ipc-token-stdin");
+    let mut command = std::process::Command::new(&exe);
+    command.args(&args[1..]);
+    if reads_token {
+        command.stdin(std::process::Stdio::piped());
+    }
+    let mut child = command.spawn().expect("failed to spawn new daemon process");
+    // The successor gets the same token the app holds, the same way: a pipe.
+    if reads_token {
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = writeln!(stdin, "{}", token.as_str());
+        }
+    }
     std::process::exit(0);
 }
 
@@ -308,6 +354,16 @@ async fn main() -> Result<()> {
     if let Some(dir) = args.config_dir.clone() {
         config::set_config_dir(dir)?;
     }
+
+    // The control socket's secret (ADR 0025): from the app over stdin, or our
+    // own, left in a private file for development tools.
+    let ipc_token = if args.ipc_token_stdin {
+        ipc::auth::IpcToken::from_reader(std::io::stdin().lock())?
+    } else {
+        let token = ipc::auth::IpcToken::generate()?;
+        token.write_file(&ipc::auth::token_file_path())?;
+        token
+    };
 
     // Kill any previous instance before setting up logging (so the message is visible).
     kill_previous_instance();
@@ -372,7 +428,7 @@ async fn main() -> Result<()> {
         .expect("Failed to start platform adapter");
 
     // Start IPC server.
-    let ipc_server = IpcServer::new(config.ipc_socket_path.clone(), ui_request_tx);
+    let ipc_server = IpcServer::new(config.ipc_socket_path.clone(), ui_request_tx, ipc_token.clone());
     info!("IPC socket: {}", ipc_server.socket_path());
     recorder.record_once(kinds::IPC_READY, Some(ipc_server.socket_path().to_string()));
 
@@ -666,6 +722,7 @@ async fn main() -> Result<()> {
                                 platform.set_receiving_remote(false);
                                 arm_reclaim_at = None;
                             }
+                            cancel_transfers_with(&machine_id, &mut active_sends, &mut active_receives, &broadcast_tx).await;
                             peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id }).await;
                         }
@@ -722,7 +779,7 @@ async fn main() -> Result<()> {
                         let _ = platform.release();
                         let _ = std::fs::remove_file(&config.ipc_socket_path);
                         remove_pid_file();
-                        restart_daemon();
+                        restart_daemon(&ipc_token);
                     }
                     UiRequest::GetDevices => {
                         let peers_guard = peers.lock().await;
@@ -1282,28 +1339,7 @@ async fn main() -> Result<()> {
                             }
 
                             // Clean up file transfers for this peer.
-                            let send_ids: Vec<String> = active_sends.iter()
-                                .filter(|(_, (pid, _, _))| pid == &machine_id)
-                                .map(|(tid, _)| tid.clone())
-                                .collect();
-                            for tid in send_ids {
-                                if let Some((_, _, progress)) = active_sends.remove(&tid) {
-                                    let _ = broadcast_tx.send(DaemonEvent::Error {
-                                        message: format!("Transfer cancelled (peer disconnected): {}", progress.filename),
-                                    }).await;
-                                }
-                            }
-                            let recv_ids: Vec<String> = active_receives.iter()
-                                .filter(|(_, (pid, _, _))| pid == &machine_id)
-                                .map(|(tid, _)| tid.clone())
-                                .collect();
-                            for tid in recv_ids {
-                                if let Some((_, _, progress)) = active_receives.remove(&tid) {
-                                    let _ = broadcast_tx.send(DaemonEvent::Error {
-                                        message: format!("Transfer cancelled (peer disconnected): {}", progress.filename),
-                                    }).await;
-                                }
-                            }
+                            cancel_transfers_with(&machine_id, &mut active_sends, &mut active_receives, &broadcast_tx).await;
 
                             peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id: machine_id.clone() }).await;
@@ -1465,7 +1501,7 @@ async fn main() -> Result<()> {
                                 let _ = platform.release();
                                 let _ = std::fs::remove_file(&config.ipc_socket_path);
                                 remove_pid_file();
-                                restart_daemon();
+                                restart_daemon(&ipc_token);
                             }
                             WireMessage::ShowDebugPanel => {
                                 info!("ShowDebugPanel received from peer {}", machine_id);
@@ -2432,6 +2468,12 @@ async fn main() -> Result<()> {
                                 info!("Focus returned to local (peer timed out)");
                             }
                         }
+                        if controlled_by.as_ref() == Some(&machine_id) {
+                            controlled_by = None;
+                            platform.set_receiving_remote(false);
+                            arm_reclaim_at = None;
+                        }
+                        cancel_transfers_with(&machine_id, &mut active_sends, &mut active_receives, &broadcast_tx).await;
 
                         peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
                         let _ = broadcast_tx

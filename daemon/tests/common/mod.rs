@@ -34,6 +34,18 @@ pub fn socket_path(test_name: &str) -> String {
     )
 }
 
+/// The IPC token every test server uses (ADR 0025): 64 hex characters.
+pub const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+pub fn test_token() -> openkb_kvm_daemon::ipc::auth::IpcToken {
+    openkb_kvm_daemon::ipc::auth::IpcToken::parse(TEST_TOKEN).unwrap()
+}
+
+/// The first line every client must send.
+pub fn auth_line() -> String {
+    format!("{{\"type\":\"Authenticate\",\"payload\":{{\"token\":\"{}\"}}}}\n", TEST_TOKEN)
+}
+
 /// Connected IPC client with split reader/writer.
 pub struct IpcClient {
     pub reader: BufReader<tokio::net::unix::OwnedReadHalf>,
@@ -43,7 +55,8 @@ pub struct IpcClient {
 impl IpcClient {
     pub async fn connect(path: &str) -> Self {
         let stream = UnixStream::connect(path).await.unwrap();
-        let (reader, writer) = stream.into_split();
+        let (reader, mut writer) = stream.into_split();
+        writer.write_all(auth_line().as_bytes()).await.unwrap();
         Self {
             reader: BufReader::new(reader),
             writer,
@@ -108,7 +121,7 @@ pub async fn start_test_ipc(test_name: &str) -> (JoinHandle<()>, String) {
         let (broadcast_tx, broadcast_rx) = mpsc::channel(256);
 
         let ipc_server =
-            openkb_kvm_daemon::ipc::IpcServer::new(sock_clone, ui_request_tx);
+            openkb_kvm_daemon::ipc::IpcServer::new(sock_clone, ui_request_tx, test_token());
 
         tokio::spawn(async move {
             let _ = ipc_server.run(broadcast_rx).await;

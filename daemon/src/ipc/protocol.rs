@@ -24,14 +24,17 @@ pub enum UiRequest {
     GetDiagnostics,
     /// Ping to check daemon is alive.
     Ping,
-    /// [Test only] Simulate a peer appearing on the network.
+    /// [Test only] Simulate a peer appearing on the network. Debug builds
+    /// only: a release daemon does not even parse it (ADR 0025).
+    #[cfg(debug_assertions)]
     SimulatePeer {
         hostname: String,
         address: String,
         screen_width: u32,
         screen_height: u32,
     },
-    /// [Test only] Simulate a peer disconnecting.
+    /// [Test only] Simulate a peer disconnecting. Debug builds only.
+    #[cfg(debug_assertions)]
     SimulatePeerDisconnect { machine_id: String },
     /// Broadcast restart to all peers and re-exec self.
     BroadcastRestart,

@@ -98,7 +98,12 @@ impl IpcListener {
             if let Some(parent) = std::path::Path::new(endpoint).parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            Ok(IpcListener::Unix(UnixListener::bind(endpoint)?))
+            let listener = UnixListener::bind(endpoint)?;
+            // Private to this user whatever directory it lands in; `accept`
+            // also checks each client's uid (ADR 0025).
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(endpoint, std::fs::Permissions::from_mode(0o600))?;
+            Ok(IpcListener::Unix(listener))
         }
         #[cfg(windows)]
         {
@@ -116,10 +121,16 @@ impl IpcListener {
     pub async fn accept(&mut self) -> Result<IpcStream> {
         match self {
             #[cfg(unix)]
-            IpcListener::Unix(listener) => {
+            IpcListener::Unix(listener) => loop {
                 let (stream, _addr) = listener.accept().await?;
-                Ok(IpcStream::Unix(stream))
-            }
+                // Another account's process never gets as far as authenticating.
+                let ours = unsafe { libc::geteuid() };
+                match stream.peer_cred() {
+                    Ok(cred) if cred.uid() == ours => return Ok(IpcStream::Unix(stream)),
+                    Ok(cred) => tracing::warn!("IPC client rejected: uid {} is not ours ({})", cred.uid(), ours),
+                    Err(e) => tracing::warn!("IPC client rejected: no peer credentials ({})", e),
+                }
+            },
             #[cfg(windows)]
             IpcListener::Pipe { name, server } => {
                 let connected = server

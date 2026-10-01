@@ -6,14 +6,40 @@
  *   node scripts/simulate-peer.js --count 3        # Add 3 peers
  *   node scripts/simulate-peer.js --disconnect-after 10  # Disconnect after 10s
  *   node scripts/simulate-peer.js --interactive    # Interactive mode
+ *
+ * Needs a DEBUG daemon started by hand (`cargo run --manifest-path
+ * daemon/Cargo.toml`): release builds do not have the SimulatePeer request, and
+ * the app's own daemon takes its IPC token from the app, privately. A daemon
+ * started by hand writes its token to `<config dir>/ipc-token`, which this
+ * script presents first (ADR 0025). The config dir is OPENKB_CONFIG_DIR, or
+ * ~/Library/Application Support/openkb-kvm (macOS) / ~/.config/openkb-kvm.
  */
 
 const net = require('net');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
+const fs = require('fs');
 
-const SOCKET_PATH = path.join(os.tmpdir(), 'openkb-kvm.sock');
+function configDir() {
+  if (process.env.OPENKB_CONFIG_DIR) return process.env.OPENKB_CONFIG_DIR;
+  return process.platform === 'darwin'
+    ? path.join(os.homedir(), 'Library', 'Application Support', 'openkb-kvm')
+    : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'openkb-kvm');
+}
+
+function readToken() {
+  const file = path.join(configDir(), 'ipc-token');
+  try {
+    return fs.readFileSync(file, 'utf8').trim();
+  } catch {
+    console.error(`No IPC token at ${file}: start a debug daemon by hand first (see the header).`);
+    process.exit(1);
+  }
+}
+
+// OPENKB_SOCKET points it at a daemon other than the default one.
+const SOCKET_PATH = process.env.OPENKB_SOCKET || path.join(os.tmpdir(), 'openkb-kvm.sock');
 
 const FAKE_PEERS = [
   { hostname: 'macbook-pro.local', address: '192.168.1.101', screen_width: 2560, screen_height: 1600 },
@@ -40,7 +66,10 @@ function connect() {
     let buffer = '';
     const events = [];
 
-    sock.on('connect', () => resolve({ sock, events }));
+    sock.on('connect', () => {
+      sock.write(JSON.stringify({ type: 'Authenticate', payload: { token: readToken() } }) + '\n');
+      resolve({ sock, events });
+    });
     sock.on('error', reject);
     sock.on('data', (data) => {
       buffer += data.toString();

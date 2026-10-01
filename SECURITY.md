@@ -39,6 +39,14 @@ concern, not an afterthought.
   forwarded to/injected from an unaccepted peer. Known peers persisted. See
   [ADR 0002](docs/adr/0002-tls-tofu-peer-identity.md).
 - **IPC:** Unix domain socket (macOS/Linux) / named pipe (Windows) between daemon and UI.
+  Only the app may use it ([ADR 0025](docs/adr/0025-only-the-app-talks-to-the-daemon.md)):
+  a per-launch 32-byte token handed to the daemon over its stdin, presented
+  first on every connection (constant-time compare, 5 s deadline); socket 0600
+  and peer-uid checked; request lines capped at 1 MiB; test-only requests absent
+  from release builds. The packaged Electron binary has the RunAsNode,
+  NODE_OPTIONS and inspect fuses off, so it cannot be borrowed as a script
+  runner; the built page has a content security policy (scripts only from the
+  app, nothing fetched).
 - **Process exec:** Electron main process spawns the daemon binary — spawn by fixed
   path, never via a shell with interpolated input.
 - **Accepted platform exceptions:** the installed Linux app runs Chromium without

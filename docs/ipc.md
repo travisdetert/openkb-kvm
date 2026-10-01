@@ -10,6 +10,21 @@ The daemon and UI communicate over a Unix domain socket using newline-delimited 
 | Protocol | Newline-delimited JSON (`\n` separator) |
 | Direction | Bidirectional: UI sends `UiRequest`, daemon sends `DaemonEvent` |
 
+### Authentication (ADR 0025)
+
+The first line of every connection must be
+
+```json
+{"type": "Authenticate", "payload": {"token": "<64 hex characters>"}}
+```
+
+sent within 5 s. Until then the client receives no events; a wrong or missing
+token closes the connection. The app generates the token per launch and hands
+it to the daemon on stdin (`--ipc-token-stdin`). A daemon started by hand writes
+its own to `<config dir>/ipc-token` (0600). The socket is created 0600, clients
+running as another user are dropped, and a request line over 1 MiB closes the
+client.
+
 ### JSON Format
 
 Messages use Serde's internally tagged enum format:
@@ -43,18 +58,18 @@ Source: `daemon/src/ipc/protocol.rs`
 | `UpdateArrangement` | `{ screens: ScreenRect[] }` | Coordinator | CRDT batch update, persist, broadcast to peers |
 | `ConnectPeer` | `{ address }` | Coordinator | Spawns TLS client task |
 | `DisconnectPeer` | `{ machine_id }` | Coordinator | Drops connection, cleans up focus/arrangement |
-| `AcceptPeer` | `{ machine_id, fingerprint }` | *Not wired* | TOFU accept (defined but not handled) |
-| `RejectPeer` | `{ machine_id }` | *Not wired* | TOFU reject (defined but not handled) |
-| `SendFile` | `{ peer_id, path }` | *Not wired* | File transfer (defined but not handled) |
+| `AcceptPeer` | `{ machine_id, fingerprint }` | Coordinator | TOFU accept: trusts the peer (it can then drive input and receive the clipboard) — why only the app may use this socket |
+| `RejectPeer` | `{ machine_id }` | Coordinator | TOFU reject |
+| `SendFile` | `{ peer_id, path }` | Coordinator | Offer a file to a paired peer |
 | `BroadcastRestart` | none | Coordinator | Sends `RestartRequest` to all peers, re-execs self |
 | `BroadcastShowDebugPanel` | none | Coordinator | Sends `ShowDebugPanel` to all peers |
-| `SimulatePeer` | `{ hostname, address, screen_width, screen_height }` | RequestHandler | Test only: adds fake peer to peer map |
-| `SimulatePeerDisconnect` | `{ machine_id }` | RequestHandler | Test only: removes fake peer |
+| `SimulatePeer` | `{ hostname, address, screen_width, screen_height }` | RequestHandler | Test only, **debug builds only**: adds fake peer to peer map |
+| `SimulatePeerDisconnect` | `{ machine_id }` | RequestHandler | Test only, **debug builds only**: removes fake peer |
 | `GetNormalization` | none | Coordinator | Returns `Normalization` |
 | `SetPointerSpeed` | `{ machine_id, speed }` | Coordinator | Pointer speed for one peer (clamped 0.5–2), saved to config |
 | `SetNormalization` | `{ match_physical_size, match_cursor_size }` | Coordinator | Saved to config; peers are sent our `DisplayInfo` again |
 
-Requests not explicitly matched in the coordinator's `tokio::select!` loop fall through to `RequestHandler::handle()`. The coordinator handles: `GetStatus`, `GetDevices`, `GetDiagnostics`, `UpdateArrangement`, `ConnectPeer`, `DisconnectPeer`, `BroadcastRestart`, `BroadcastShowDebugPanel`.
+Requests not explicitly matched in the coordinator's `tokio::select!` loop fall through to `RequestHandler::handle()`. The coordinator handles: `GetStatus`, `GetDevices`, `GetDiagnostics`, `UpdateArrangement`, `ConnectPeer`, `DisconnectPeer`, `AcceptPeer`, `RejectPeer`, `SendFile`, `BroadcastRestart`, `BroadcastShowDebugPanel`, `GetNormalization`, `SetPointerSpeed`, `SetNormalization`.
 
 ## Daemon -> UI: DaemonEvent
 
@@ -193,6 +208,7 @@ sequenceDiagram
 
 ### Features
 
+- **Authenticates first**: the `Authenticate` line is written before anything else on every (re)connection
 - **Auto-reconnect**: on disconnect, retries every 3 seconds
 - **Initial status**: sends `GetStatus` immediately after connecting
 - **Line buffering**: handles split TCP segments by buffering partial JSON lines
