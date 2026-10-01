@@ -4,7 +4,9 @@ Date: 2026-09-30
 
 ## Status
 
-Accepted — **Implemented 2026-09-30**.
+Accepted — **Implemented 2026-09-30**. Its exemption for returning to the
+controller is **superseded by [ADR 0022](0022-calm-crossings.md)** (every exit
+takes a push; none mid-drag).
 
 ## Context
 

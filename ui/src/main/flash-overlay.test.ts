@@ -15,10 +15,10 @@ describe('flash keyframes', () => {
     ]);
   });
 
-  it('locate is two strong pulses with a gap, ending dark', () => {
+  it('locate (Wayland fallback) is two softer pulses with a gap, ending dark', () => {
     const { frames, duration } = keyframes('locate');
     expect(duration).toBe(60 + 120 + 90 + 60 + 120);
-    expect(frames.map((f) => f.opacity)).toEqual([0, 0.6, 0, 0, 0.6, 0]);
+    expect(frames.map((f) => f.opacity)).toEqual([0, 0.3, 0, 0, 0.3, 0]);
     expect(frames[0].offset).toBe(0);
     expect(frames[frames.length - 1].offset).toBe(1);
     // Offsets never go backwards (Web Animations would reject them).

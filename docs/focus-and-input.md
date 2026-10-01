@@ -85,7 +85,13 @@ before this, with studio arranged above macbook2019, reaching macbook2019's
 menu bar sent its keyboard and trackpad to studio. On Wayland the portal
 captures the pointer at the barrier while the push is judged; an unclaimed
 capture is handed back after 400 ms (`UNCLAIMED_TIMEOUT`), so it cannot strand.
-Leaving a driven machine back home needs no push — that returns control.
+**Every exit takes a push too, and nothing crosses mid-drag** (ADR 0022). While
+any mouse button is held — a ⌘⇧4 screenshot selection, a window or file drag,
+a text selection — no edge crosses, local or remote (`DragGuard`; a held button
+is trusted for 30 s without a button event at most). Exits from a driven
+machine, including back to the controller, need the same push; until then the
+virtual cursor is pinned at the edge like a wall, so an arrival 6 px from an
+edge no longer bounces straight back.
 
 ### Constants
 
@@ -477,6 +483,10 @@ flowchart LR
 
 ### Detection
 
+Ignored for 2 s after any crossing (`SHAKE_QUIET_AFTER_CROSSING`): a day's log
+showed 19 of 35 shakes firing within 4 s of a crossing, flashing whole screens
+just as the user looked for the pointer.
+
 A shake is **four direction reversals, each ending a leg of at least 50px, all
 within a 600ms window**. Horizontal and vertical reversals both count, so a
 diagonal scribble works. A pause over 250ms ends the gesture, and after firing
@@ -498,10 +508,14 @@ always-on-top window per display, shown only for the pulse, and plays the
 pulse as a CSS animation. One implementation for macOS, Linux and Windows
 ([ADR 0020](adr/0020-the-app-draws-the-flash.md)).
 
-| Kind | Pulses | Used for |
+| Kind | Cue | Used for |
 |---|---|---|
-| `arrive` | one: 100 ms up to 15 % white, 150 ms down | focus arrived on this machine |
-| `locate` | two: 60 ms up to 60 %, 120 ms down, 90 ms apart | shake-to-locate |
+| `arrive` | soft flash on every display (15 % white, 250 ms) **and** a ring closing in on the pointer | focus arrived on this machine |
+| `locate` | two larger rings closing in on the pointer, on its display only | shake-to-locate |
+
+The rings show *where* the pointer is, not just which screen (ADR 0022): white
+with a dark outline, legible on any background. On Wayland the app cannot read
+the pointer position, so there both cues are the soft flash alone.
 
 It replaced per-OS code in the daemon that kept breaking: `CGDisplayFade`
 (rejected by macOS 26 with error 1006 — studio never flashed), a gamma-table

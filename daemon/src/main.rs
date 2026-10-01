@@ -148,6 +148,9 @@ const RECLAIM_ARM_DELAY: Duration = Duration::from_millis(100);
 /// nothing bulky competes with the cursor arriving there.
 const HANDOFF_BULK_HOLD: Duration = Duration::from_millis(250);
 
+/// Shake-to-locate is ignored this long after any crossing (ADR 0022).
+const SHAKE_QUIET_AFTER_CROSSING: Duration = Duration::from_secs(2);
+
 /// Share a local copy with one peer: offered when large (the peer fetches it
 /// when it is pasted, ADR 0016), streamed in the background otherwise.
 ///
@@ -414,6 +417,10 @@ async fn main() -> Result<()> {
     let mut shake = ShakeDetector::new();
     // Push-through resistance for crossings out of this machine (ADR 0018).
     let mut edge_push = screen::push::EdgePush::new();
+    // No crossing while a mouse button is held (a drag belongs to its screen).
+    let mut drag_guard = screen::push::DragGuard::new();
+    // Push-through for exits from a machine this one is driving (ADR 0022).
+    let mut remote_push = screen::push::EdgePush::new();
     // Keycode of an in-flight switcher gesture, so its KeyUp is swallowed too
     // and never re-broadcast or forwarded as a stray key.
     // A switcher held open on the machine being driven: (target, gesture).
@@ -1775,13 +1782,20 @@ async fn main() -> Result<()> {
                         // focus is local or remote, so this one check covers
                         // both; the flash is then sent to whichever machine is
                         // actually holding the cursor.
+                        drag_guard.feed(&input_event, Instant::now());
                         if let InputEvent::MouseMove { dx, dy } = &input_event {
                             // Raw motion keeps arriving while the OS pins the pointer
                             // at an edge; that is what a push-through is made of.
                             if matches!(focus, FocusState::Local) && controlled_by.is_none() {
                                 edge_push.feed(*dx, *dy, Instant::now());
                             }
-                            if shake.feed(*dx, *dy) {
+                            // Fast movement right after a crossing is not a request to
+                            // find the cursor — the arrival already showed it. 19 of 35
+                            // shakes in a day's log fired within 4 s of a crossing, each
+                            // flashing whole screens just as the user looked for the
+                            // pointer (ADR 0022).
+                            let just_crossed = last_edge_transition.elapsed() < SHAKE_QUIET_AFTER_CROSSING;
+                            if shake.feed(*dx, *dy) && !just_crossed {
                                 match &focus {
                                     FocusState::Local => {
                                         info!("Mouse shake detected — flashing local screen");
@@ -1864,6 +1878,26 @@ async fn main() -> Result<()> {
                                     let exit = screen::edge::resolve_remote_exit(
                                         &arrangement, target_id, remote_cursor_x, remote_cursor_y,
                                     );
+                                    // Every exit takes a push through the edge, and none
+                                    // happens mid-drag (ADR 0022). Until then it is a wall:
+                                    // the virtual cursor stays pinned at the edge, as a real
+                                    // one would, and the push builds up there. Without this
+                                    // a cursor that arrived 6 px from an edge left again on
+                                    // the slightest jitter.
+                                    let now = Instant::now();
+                                    let past = arrangement.screens.get(target_id).and_then(|ts| {
+                                        screen::push::outside_edge(ts.width, ts.height, remote_cursor_x, remote_cursor_y)
+                                    });
+                                    remote_push.feed(*dx, *dy, now);
+                                    let pushed = remote_push.at_edge(past, now);
+                                    let exit = match exit {
+                                        Some(screen::edge::RemoteExit::Enter { .. })
+                                            if !pushed || drag_guard.dragging(now) =>
+                                        {
+                                            Some(screen::edge::RemoteExit::Wall { x: remote_cursor_x, y: remote_cursor_y })
+                                        }
+                                        other => other,
+                                    };
                                     let settling = last_edge_transition.elapsed() < Duration::from_millis(250);
                                     match exit {
                                         None => wall_logged = false,
@@ -2040,7 +2074,9 @@ async fn main() -> Result<()> {
                         // Touching an edge is not crossing it: the pointer has to be
                         // pushed through (ADR 0018), or reaching for a Mac's menu bar
                         // with a machine arranged above sends the keyboard away.
-                        let hit = detect_edge_hit(&arrangement, &config.machine_id, cx, cy);
+                        let hit = detect_edge_hit(&arrangement, &config.machine_id, cx, cy)
+                            // A drag (screenshot selection, window, file) stays here.
+                            .filter(|_| !drag_guard.dragging(Instant::now()));
                         let pushed_through = edge_push.at_edge(hit.as_ref().map(|h| h.edge), Instant::now());
                         if let Some(hit) = hit.filter(|_| pushed_through) {
                             if !connections.contains_key(&hit.target_machine_id) {

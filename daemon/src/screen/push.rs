@@ -179,3 +179,106 @@ mod tests {
         assert!(matches!(crossed, Some(f) if (40..=42).contains(&f)), "{crossed:?}");
     }
 }
+
+/// Which edge of a `w`×`h` screen the point (x, y) has gone past, if any —
+/// for a virtual cursor that, unlike a real one, is not pinned by the OS.
+pub fn outside_edge(w: u32, h: u32, x: i32, y: i32) -> Option<ScreenEdge> {
+    let over = [
+        (ScreenEdge::Left, -x),
+        (ScreenEdge::Right, x - (w as i32 - 1)),
+        (ScreenEdge::Top, -y),
+        (ScreenEdge::Bottom, y - (h as i32 - 1)),
+    ];
+    over.into_iter().filter(|(_, d)| *d > 0).max_by_key(|(_, d)| *d).map(|(e, _)| e)
+}
+
+/// Is a mouse button held right now? While one is — a screenshot selection
+/// (⌘⇧4), a window or file drag, a text selection — the pointer never crosses
+/// to another machine, however hard it is pushed: the drag belongs to this
+/// screen. Pushing a screenshot selection to the edge used to cross.
+///
+/// A button-up that never arrives must not block crossing for good, so a held
+/// button is trusted for `HELD_STALE` without any button event at most.
+#[derive(Default)]
+pub struct DragGuard {
+    held: Vec<crate::input::types::MouseButton>,
+    last_change: Option<Instant>,
+}
+
+const HELD_STALE: Duration = Duration::from_secs(30);
+
+impl DragGuard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed every captured input event; only button events matter.
+    pub fn feed(&mut self, event: &crate::input::types::InputEvent, now: Instant) {
+        use crate::input::types::InputEvent;
+        match event {
+            InputEvent::MouseButtonDown { button } => {
+                if !self.held.contains(button) {
+                    self.held.push(*button);
+                }
+                self.last_change = Some(now);
+            }
+            InputEvent::MouseButtonUp { button } => {
+                self.held.retain(|b| b != button);
+                self.last_change = Some(now);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn dragging(&self, now: Instant) -> bool {
+        !self.held.is_empty() && self.last_change.is_some_and(|t| now.duration_since(t) < HELD_STALE)
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+    use crate::input::types::{InputEvent, MouseButton};
+
+    #[test]
+    fn a_held_button_blocks_crossing_until_released() {
+        let mut g = DragGuard::new();
+        let t0 = Instant::now();
+        assert!(!g.dragging(t0));
+        g.feed(&InputEvent::MouseButtonDown { button: MouseButton::Left }, t0);
+        assert!(g.dragging(t0 + Duration::from_secs(5)));
+        g.feed(&InputEvent::MouseButtonUp { button: MouseButton::Left }, t0 + Duration::from_secs(6));
+        assert!(!g.dragging(t0 + Duration::from_secs(6)));
+    }
+
+    #[test]
+    fn two_buttons_both_have_to_be_released() {
+        let mut g = DragGuard::new();
+        let t0 = Instant::now();
+        g.feed(&InputEvent::MouseButtonDown { button: MouseButton::Left }, t0);
+        g.feed(&InputEvent::MouseButtonDown { button: MouseButton::Right }, t0);
+        g.feed(&InputEvent::MouseButtonUp { button: MouseButton::Left }, t0);
+        assert!(g.dragging(t0));
+        g.feed(&InputEvent::MouseButtonUp { button: MouseButton::Right }, t0);
+        assert!(!g.dragging(t0));
+    }
+
+    #[test]
+    fn outside_edge_names_the_edge_crossed() {
+        assert_eq!(outside_edge(100, 50, 50, 25), None);
+        assert_eq!(outside_edge(100, 50, -3, 25), Some(ScreenEdge::Left));
+        assert_eq!(outside_edge(100, 50, 100, 25), Some(ScreenEdge::Right));
+        assert_eq!(outside_edge(100, 50, 50, -1), Some(ScreenEdge::Top));
+        assert_eq!(outside_edge(100, 50, 50, 50), Some(ScreenEdge::Bottom));
+        // Past a corner: the edge passed by more wins.
+        assert_eq!(outside_edge(100, 50, -2, -9), Some(ScreenEdge::Top));
+    }
+
+    #[test]
+    fn a_lost_button_up_does_not_block_crossing_forever() {
+        let mut g = DragGuard::new();
+        let t0 = Instant::now();
+        g.feed(&InputEvent::MouseButtonDown { button: MouseButton::Left }, t0);
+        assert!(!g.dragging(t0 + HELD_STALE + Duration::from_millis(1)));
+    }
+}
