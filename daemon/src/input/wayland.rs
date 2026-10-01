@@ -21,9 +21,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ashpd::desktop::input_capture::{
-    Barrier, BarrierID, Capabilities, CreateSessionOptions, InputCapture, ReleaseOptions,
+    Barrier, BarrierID, Capabilities, CreateSession2Options, CreateSessionOptions, InputCapture,
+    ReleaseOptions, StartOptions,
 };
-use ashpd::desktop::{ResponseError, Session};
+use ashpd::desktop::{PersistMode, ResponseError, Session};
 use futures::StreamExt;
 use tracing::{debug, info, warn};
 
@@ -225,20 +226,80 @@ impl WaylandPointer {
 
 type Portal = InputCapture;
 
+/// Where the InputCapture portal's restore token is kept (portal v2+). It is a
+/// standing grant to capture this machine's input, so it is private to the
+/// user (0600).
+fn restore_token_path() -> std::path::PathBuf {
+    crate::config::config_dir().join("input-capture-restore-token")
+}
+
+fn load_restore_token() -> Option<String> {
+    std::fs::read_to_string(restore_token_path())
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+fn save_restore_token(token: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = restore_token_path();
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+        .and_then(|mut f| f.write_all(token.as_bytes()));
+    if let Err(e) = written {
+        warn!("Could not save the input-capture restore token to {}: {}", path.display(), e);
+    }
+}
+
 async fn run_session(
     state: Arc<Mutex<PointerState>>,
     receiving_remote: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
 ) -> ashpd::Result<()> {
     let portal = InputCapture::new().await?;
-    let (session, caps) = portal
-        .create_session(
-            None,
-            CreateSessionOptions::default()
-                .set_capabilities(Capabilities::Keyboard | Capabilities::Pointer),
-        )
-        .await?;
-    info!("Wayland: input capture allowed (capabilities {:?})", caps);
+    let wanted = Capabilities::Keyboard | Capabilities::Pointer;
+    let session = if portal.version() >= 2 {
+        // Version 2 can remember the grant: ask once, then restore it silently
+        // at every later start until the user revokes it — no dialog, which on
+        // GNOME opens unattached (we have no window to parent it to) and so
+        // tends to sit behind other windows.
+        let token = load_restore_token();
+        let restoring = token.is_some();
+        let session = portal.create_session2(CreateSession2Options::default()).await?;
+        let started = portal
+            .start(
+                &session,
+                None,
+                StartOptions::default()
+                    .set_capabilities(wanted)
+                    .set_persist_mode(PersistMode::ExplicitlyRevoked)
+                    .set_restore_token(token),
+            )
+            .await?
+            .response()?;
+        if let Some(next) = started.restore_token() {
+            save_restore_token(next); // single-use: replace it every time
+        }
+        info!(
+            "Wayland: input capture allowed (capabilities {:?}, {})",
+            started.capabilities(),
+            if restoring { "restored without asking" } else { "remembered for next time" }
+        );
+        session
+    } else {
+        // Version 1 (GNOME 50 / xdg-desktop-portal 1.21 on framework, 2026-10):
+        // no persistence — the user is asked at every start.
+        let (session, caps) = portal
+            .create_session(None, CreateSessionOptions::default().set_capabilities(wanted))
+            .await?;
+        info!("Wayland: input capture allowed (capabilities {:?}; portal v1 cannot remember it)", caps);
+        session
+    };
 
     let mut activated = portal.receive_activated().await?;
     let mut deactivated = portal.receive_deactivated().await?;

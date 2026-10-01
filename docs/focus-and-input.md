@@ -305,6 +305,15 @@ Source: `daemon/src/input/linux.rs`
 - **Wayland session** (`XDG_SESSION_TYPE=wayland`), source
   `daemon/src/input/wayland.rs`, ADR 0007: Wayland exposes no global pointer
   position and no warp, so the adapter
+  - asks the InputCapture portal for capture. GNOME shows an **Allow** dialog;
+    our daemon has no window to parent it to, so it opens unattached and can
+    sit behind other windows. Portal **version 2** can remember the grant:
+    `CreateSession2` + `Start` with `persist_mode = 2` and a single-use
+    `restore_token` (kept 0600 in the config dir as
+    `input-capture-restore-token`) — Allow once, then restored silently at
+    every start. The daemon uses it whenever the portal reports v2; GNOME 50
+    on framework (xdg-desktop-portal 1.21) reports v1, so there it still asks
+    at every start;
   - registers **pointer barriers** on the desktop's outer edges through the
     InputCapture portal; `cursor_position()` reports the pinned position only
     while the pointer is held against one, which is exactly when the edge poll
