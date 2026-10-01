@@ -71,5 +71,19 @@ v1 is done when all of these are true.
   (ADR 0007); with Handoff on, Apple's Universal Clipboard runs a second,
   blocking clipboard sync between the Macs — turning Handoff off is advised.
 
+## Backlog
+
+**Windows — low priority (owner, 2026-10-01).** It compiles and CI packages it,
+but it has never run on hardware, and there is no Windows machine on the desk.
+Parked until there is one:
+- First run on real hardware: capture, injection, edges, clipboard, the tray.
+- Media keys (`input/windows.rs`) — written, never exercised.
+- Normalization: report display density and cursor size (now a ratio of 1,
+  no cursor matching — ADR 0023).
+- Control pipe: restrict it to the current user with a DACL (the token already
+  guards it — ADR 0025).
+- Fresh-machine onboarding and signed installer for Windows (the DoD items
+  above, Windows part).
+
 ## Links
 Decisions: `docs/adr/` · Security: `SECURITY.md` · Usage: `README.md`
