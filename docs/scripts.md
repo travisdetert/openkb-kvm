@@ -127,7 +127,10 @@ bash scripts/install-app.sh
 1. Builds the release daemon and stages it into the app bundle.
 2. Packages the app with electron-builder (unpacked, into `ui/release/`).
 3. Stops the dev build (`stop_ours`) and any installed copy (macOS: a Quit;
-   Linux: the app found by its install path).
+   Linux: the app found by its install path), and waits until **every** process
+   of the installed copy has exited — not just its daemon. The app holds the
+   single-instance lock; launched while the old one was still quitting, the new
+   copy deferred to it and exited, leaving nothing running.
 4. Installs — macOS: `/Applications/OpenKB-KVM.app`, re-signed ad hoc; Linux:
    `~/.local/share/openkb-kvm/app` plus a desktop entry, and an existing
    Start-at-Login entry is pointed at the new path.

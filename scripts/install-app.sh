@@ -61,10 +61,24 @@ else
         kill -TERM "$pid" 2>/dev/null || true
     done
 fi
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-    pgrep -f "Resources/bin/openkb-kvm-daemon|$LINUX_HOME/app/resources/bin/openkb-kvm-daemon" >/dev/null || break
-    sleep 1
+# Wait for every process of the installed copy — the app, not just its daemon.
+# The app holds the single-instance lock: launched while the old one was still
+# quitting, the new copy deferred to it and exited, and once the old one was
+# gone nothing was running (framework, 2026-10-01).
+installed_running() {
+    if [[ "$OS" == "Darwin" ]]; then
+        pgrep -f "/Applications/OpenKB-KVM.app/" >/dev/null
+    else
+        ps -eo args= | awk -v d="$LINUX_HOME/app/" 'index($1, d) == 1 {found=1} END {exit !found}'
+    fi
+}
+for _ in $(seq 30); do
+    installed_running || break
+    sleep 0.5
 done
+if installed_running; then
+    echo "warning: the previous copy is still running; the new one may not start" >&2
+fi
 
 # The permission check trusts only a daemon started after this point.
 STOPPED_AT="$(date +%s)"
