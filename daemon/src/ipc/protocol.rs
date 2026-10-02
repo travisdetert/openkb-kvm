@@ -45,6 +45,10 @@ pub enum UiRequest {
     /// Pointer speed for one peer, 0.5–2.0.
     SetPointerSpeed { machine_id: String, speed: f64 },
     SetNormalization { match_physical_size: bool, match_cursor_size: bool },
+    /// Report input-capture access (answered with `CaptureAccess`).
+    GetCaptureAccess,
+    /// Ask the user for input-capture access again, after a dismissal.
+    RequestCaptureAccess,
 }
 
 /// Which flash the UI should draw.
@@ -115,6 +119,24 @@ pub enum DaemonEvent {
     ShowDebugPanel,
     /// Normalization settings and measurements (ADR 0023).
     Normalization(NormalizationInfo),
+    /// Input-capture access changed, or the UI asked (ADR 0027).
+    CaptureAccess { state: CaptureAccess },
+}
+
+/// Whether this machine may capture its own keyboard and mouse — which it needs
+/// to hand the cursor to a peer. On GNOME (Wayland) the user grants it in a
+/// portal dialog at every start; everywhere else it is simply granted here
+/// (macOS asks through System Settings, handled at install).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureAccess {
+    Granted,
+    /// The dialog is up; nobody has answered it yet.
+    Waiting,
+    /// The user dismissed the dialog.
+    Declined,
+    /// No portal, or the session ended.
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { DaemonStatus, PeerInfo, ScreenRect, FileTransferProgress, NormalizationInfo } from '../types';
+import type { DaemonStatus, PeerInfo, ScreenRect, FileTransferProgress, NormalizationInfo, CaptureAccess } from '../types';
 
 export interface LogEntry {
   id: number;
@@ -52,6 +52,10 @@ interface AppState {
   // Pointer speed, physical-size and cursor-size matching (ADR 0023).
   normalization: NormalizationInfo | null;
   setNormalization: (info: NormalizationInfo) => void;
+
+  // Input-capture access on this machine (ADR 0027); null until reported.
+  captureAccess: CaptureAccess | null;
+  setCaptureAccess: (state: CaptureAccess) => void;
 
   // Selected device (for detail panel).
   selectedDevice: string | null;
@@ -151,6 +155,9 @@ export const useAppStore = create<AppState>((set) => ({
 
   normalization: null,
   setNormalization: (info) => set({ normalization: info }),
+
+  captureAccess: null,
+  setCaptureAccess: (state) => set({ captureAccess: state }),
 
   selectedDevice: null,
   setSelectedDevice: (id) => set({ selectedDevice: id }),

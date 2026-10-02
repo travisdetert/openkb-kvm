@@ -562,6 +562,8 @@ async fn main() -> Result<()> {
     let mut peer_display: HashMap<String, (normalize::DisplayInfo, bool)> = HashMap::new();
     let mut motion = normalize::MotionScaler::default();
     let mut cursor_scale_applied: f64 = 1.0;
+    // Input-capture access as last told to the UI (ADR 0027).
+    let mut capture_access = platform.capture_access();
     // The machine this one drove as of the last loop pass, so the one it stops
     // driving is told (`FocusLeave`) whichever path moved focus away.
     let mut was_driving: Option<String> = None;
@@ -726,6 +728,13 @@ async fn main() -> Result<()> {
                             peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
                             let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id }).await;
                         }
+                    }
+                    UiRequest::GetCaptureAccess => {
+                        let _ = broadcast_tx.send(DaemonEvent::CaptureAccess { state: platform.capture_access() }).await;
+                    }
+                    UiRequest::RequestCaptureAccess => {
+                        info!("Asking for input-capture access again (from the app)");
+                        platform.request_capture_access();
                     }
                     UiRequest::GetNormalization => {
                         let info = normalization_info(&config, own_display, &peer_display, connections.keys().cloned());
@@ -2241,6 +2250,13 @@ async fn main() -> Result<()> {
 
             // Edge detection polling + cursor keep-hidden.
             _ = edge_check_interval.tick() => {
+                // The portal answers on its own task; tell the UI when it does.
+                let access = platform.capture_access();
+                if access != capture_access {
+                    info!("Input-capture access: {:?} → {:?}", capture_access, access);
+                    capture_access = access;
+                    let _ = broadcast_tx.try_send(DaemonEvent::CaptureAccess { state: access });
+                }
                 if arm_reclaim_at.is_some_and(|at| Instant::now() >= at) {
                     arm_reclaim_at = None;
                     if controlled_by.is_some() {

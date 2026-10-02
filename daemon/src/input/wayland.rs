@@ -28,6 +28,8 @@ use ashpd::desktop::{PersistMode, ResponseError, Session};
 use futures::StreamExt;
 use tracing::{debug, info, warn};
 
+use crate::ipc::protocol::CaptureAccess;
+
 /// How long an activation may sit unclaimed before we give the pointer back.
 /// Longer than the coordinator's 250 ms transition debounce, so a push that
 /// arrives inside the debounce is released rather than held forever.
@@ -124,6 +126,8 @@ pub struct WaylandPointer {
     receiving_remote: Arc<AtomicBool>,
     /// The portal session is up and its barriers are live.
     active: Arc<AtomicBool>,
+    /// Where the user's answer stands, for the UI (ADR 0027).
+    access: Arc<Mutex<CaptureAccess>>,
 }
 
 impl Default for WaylandPointer {
@@ -138,6 +142,19 @@ impl WaylandPointer {
             state: Arc::new(Mutex::new(PointerState::default())),
             receiving_remote: Arc::new(AtomicBool::new(false)),
             active: Arc::new(AtomicBool::new(false)),
+            access: Arc::new(Mutex::new(CaptureAccess::Unavailable)),
+        }
+    }
+
+    pub fn access(&self) -> CaptureAccess {
+        self.access.lock().map(|a| *a).unwrap_or(CaptureAccess::Unavailable)
+    }
+
+    /// Ask again — only when nothing is pending or granted, so a click never
+    /// stacks a second dialog on the first.
+    pub fn request_again(&self) {
+        if matches!(self.access(), CaptureAccess::Declined | CaptureAccess::Unavailable) {
+            self.start();
         }
     }
 
@@ -147,22 +164,39 @@ impl WaylandPointer {
         let state = self.state.clone();
         let receiving_remote = self.receiving_remote.clone();
         let active = self.active.clone();
+        let access = self.access.clone();
+        let set = |access: &Arc<Mutex<CaptureAccess>>, to: CaptureAccess| {
+            if let Ok(mut a) = access.lock() {
+                *a = to;
+            }
+        };
+        set(&access, CaptureAccess::Waiting);
         tokio::spawn(async move {
             info!("Wayland: requesting input capture — GNOME will ask to allow it on this machine");
-            match run_session(state, receiving_remote, active.clone()).await {
-                Ok(()) => info!("Wayland: input capture session ended"),
-                Err(ashpd::Error::Response(ResponseError::Cancelled)) => warn!(
-                    "Wayland: input capture was declined. This machine can still be \
-                     controlled, but cannot hand the cursor to a peer. Restart the \
-                     daemon and click Allow to enable it."
-                ),
-                Err(e) => warn!(
-                    "Wayland: input capture portal unavailable ({}). This machine can \
-                     still be controlled, but cannot hand the cursor to a peer.",
-                    e
-                ),
-            }
+            let ended = match run_session(state, receiving_remote, active.clone(), access.clone()).await {
+                Ok(()) => {
+                    info!("Wayland: input capture session ended");
+                    CaptureAccess::Unavailable
+                }
+                Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
+                    warn!(
+                        "Wayland: input capture was declined. This machine can still be \
+                         controlled, but cannot hand the cursor to a peer until it is \
+                         allowed (the app offers to ask again)."
+                    );
+                    CaptureAccess::Declined
+                }
+                Err(e) => {
+                    warn!(
+                        "Wayland: input capture portal unavailable ({}). This machine can \
+                         still be controlled, but cannot hand the cursor to a peer.",
+                        e
+                    );
+                    CaptureAccess::Unavailable
+                }
+            };
             active.store(false, Ordering::SeqCst);
+            set(&access, ended);
         });
     }
 
@@ -260,6 +294,7 @@ async fn run_session(
     state: Arc<Mutex<PointerState>>,
     receiving_remote: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
+    access: Arc<Mutex<CaptureAccess>>,
 ) -> ashpd::Result<()> {
     let portal = InputCapture::new().await?;
     let wanted = Capabilities::Keyboard | Capabilities::Pointer;
@@ -300,6 +335,9 @@ async fn run_session(
         info!("Wayland: input capture allowed (capabilities {:?}; portal v1 cannot remember it)", caps);
         session
     };
+    if let Ok(mut a) = access.lock() {
+        *a = CaptureAccess::Granted;
+    }
 
     let mut activated = portal.receive_activated().await?;
     let mut deactivated = portal.receive_deactivated().await?;

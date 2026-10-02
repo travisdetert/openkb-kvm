@@ -1,5 +1,6 @@
 {
   "name": "openkb-kvm-ui",
+  "desktopName": "openkb-kvm.desktop",
   "version": "0.1.0",
   "private": true,
   "main": "dist-electron/main/index.js",
@@ -61,6 +62,7 @@
       }
     },
     "linux": {
+      "syncDesktopName": true,
       "executableArgs": [
         "--no-sandbox"
       ],

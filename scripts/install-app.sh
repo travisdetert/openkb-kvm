@@ -124,6 +124,10 @@ Name=OpenKB-KVM
 Comment=Share one keyboard and mouse across machines
 Exec="$LINUX_HOME/app/$EXE_NAME" --no-sandbox
 Icon=$LINUX_HOME/icon.png
+# Electron's Wayland app_id / X11 WM_CLASS comes from "desktopName" in
+# ui/package.json; it must name this file, or GNOME cannot tie the window to
+# it and shows a generic icon in the app switcher.
+StartupWMClass=openkb-kvm
 Categories=Utility;
 Terminal=false
 EOF
@@ -203,6 +207,7 @@ if [[ "$OS" == "Darwin" ]]; then
     fi
 elif [[ "${XDG_SESSION_TYPE:-}" == "wayland" ]]; then
     echo "    GNOME will ask to allow input capture — click Allow on this screen (every login)."
+    echo "    The dialog can open behind other windows; the app shows a notification until it is answered."
 fi
 
 echo "Done. Turn on \"Start at Login\" from the tray menu."

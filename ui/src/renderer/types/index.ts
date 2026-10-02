@@ -53,7 +53,11 @@ export type DaemonEvent =
   | { type: 'ArrangementUpdated'; payload: { screens: ScreenRect[] } }
   | { type: 'FocusChanged'; payload: { focus: string } }
   | { type: 'ShowDebugPanel' }
-  | { type: 'Normalization'; payload: NormalizationInfo };
+  | { type: 'Normalization'; payload: NormalizationInfo }
+  | { type: 'CaptureAccess'; payload: { state: CaptureAccess } };
+
+/** Whether this machine may capture its own input (GNOME portal, ADR 0027). */
+export type CaptureAccess = 'granted' | 'waiting' | 'declined' | 'unavailable';
 
 // Normalization settings and measurements (ADR 0023).
 export interface PeerNormalization {
@@ -87,4 +91,6 @@ export type UiRequest =
   | { type: 'BroadcastShowDebugPanel' }
   | { type: 'GetNormalization' }
   | { type: 'SetPointerSpeed'; payload: { machine_id: string; speed: number } }
-  | { type: 'SetNormalization'; payload: { match_physical_size: boolean; match_cursor_size: boolean } };
+  | { type: 'SetNormalization'; payload: { match_physical_size: boolean; match_cursor_size: boolean } }
+  | { type: 'GetCaptureAccess' }
+  | { type: 'RequestCaptureAccess' };

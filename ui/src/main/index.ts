@@ -3,7 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import { IpcBridge } from './ipc-bridge';
 import { isolatedDir, startDaemon, stopDaemon, stopDaemonSync } from './daemon-lifecycle';
-import { createTray, destroyTray, refreshTrayMenu, showWindow } from './tray';
+import { createTray, destroyTray, refreshTrayMenu, setTrayStatus, showWindow } from './tray';
+import { setCaptureAccess, trayLineFor, type CaptureAccess } from './capture-access';
 import { launchedAtLogin, loginItemSupported, setLoginItemEnabled } from './login-item';
 import { initFileLogging, attachRendererConsole } from './logger';
 import { initFlashOverlay, flash } from './flash-overlay';
@@ -98,11 +99,28 @@ function createWindow() {
       flash(event.payload?.kind === 'locate' ? 'locate' : 'arrive', point);
       return;
     }
+    if (event?.type === 'CaptureAccess') {
+      const state = event.payload?.state as CaptureAccess;
+      if (['granted', 'waiting', 'declined', 'unavailable'].includes(state)) {
+        const ask = () => ipcBridge?.send({ type: 'RequestCaptureAccess' });
+        setCaptureAccess(state, {
+          show: () => mainWindow && showWindow(mainWindow),
+          ask,
+          changed: () => {
+            const line = trayLineFor(state);
+            setTrayStatus(
+              line ? { label: line.label, enabled: line.action !== null, click: line.action ? ask : undefined } : null,
+            );
+          },
+        });
+      }
+    }
     mainWindow?.webContents.send('daemon-event', event);
   });
 
   ipcBridge.on('connected', () => {
     mainWindow?.webContents.send('daemon-connection', { connected: true });
+    ipcBridge?.send({ type: 'GetCaptureAccess' });
   });
 
   ipcBridge.on('disconnected', () => {

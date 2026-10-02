@@ -232,6 +232,19 @@ impl PlatformAdapter for LinuxAdapter {
         Ok(())
     }
 
+    fn capture_access(&self) -> crate::ipc::protocol::CaptureAccess {
+        match self.wayland {
+            Some(ref wayland) => wayland.access(),
+            None => crate::ipc::protocol::CaptureAccess::Granted,
+        }
+    }
+
+    fn request_capture_access(&self) {
+        if let Some(ref wayland) = self.wayland {
+            wayland.request_again();
+        }
+    }
+
     fn display_info(&self) -> crate::normalize::DisplayInfo {
         crate::normalize::DisplayInfo {
             points_per_mm: self.points_per_mm,

@@ -300,6 +300,15 @@ SVG canvas for arranging screens with drag-and-drop.
 - On drop, `snapGroupToEdges()` snaps the group to the nearest edge of any non-group screen
 - Sends `UpdateArrangement` IPC request with updated positions
 
+### CaptureAccessBanner
+
+Source: `ui/src/renderer/components/CaptureAccessBanner.tsx`, with
+`ui/src/main/capture-access.ts` (notification + tray line). Shown on GNOME
+until input capture is granted: while waiting it points at the dialog that may
+be hidden behind other windows; after a dismissal it offers **Ask again**
+(`RequestCaptureAccess`). Never shown where access is simply granted
+([ADR 0027](adr/0027-make-the-gnome-consent-visible.md)).
+
 ### DeviceDetail
 
 Source: `ui/src/renderer/components/DeviceDetail.tsx`

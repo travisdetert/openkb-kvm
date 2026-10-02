@@ -322,7 +322,9 @@ Source: `daemon/src/input/linux.rs`
     `input-capture-restore-token`) — Allow once, then restored silently at
     every start. The daemon uses it whenever the portal reports v2; GNOME 50
     on framework (xdg-desktop-portal 1.21) reports v1, so there it still asks
-    at every start;
+    at every start. The app makes the wait visible — notification, tray line,
+    window banner — and offers "Ask again" after a dismissal
+    ([ADR 0027](adr/0027-make-the-gnome-consent-visible.md));
   - registers **pointer barriers** on the desktop's outer edges through the
     InputCapture portal; `cursor_position()` reports the pinned position only
     while the pointer is held against one, which is exactly when the edge poll

@@ -90,9 +90,19 @@ export function showWindow(mainWindow: BrowserWindow): void {
  * The tray menu. Rebuilt whenever the login-item setting changes, reading the
  * state back from the OS each time (ADR 0012) so it cannot drift.
  */
+let statusItem: Electron.MenuItemConstructorOptions | null = null;
+
+/** A status line at the top of the menu (input-capture access, ADR 0027), or none. */
+export function setTrayStatus(item: Electron.MenuItemConstructorOptions | null): void {
+  statusItem = item;
+  refreshTrayMenu();
+}
+
 function buildMenu(mainWindow: BrowserWindow): Menu {
   const supported = loginItemSupported();
+  const status: Electron.MenuItemConstructorOptions[] = statusItem ? [statusItem, { type: 'separator' }] : [];
   return Menu.buildFromTemplate([
+    ...status,
     { label: 'Show Config', click: () => showWindow(mainWindow) },
     { type: 'separator' },
     {

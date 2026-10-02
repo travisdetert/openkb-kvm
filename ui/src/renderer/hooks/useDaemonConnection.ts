@@ -26,6 +26,7 @@ export function useDaemonConnection() {
         window.daemon.sendRequest({ type: 'GetStatus' });
         window.daemon.sendRequest({ type: 'GetDevices' });
         window.daemon.sendRequest({ type: 'GetNormalization' });
+        window.daemon.sendRequest({ type: 'GetCaptureAccess' });
       }
     });
 
@@ -109,6 +110,9 @@ export function useDaemonConnection() {
           break;
         case 'Normalization':
           store.setNormalization(event.payload);
+          break;
+        case 'CaptureAccess':
+          store.setCaptureAccess(event.payload.state);
           break;
         case 'Pong':
           break;

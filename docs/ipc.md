@@ -68,6 +68,8 @@ Source: `daemon/src/ipc/protocol.rs`
 | `GetNormalization` | none | Coordinator | Returns `Normalization` |
 | `SetPointerSpeed` | `{ machine_id, speed }` | Coordinator | Pointer speed for one peer (clamped 0.5–2), saved to config |
 | `SetNormalization` | `{ match_physical_size, match_cursor_size }` | Coordinator | Saved to config; peers are sent our `DisplayInfo` again |
+| `GetCaptureAccess` | none | Coordinator | Returns `CaptureAccess` |
+| `RequestCaptureAccess` | none | Coordinator | Ask GNOME for input capture again (no-op while pending or granted) — ADR 0027 |
 
 Requests not explicitly matched in the coordinator's `tokio::select!` loop fall through to `RequestHandler::handle()`. The coordinator handles: `GetStatus`, `GetDevices`, `GetDiagnostics`, `UpdateArrangement`, `ConnectPeer`, `DisconnectPeer`, `AcceptPeer`, `RejectPeer`, `SendFile`, `BroadcastRestart`, `BroadcastShowDebugPanel`, `GetNormalization`, `SetPointerSpeed`, `SetNormalization`.
 
@@ -92,6 +94,7 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
 | `FocusChanged` | `{ focus }` | Focus state changed (e.g., `"Local"`, `"Remote(peer-abc)"`) |
 | `ShowDebugPanel` | none | Remote peer requested debug panel |
 | `Flash` | `{ kind: "arrive" \| "locate", at: [x, y] \| null }` | Draw the arrival or locate cue (ADR 0020, 0024); intercepted by the app's main process, never reaches the renderer. `at` is where the daemon placed the cursor, used where the app cannot read the pointer (Wayland) |
+| `CaptureAccess` | `{ state: "granted" \| "waiting" \| "declined" \| "unavailable" }` | Input-capture consent (GNOME/Wayland; always `granted` elsewhere), on every change — ADR 0027 |
 | `Normalization` | `NormalizationInfo` | Settings plus measurements: our points/mm and cursor mm, and per peer its speed, points/mm, cursor mm and effective `motion_factor` ([ADR 0023](adr/0023-normalize-machines.md)) |
 
 ## Data Types

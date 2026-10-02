@@ -8,6 +8,7 @@ import { EventLog } from './components/EventLog';
 import { FileTransfer } from './components/FileTransfer';
 import { ThemeToggle } from './components/ThemeToggle';
 import { NoPeersHint } from './components/NoPeersHint';
+import { CaptureAccessBanner } from './components/CaptureAccessBanner';
 
 export default function App() {
   const { connected } = useDaemonConnection();
@@ -30,6 +31,8 @@ export default function App() {
         </div>
         </div>
       </header>
+
+      <CaptureAccessBanner />
 
       <div className="main-content">
         <div className="center-panel">

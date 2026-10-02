@@ -58,6 +58,17 @@ pub trait PlatformAdapter: Send {
     /// Get the current cursor position.
     fn cursor_position(&self) -> Result<(i32, i32)>;
 
+    // -- Input-capture access (ADR 0027) --
+
+    /// Whether this machine may capture its own input. Only GNOME/Wayland ever
+    /// answers anything but `Granted`.
+    fn capture_access(&self) -> crate::ipc::protocol::CaptureAccess {
+        crate::ipc::protocol::CaptureAccess::Granted
+    }
+
+    /// Ask again after the user dismissed the request (or it ended).
+    fn request_capture_access(&self) {}
+
     // -- Normalization (ADR 0023) --
 
     /// The main display's density and the cursor's size, where measurable.

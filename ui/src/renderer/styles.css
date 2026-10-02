@@ -777,3 +777,30 @@ input[type="text"]:focus {
 .detail-section .detail-list {
   margin-top: 10px;
 }
+
+/* Input-capture access banner (ADR 0027) */
+
+.capture-banner {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(var(--accent-rgb), 0.08);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.capture-banner p {
+  flex: 1;
+}
+
+.capture-banner.waiting {
+  border-left: 4px solid var(--warning);
+}
+
+.capture-banner.declined,
+.capture-banner.unavailable {
+  border-left: 4px solid var(--danger);
+}
