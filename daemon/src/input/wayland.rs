@@ -26,7 +26,7 @@ use ashpd::desktop::input_capture::{
 };
 use ashpd::desktop::{PersistMode, ResponseError, Session};
 use futures::StreamExt;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::ipc::protocol::CaptureAccess;
 
@@ -40,6 +40,25 @@ const UNCLAIMED_TIMEOUT: Duration = Duration::from_millis(400);
 const RELEASE_GRACE: Duration = Duration::from_millis(50);
 
 const TICK: Duration = Duration::from_millis(10);
+
+/// Every portal call in the session loop gets this long. The loop is also what
+/// releases the pointer: one call that never answered would leave a capture in
+/// place, and while a capture is active GNOME sends this machine's keyboard and
+/// mouse to us instead of the desktop (framework locked up, 2026-10-02).
+const PORTAL_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A capture nobody claimed that is still active this long after it began has
+/// survived every release (the rules release within 400 ms): close the session,
+/// which always ends it, rather than leave the machine's input held.
+const STUCK_CAPTURE: Duration = Duration::from_secs(2);
+
+/// Await a portal call for at most `PORTAL_CALL_TIMEOUT`.
+async fn bounded<T>(what: &str, call: impl std::future::Future<Output = ashpd::Result<T>>) -> ashpd::Result<T> {
+    match tokio::time::timeout(PORTAL_CALL_TIMEOUT, call).await {
+        Ok(result) => result,
+        Err(_) => Err(ashpd::Error::Zbus(ashpd::zbus::Error::Failure(format!("portal {what} did not answer")))),
+    }
+}
 
 /// True when this process is running inside a Wayland session.
 pub fn is_wayland_session() -> bool {
@@ -128,6 +147,9 @@ pub struct WaylandPointer {
     active: Arc<AtomicBool>,
     /// Where the user's answer stands, for the UI (ADR 0027).
     access: Arc<Mutex<CaptureAccess>>,
+    /// Tells the session whether a peer is driving this machine: its barriers
+    /// are switched off meanwhile (ADR 0031).
+    driven_tx: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<bool>>>>,
 }
 
 impl Default for WaylandPointer {
@@ -143,6 +165,7 @@ impl WaylandPointer {
             receiving_remote: Arc::new(AtomicBool::new(false)),
             active: Arc::new(AtomicBool::new(false)),
             access: Arc::new(Mutex::new(CaptureAccess::Unavailable)),
+            driven_tx: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -171,9 +194,13 @@ impl WaylandPointer {
             }
         };
         set(&access, CaptureAccess::Waiting);
+        let (driven_tx, driven_rx) = tokio::sync::mpsc::unbounded_channel();
+        if let Ok(mut slot) = self.driven_tx.lock() {
+            *slot = Some(driven_tx);
+        }
         tokio::spawn(async move {
             info!("Wayland: requesting input capture — GNOME will ask to allow it on this machine");
-            let ended = match run_session(state, receiving_remote, active.clone(), access.clone()).await {
+            let ended = match run_session(state, receiving_remote, active.clone(), access.clone(), driven_rx).await {
                 Ok(()) => {
                     info!("Wayland: input capture session ended");
                     CaptureAccess::Unavailable
@@ -251,6 +278,9 @@ impl WaylandPointer {
 
     pub fn set_receiving_remote(&self, receiving: bool) {
         self.receiving_remote.store(receiving, Ordering::SeqCst);
+        if let Some(tx) = self.driven_tx.lock().ok().and_then(|t| t.clone()) {
+            let _ = tx.send(receiving);
+        }
     }
 
     pub fn is_active(&self) -> bool {
@@ -295,6 +325,7 @@ async fn run_session(
     receiving_remote: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     access: Arc<Mutex<CaptureAccess>>,
+    mut driven_rx: tokio::sync::mpsc::UnboundedReceiver<bool>,
 ) -> ashpd::Result<()> {
     let portal = InputCapture::new().await?;
     let wanted = Capabilities::Keyboard | Capabilities::Pointer;
@@ -355,79 +386,125 @@ async fn run_session(
     // Signals are delivered only to the session's owner, and this process
     // holds a single session, so every event below is ours.
     let mut tick = tokio::time::interval(TICK);
-    loop {
-        tokio::select! {
-            Some(ev) = activated.next() => {
-                let (x, y) = ev.cursor_position().unwrap_or((0.0, 0.0));
-                debug!("Wayland: barrier activated at ({}, {}) id={:?}", x, y, ev.activation_id());
-                if let Ok(mut st) = state.lock() {
-                    st.activation = Some(Activation {
-                        id: ev.activation_id(),
-                        x: x as f64,
-                        y: y as f64,
-                        since: Instant::now(),
-                        claimed: false,
-                        release_requested: None,
-                        release_to: None,
-                    });
-                }
-            }
-            Some(ev) = deactivated.next() => {
-                // The compositor ended the capture itself.
-                if let Ok(mut st) = state.lock() {
-                    if st.activation.as_ref().map(|a| a.id) == Some(ev.activation_id()) {
-                        st.activation = None;
+    // Barriers are on unless a peer is driving this machine (ADR 0031).
+    let mut enabled = true;
+    let outcome: ashpd::Result<()> = async {
+        loop {
+            tokio::select! {
+                Some(ev) = activated.next() => {
+                    let (x, y) = ev.cursor_position().unwrap_or((0.0, 0.0));
+                    info!("Wayland: pointer captured at a barrier ({:.0}, {:.0}) id={:?}", x, y, ev.activation_id());
+                    if let Ok(mut st) = state.lock() {
+                        st.activation = Some(Activation {
+                            id: ev.activation_id(),
+                            x: x as f64,
+                            y: y as f64,
+                            since: Instant::now(),
+                            claimed: false,
+                            release_requested: None,
+                            release_to: None,
+                        });
                     }
                 }
-            }
-            Some(_) = disabled.next() => {
-                // Displays changed, or the compositor revoked the barriers:
-                // re-register against the current layout.
-                info!("Wayland: input capture disabled by compositor — re-arming barriers");
-                if let Ok(mut st) = state.lock() {
-                    st.activation = None;
-                }
-                set_barriers(&portal, &session, &state).await?;
-                portal.enable(&session, Default::default()).await?;
-            }
-            Some(_) = zones_changed.next() => {
-                info!("Wayland: display layout changed — re-arming barriers");
-                set_barriers(&portal, &session, &state).await?;
-            }
-            _ = tick.tick() => {
-                let release = {
-                    let Ok(st) = state.lock() else { continue };
-                    match (st.activation.as_ref(), st.bounds) {
-                        (Some(act), Some(bounds)) => next_release(
-                            act,
-                            bounds,
-                            receiving_remote.load(Ordering::SeqCst),
-                            Instant::now(),
-                        )
-                        .map(|pos| (act.id, pos)),
-                        _ => None,
+                Some(ev) = deactivated.next() => {
+                    // The compositor ended the capture itself.
+                    if let Ok(mut st) = state.lock() {
+                        if st.activation.as_ref().map(|a| a.id) == Some(ev.activation_id()) {
+                            st.activation = None;
+                        }
                     }
-                };
-                if let Some((id, (x, y))) = release {
+                }
+                Some(_) = disabled.next() => {
                     if let Ok(mut st) = state.lock() {
                         st.activation = None;
                     }
-                    debug!("Wayland: releasing pointer at ({}, {})", x, y);
-                    if let Err(e) = portal
-                        .release(
-                            &session,
-                            ReleaseOptions::default()
-                                .set_activation_id(id)
-                                .set_cursor_position((x, y)),
+                    // Our own Disable (while driven) also ends here: re-arm only
+                    // when the barriers are meant to be on.
+                    if enabled {
+                        info!("Wayland: input capture disabled by compositor — re-arming barriers");
+                        bounded("SetPointerBarriers", set_barriers(&portal, &session, &state)).await?;
+                        bounded("Enable", portal.enable(&session, Default::default())).await?;
+                    }
+                }
+                Some(_) = zones_changed.next() => {
+                    info!("Wayland: display layout changed — re-arming barriers");
+                    bounded("SetPointerBarriers", set_barriers(&portal, &session, &state)).await?;
+                }
+                Some(driven) = driven_rx.recv() => {
+                    // Being driven, this machine needs no barriers — the controller
+                    // decides every exit — and each one the driven pointer touched
+                    // captured it, freezing and hiding the cursor (ADR 0031).
+                    if driven && enabled {
+                        if let Ok(mut st) = state.lock() {
+                            st.activation = None;
+                        }
+                        bounded("Disable", portal.disable(&session, Default::default())).await?;
+                        enabled = false;
+                        info!("Wayland: edge barriers off while this machine is being driven");
+                    } else if !driven && !enabled {
+                        bounded("Enable", portal.enable(&session, Default::default())).await?;
+                        enabled = true;
+                        info!("Wayland: edge barriers back on");
+                    }
+                }
+                _ = tick.tick() => {
+                    let (release, stuck) = {
+                        let Ok(st) = state.lock() else { continue };
+                        let stuck = st.activation.as_ref().is_some_and(|a| {
+                            !a.claimed && a.release_requested.is_none() && a.since.elapsed() >= STUCK_CAPTURE
+                        });
+                        let release = match (st.activation.as_ref(), st.bounds) {
+                            (Some(act), Some(bounds)) => next_release(
+                                act,
+                                bounds,
+                                receiving_remote.load(Ordering::SeqCst),
+                                Instant::now(),
+                            )
+                            .map(|pos| (act.id, pos)),
+                            _ => None,
+                        };
+                        (release, stuck)
+                    };
+                    if stuck {
+                        warn!("Wayland: a capture outlived every release — closing the session to free this machine's input");
+                        return Err(ashpd::Error::Zbus(ashpd::zbus::Error::Failure("capture stuck".into())));
+                    }
+                    if let Some((id, (x, y))) = release {
+                        if let Ok(mut st) = state.lock() {
+                            st.activation = None;
+                        }
+                        info!("Wayland: releasing pointer at ({:.0}, {:.0})", x, y);
+                        let released = bounded(
+                            "Release",
+                            portal.release(
+                                &session,
+                                ReleaseOptions::default()
+                                    .set_activation_id(id)
+                                    .set_cursor_position((x, y)),
+                            ),
                         )
-                        .await
-                    {
-                        warn!("Wayland: failed to release pointer: {}", e);
+                        .await;
+                        if let Err(e) = released {
+                            warn!("Wayland: failed to release pointer: {}", e);
+                            // A release that did not happen leaves the capture in
+                            // place: end the session, which always frees it.
+                            return Err(e);
+                        }
                     }
                 }
             }
         }
     }
+    .await;
+    // Closing the session ends any capture still active, whatever the reason we
+    // are leaving.
+    if let Err(e) = bounded("Close", session.close()).await {
+        warn!("Wayland: could not close the input-capture session: {}", e);
+    }
+    if let Ok(mut st) = state.lock() {
+        st.activation = None;
+    }
+    outcome
 }
 
 /// Register a barrier on every edge of every zone. Edges shared between two

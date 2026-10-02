@@ -1457,7 +1457,10 @@ async fn main() -> Result<()> {
                             }
                             WireMessage::LocateCursor => {
                                 info!("LocateCursor from {} — flashing this screen", machine_id);
-                                flash(&broadcast_tx, FlashKind::Locate, None);
+                                // A peer driving us asks where its cursor is: we put it
+                                // there, so on Wayland too the rings can be drawn at it
+                                // instead of flashing the whole screen.
+                                flash(&broadcast_tx, FlashKind::Locate, platform.pointer_hint());
                             }
                             WireMessage::RestartRequest => {
                                 info!("RestartRequest received from peer {} — re-execing", machine_id);
@@ -1890,6 +1893,9 @@ async fn main() -> Result<()> {
                                 match &focus {
                                     FocusState::Local => {
                                         info!("Mouse shake detected — flashing local screen");
+                                        // The app reads its own pointer; on Wayland it cannot, and
+                                        // the remembered driven position is stale once local input
+                                        // moves the pointer, so no hint here.
                                         flash(&broadcast_tx, FlashKind::Locate, None);
                                     }
                                     FocusState::Remote(target_id) => {
@@ -2401,5 +2407,11 @@ async fn main() -> Result<()> {
 
     }
 
-    Ok(())
+    // Exit now that cleanup is done. Returning from main waits for the runtime's
+    // threads, and the input readers sit in blocking reads: the daemon lingered
+    // ~30 s after "Shutting down…" (framework, 2026-10-02), still holding the
+    // input-capture session — the machine's own keyboard and mouse — meanwhile.
+    // Exiting drops every connection, the portal's included, at once.
+    info!("Daemon stopped");
+    std::process::exit(0);
 }

@@ -58,6 +58,13 @@ pub trait PlatformAdapter: Send {
     /// Get the current cursor position.
     fn cursor_position(&self) -> Result<(i32, i32)>;
 
+    /// Where the pointer is, as best this machine knows — for drawing a cue at
+    /// it. Wayland reports the pointer only against a barrier, but a pointer
+    /// this daemon placed and moved (being driven) is known exactly.
+    fn pointer_hint(&self) -> Option<(i32, i32)> {
+        self.cursor_position().ok()
+    }
+
     // -- Input-capture access (ADR 0027) --
 
     /// Whether this machine may capture its own input. Only GNOME/Wayland ever

@@ -326,7 +326,11 @@ Source: `daemon/src/input/linux.rs`
     window banner — and offers "Ask again" after a dismissal
     ([ADR 0027](adr/0027-make-the-gnome-consent-visible.md));
   - registers **pointer barriers** on the desktop's outer edges through the
-    InputCapture portal; `cursor_position()` reports the pinned position only
+    InputCapture portal — switched **off while a peer drives this machine**
+    (the controller decides every exit, and a driven pointer tripping a
+    barrier was captured, freezing the cursor); every portal call is bounded
+    to 2 s, and a capture that outlives its release closes the session, so it
+    can never hold the machine's input ([ADR 0031](adr/0031-no-barriers-while-driven.md)); `cursor_position()` reports the pinned position only
     while the pointer is held against one, which is exactly when the edge poll
     needs it, and errors otherwise;
   - returns the pointer with the portal's `Release(cursor_position)` — at the

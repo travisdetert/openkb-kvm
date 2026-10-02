@@ -232,6 +232,14 @@ impl PlatformAdapter for LinuxAdapter {
         Ok(())
     }
 
+    fn pointer_hint(&self) -> Option<(i32, i32)> {
+        // Being driven, the pointer is wherever we last put it.
+        if let Some(pos) = self.driven.lock().ok().and_then(|d| *d) {
+            return Some(pos);
+        }
+        self.cursor_position().ok()
+    }
+
     fn capture_access(&self) -> crate::ipc::protocol::CaptureAccess {
         match self.wayland {
             Some(ref wayland) => wayland.access(),
