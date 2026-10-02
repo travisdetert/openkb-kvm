@@ -29,8 +29,10 @@ v1 is done when all of these are true.
 - [x] CI builds and tests the daemon and UI on macOS, Linux, and Windows
 - [ ] Signed/notarized installers verified on a fresh machine of each OS —
       `release.yml` builds macOS arm64/x64, Linux .deb/.AppImage and Windows
-      (green 2026-09-29); Mac signing waits on the Developer ID secrets
-      (`docs/releasing.md`); Windows never run on hardware
+      (green 2026-09-29). **Mac builds signed and notarised since 2026-10-02**
+      (run 36960811728: Developer ID, `source=Notarized Developer ID`, ticket
+      stapled, hardened runtime, launches); left: install on a fresh machine of
+      each OS. Windows never run on hardware
 - [ ] Fresh-machine onboarding (permissions, first connect) validated end-to-end
 - [x] Groups feature completed or explicitly cut from v1 — cut and removed
       2026-09-30: pairing already defines the desk (ADR 0021)
@@ -64,9 +66,9 @@ v1 is done when all of these are true.
   when they stop being driven (`FocusLeave`). Only the app can use the
   daemon's control socket (ADR 0025: per-launch token over stdin, 0600 + uid
   check, Electron fuses off, page CSP); cut-off transfers leave no files.
-- **Next:** Add the Developer ID secrets and tag `v0.2.0` for signed installers,
-  then validate onboarding on a fresh machine of each OS; decide framework's
-  install (repo build vs `.deb`).
+- **Next:** Tag `v0.2.0` (the signing secrets are in place —
+  `scripts/setup-release-signing.sh`), then validate onboarding on a fresh
+  machine of each OS; decide framework's install (repo build vs `.deb`).
 - **Known limits:** GNOME asks to Allow input capture on every app start
   (ADR 0007); with Handoff on, Apple's Universal Clipboard runs a second,
   blocking clipboard sync between the Macs — turning Handoff off is advised.
