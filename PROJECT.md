@@ -85,5 +85,31 @@ Parked until there is one:
 - Fresh-machine onboarding and signed installer for Windows (the DoD items
   above, Windows part).
 
+**Trackpad-smooth scrolling on Linux — parked (owner, 2026-10-01: "not that
+bad").** Scrolling into framework from studio's Magic Trackpad works but feels
+stepped next to Mac-to-Mac. Measured on framework's virtual device (2026-10-01,
+synthetic trackpad scroll driven from studio):
+- Delivery is not the problem: an event every 13 ms median, p90 15 ms, worst
+  26 ms, no stalls over 40 ms, 7 of 74 arriving in bursts.
+- Resolution is not the problem: steps of 7 high-res units (1/17 notch), totals
+  exact (529 points in, 1269 units out at 50 points per notch, ADR 0026).
+- The cause is the device type. Our uinput device is a mouse wheel, and GNOME
+  hands its scrolling to apps as wheel input. Apps then step or animate per
+  notch, and none get touchpad-style pixel scrolling with momentum, which only
+  comes from a touchpad (`axis_source = finger`). No tuning of the
+  points-per-notch constant fixes that.
+- If we pick it up: emulate through GNOME's RemoteDesktop portal (libei)
+  instead of uinput. It takes smooth scroll deltas plus a scroll-stop, which is
+  what kinetic scrolling needs, and would also retire the uinput udev rule. The
+  costs: an architecture change (needs an ADR), and a second consent dialog,
+  though RemoteDesktop v2 may remember its grant. **Prototype first**: confirm
+  that mutter delivers libei scroll deltas to apps as finger/continuous before
+  committing.
+- Unrelated, also seen: framework's Wi-Fi has power save on. Sparse pings took
+  60–290 ms there, against mostly 2–5 ms for macbook2019. A continuous stream
+  keeps the radio awake, so scrolling and dragging are unaffected, but the
+  first movement after a pause can lag. `nmcli` can turn it off per connection
+  (`802-11-wireless.powersave 2`) if that is ever noticed.
+
 ## Links
 Decisions: `docs/adr/` · Security: `SECURITY.md` · Usage: `README.md`
