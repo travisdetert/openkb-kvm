@@ -4,7 +4,10 @@ Date: 2026-09-28
 
 ## Status
 
-Accepted — **Implemented 2026-09-28**
+Accepted — **Implemented 2026-09-28**. Partly superseded by
+[ADR 0029](0029-slide-onto-the-nearest-neighbour.md): a push through a part of
+the edge with nothing across now slides onto a neighbour that shares the edge;
+the corner-only rule stands.
 
 ## Context
 

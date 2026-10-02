@@ -7,6 +7,18 @@ const DEADZONE_PX: i32 = 5;
 /// neighbour is not across this part of the edge at all.
 const OVERLAP_TOLERANCE_PX: i32 = 32;
 
+/// Where screens of different sizes meet, part of an edge has nothing across
+/// it: studio is 1440 tall, macbook2019 beside it 1050, so pushing left below
+/// y=1050 went nowhere and the cursor hung against the edge. A push there now
+/// slides to the nearest point of a neighbour that really shares the edge —
+/// within this gap of it...
+const SLIDE_GAP_PX: i32 = 64;
+
+/// ...and sharing at least this much of the edge (or half the neighbour's own
+/// length, for a small screen). A screen that only touches a corner is not a
+/// neighbour along the edge: crossing there landed in its corner and bounced.
+const SLIDE_MIN_SHARED_PX: i32 = 200;
+
 /// The edge of a screen that the cursor hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenEdge {
@@ -125,6 +137,12 @@ pub fn detect_edge_hit(
         }
     }
 
+    // Nothing directly across: slide along the edge to the nearest neighbour
+    // that shares it (see SLIDE_GAP_PX).
+    if best.is_none() {
+        best = slide_target(arrangement, local_machine_id, local, edge, cursor_x, cursor_y);
+    }
+
     if let Some((target_id, target, _)) = best {
         let (entry_x, entry_y) = compute_entry_point(target, edge, cursor_x, cursor_y, local);
         Some(EdgeHit {
@@ -136,6 +154,49 @@ pub fn detect_edge_hit(
     } else {
         None
     }
+}
+
+/// The neighbour a push through a dead part of `edge` slides to: in the edge's
+/// direction, within `SLIDE_GAP_PX` of it, sharing enough of it, and nearest
+/// to the cursor along the edge. Its entry point is then clamped onto it.
+fn slide_target<'a>(
+    arrangement: &'a ScreenArrangement,
+    local_id: &str,
+    local: &ScreenPosition,
+    edge: ScreenEdge,
+    cursor_x: i32,
+    cursor_y: i32,
+) -> Option<(&'a str, &'a ScreenPosition, i32)> {
+    let (lx0, lx1) = (local.x, local.x + local.width as i32);
+    let (ly0, ly1) = (local.y, local.y + local.height as i32);
+    let mut best: Option<(&str, &ScreenPosition, i32)> = None;
+    for (id, s) in &arrangement.screens {
+        if id == local_id {
+            continue;
+        }
+        let (sx0, sx1) = (s.x, s.x + s.width as i32);
+        let (sy0, sy1) = (s.y, s.y + s.height as i32);
+        // Gap across the edge, the span shared along it, and how far along the
+        // edge the cursor is from that neighbour.
+        let (gap, shared, span, along) = match edge {
+            ScreenEdge::Left => (lx0 - sx1, ly1.min(sy1) - ly0.max(sy0), sy1 - sy0, dist_outside(cursor_y, sy0, sy1)),
+            ScreenEdge::Right => (sx0 - lx1, ly1.min(sy1) - ly0.max(sy0), sy1 - sy0, dist_outside(cursor_y, sy0, sy1)),
+            ScreenEdge::Top => (ly0 - sy1, lx1.min(sx1) - lx0.max(sx0), sx1 - sx0, dist_outside(cursor_x, sx0, sx1)),
+            ScreenEdge::Bottom => (sy0 - ly1, lx1.min(sx1) - lx0.max(sx0), sx1 - sx0, dist_outside(cursor_x, sx0, sx1)),
+        };
+        if gap.abs() > SLIDE_GAP_PX || shared < SLIDE_MIN_SHARED_PX.min(span / 2) {
+            continue;
+        }
+        if best.is_none_or(|(_, _, d)| along < d) {
+            best = Some((id.as_str(), s, along));
+        }
+    }
+    best
+}
+
+/// How far `v` lies outside `[lo, hi)`; 0 inside.
+fn dist_outside(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo - v } else if v >= hi { v - hi + 1 } else { 0 }
 }
 
 fn compute_entry_point(
@@ -354,8 +415,12 @@ mod tests {
         assert!(hit.entry_y <= 540 - DEADZONE_PX - 1);
         assert!(hit.entry_y >= DEADZONE_PX + 1);
 
-        // Well below it (ADR 0010): the target is not across that part of the edge.
-        assert!(detect_edge_hit(&arr, "left", 1916, 1000).is_none());
+        // Well below it, nothing is across — but the neighbour shares the edge,
+        // so the push slides onto its nearest point (ADR 0029, superseding the
+        // stop of ADR 0010).
+        let slid = detect_edge_hit(&arr, "left", 1916, 1000).unwrap();
+        assert_eq!(slid.target_machine_id, "right");
+        assert_eq!(slid.entry_y, 540 - DEADZONE_PX - 1);
     }
 
     #[test]
@@ -371,8 +436,10 @@ mod tests {
         assert!(hit.entry_x <= 960 - DEADZONE_PX - 1);
         assert!(hit.entry_x >= DEADZONE_PX + 1);
 
-        // Well past it (ADR 0010): no crossing there.
-        assert!(detect_edge_hit(&arr, "top", 1800, 1076).is_none());
+        // Well past it: slides onto the bottom screen's nearest point (ADR 0029).
+        let slid = detect_edge_hit(&arr, "top", 1800, 1076).unwrap();
+        assert_eq!(slid.target_machine_id, "bottom");
+        assert_eq!(slid.entry_x, 960 - DEADZONE_PX - 1);
     }
 
     #[test]
@@ -496,4 +563,60 @@ mod tests {
         // ...but halfway down, framework is not across that edge: a wall.
         assert!(matches!(resolve_remote_exit(&arr, "mb", -3, 500), Some(RemoteExit::Wall { .. })));
     }
+
+    /// The desk on 2026-10-02, seen from studio.
+    fn desk() -> ScreenArrangement {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("studio".into(), 0, 0, 4480, 1440, "studio");
+        arr.set_screen("mb".into(), -1680, 0, 1680, 1050, "studio");
+        arr.set_screen("fw".into(), 1600, 1440, 1440, 900, "studio");
+        arr
+    }
+
+    #[test]
+    fn pushing_through_the_dead_part_of_an_edge_slides_onto_the_neighbour() {
+        // Below macbook2019's 1050 px, studio's left edge used to lead nowhere.
+        let hit = detect_edge_hit(&desk(), "studio", 2, 1300).unwrap();
+        assert_eq!(hit.edge, ScreenEdge::Left);
+        assert_eq!(hit.target_machine_id, "mb");
+        // Entered at macbook2019's bottom, the nearest point of it.
+        assert_eq!(hit.entry_y, 1050 - DEADZONE_PX - 1);
+        // Where it is directly across, nothing changes.
+        assert_eq!(detect_edge_hit(&desk(), "studio", 2, 500).unwrap().entry_y, 500);
+    }
+
+    #[test]
+    fn the_bottom_edge_slides_onto_framework_from_either_side() {
+        let hit = detect_edge_hit(&desk(), "studio", 300, 1438).unwrap();
+        assert_eq!((hit.target_machine_id.as_str(), hit.entry_x), ("fw", DEADZONE_PX + 1));
+    }
+
+    #[test]
+    fn a_screen_touching_only_a_corner_is_not_slid_to() {
+        // 48 px of shared edge, as macbook2019 and framework once had.
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("a".into(), 0, 0, 1680, 1050, "a");
+        arr.set_screen("b".into(), -1440, 1002, 1440, 900, "a");
+        assert!(detect_edge_hit(&arr, "a", 2, 300).is_none());
+    }
+
+    #[test]
+    fn a_screen_well_beyond_the_edge_is_not_slid_to() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("a".into(), 0, 0, 1920, 1080, "a");
+        arr.set_screen("b".into(), -1920 - 400, 0, 1920, 500, "a"); // 400 px gap
+        assert!(detect_edge_hit(&arr, "a", 2, 900).is_none());
+    }
+
+    #[test]
+    fn leaving_the_driven_screen_through_a_dead_part_also_slides() {
+        // Driving framework: its top edge right of studio's main display is
+        // still under studio's desktop, but its far left part has nothing above.
+        let arr = desk();
+        match resolve_remote_exit(&arr, "fw", 1000, -1) {
+            Some(RemoteExit::Enter { machine_id, .. }) => assert_eq!(machine_id, "studio"),
+            other => panic!("{other:?}"),
+        }
+    }
 }
+
