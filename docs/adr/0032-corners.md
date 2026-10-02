@@ -38,6 +38,14 @@ Three ways a corner went wrong:
    from the derived layout (probing every 16 px with the crossing rule), and
    updates it whenever the layout or the set of connected machines changes.
 
+4. **Re-arming disables the session around it.** GNOME's portal rejects
+   SetPointerBarriers on an enabled session ("Session already enabled"), and
+   the rejected set replaces the old one, leaving no barriers at all. That
+   happened to the first crossing-edges update, and had been silently breaking
+   re-arming after a display change. Re-arming is now Disable, set, Enable. A
+   Disabled signal within 1 s of our own Disable is taken as its echo, so it
+   cannot loop.
+
 ## Consequences
 
 - framework, with studio only above it, has one barrier (top), not four. Its

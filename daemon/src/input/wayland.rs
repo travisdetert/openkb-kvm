@@ -26,7 +26,7 @@ use ashpd::desktop::input_capture::{
 };
 use ashpd::desktop::{PersistMode, ResponseError, Session};
 use futures::StreamExt;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::ipc::protocol::CaptureAccess;
 
@@ -59,6 +59,31 @@ enum Ctl {
     Driven(bool),
     /// The set of edges that lead somewhere changed: re-arm.
     Edges,
+}
+
+/// Replace the barriers. The portal refuses SetPointerBarriers on an enabled
+/// session ("Session already enabled" — the new set is rejected and the old one
+/// lost), so an enabled session is disabled around it. A failed Disable is not
+/// fatal: the session may already be disabled.
+async fn rearm(
+    portal: &Portal,
+    session: &Session<Portal>,
+    state: &Arc<Mutex<PointerState>>,
+    enabled: bool,
+) -> ashpd::Result<()> {
+    if enabled {
+        if let Err(e) = bounded("Disable", portal.disable(session, Default::default())).await {
+            debug!("Wayland: disable before re-arming: {}", e);
+        }
+    }
+    if let Ok(mut st) = state.lock() {
+        st.activation = None;
+    }
+    bounded("SetPointerBarriers", set_barriers(portal, session, state)).await?;
+    if enabled {
+        bounded("Enable", portal.enable(session, Default::default())).await?;
+    }
+    Ok(())
 }
 
 /// Await a portal call for at most `PORTAL_CALL_TIMEOUT`.
@@ -418,6 +443,11 @@ async fn run_session(
     let mut tick = tokio::time::interval(TICK);
     // Barriers are on unless a peer is driving this machine (ADR 0031).
     let mut enabled = true;
+    // A Disabled signal shortly after a Disable of our own (re-arm, being driven)
+    // is that Disable echoing back, not the compositor: re-arming on it would
+    // disable again and loop.
+    let mut own_disable_at: Option<Instant> = None;
+    let echo = |at: &Option<Instant>| at.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
     let outcome: ashpd::Result<()> = async {
         loop {
             tokio::select! {
@@ -448,24 +478,29 @@ async fn run_session(
                     if let Ok(mut st) = state.lock() {
                         st.activation = None;
                     }
-                    // Our own Disable (while driven) also ends here: re-arm only
-                    // when the barriers are meant to be on.
-                    if enabled {
+                    // The compositor disabled the session (displays changed, …).
+                    // Our own Disable may also end here: re-arm only when the
+                    // barriers are meant to be on, and never end the session over
+                    // a re-arm that loses a race with our own Enable.
+                    if enabled && !echo(&own_disable_at) {
                         info!("Wayland: input capture disabled by compositor — re-arming barriers");
-                        bounded("SetPointerBarriers", set_barriers(&portal, &session, &state)).await?;
-                        bounded("Enable", portal.enable(&session, Default::default())).await?;
+                        own_disable_at = Some(Instant::now());
+                        if let Err(e) = rearm(&portal, &session, &state, true).await {
+                            warn!("Wayland: could not re-arm after a compositor disable: {}", e);
+                        }
                     }
                 }
                 Some(_) = zones_changed.next() => {
                     info!("Wayland: display layout changed — re-arming barriers");
-                    bounded("SetPointerBarriers", set_barriers(&portal, &session, &state)).await?;
+                    own_disable_at = Some(Instant::now());
+                    rearm(&portal, &session, &state, enabled).await?;
                 }
                 Some(ctl) = driven_rx.recv() => match ctl {
                     Ctl::Edges => {
-                        if enabled {
-                            info!("Wayland: crossing edges changed — re-arming barriers");
-                            bounded("SetPointerBarriers", set_barriers(&portal, &session, &state)).await?;
-                        }
+                        // While driven (disabled) the new set simply waits for Enable.
+                        info!("Wayland: crossing edges changed — re-arming barriers");
+                        own_disable_at = Some(Instant::now());
+                        rearm(&portal, &session, &state, enabled).await?;
                     }
                     // Being driven, this machine needs no barriers — the controller
                     // decides every exit — and each one the driven pointer touched
@@ -474,6 +509,7 @@ async fn run_session(
                         if let Ok(mut st) = state.lock() {
                             st.activation = None;
                         }
+                        own_disable_at = Some(Instant::now());
                         bounded("Disable", portal.disable(&session, Default::default())).await?;
                         enabled = false;
                         info!("Wayland: edge barriers off while this machine is being driven");
