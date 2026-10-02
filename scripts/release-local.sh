@@ -79,7 +79,7 @@ for app in ui/release/mac-arm64/OpenKB-KVM.app ui/release/mac/OpenKB-KVM.app; do
     echo "    $app"
     echo "      daemon: $(lipo -archs "$app/Contents/Resources/bin/openkb-kvm-daemon")  app: $(lipo -archs "$app/Contents/MacOS/OpenKB-KVM")"
     codesign --verify --deep --strict "$app"
-    echo "      $(codesign -dv "$app" 2>&1 | grep -E '^Authority=Developer ID Application')"
+    echo "      $(codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^Authority=Developer ID Application')"
     if [[ $NOTARIZE == 1 ]]; then
         spctl --assess --type execute -vv "$app" 2>&1 | grep -E "source=" | sed 's/^/      /'
         xcrun stapler validate "$app" >/dev/null && echo "      ticket stapled"
