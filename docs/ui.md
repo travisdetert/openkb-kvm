@@ -123,6 +123,13 @@ uses this (docs/scripts.md).
 The flash overlays (ADR 0020) are created after the main window has loaded, so
 the main window is always the app's first page.
 
+On GNOME under Wayland the overlays live in a separate **X11 helper** process
+instead (`ui/src/main/flash-helper.ts`, [ADR 0030](adr/0030-x11-overlay-helper-on-wayland.md)):
+a native Wayland window cannot stay above others, so the cue played under the
+focused window. The app re-runs itself with `--okb-flash-helper
+--ozone-platform=x11` and sends each cue as a display index plus fractions of
+that display (`flash-cue.ts`), so XWayland's scaled coordinates never matter.
+
 ### Startup Procedure
 
 ```mermaid

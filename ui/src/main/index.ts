@@ -8,6 +8,17 @@ import { setCaptureAccess, trayLineFor, type CaptureAccess } from './capture-acc
 import { launchedAtLogin, loginItemSupported, setLoginItemEnabled } from './login-item';
 import { initFileLogging, attachRendererConsole } from './logger';
 import { initFlashOverlay, flash } from './flash-overlay';
+import { HELPER_FLAG, runFlashHelper, sendToHelper, startFlashHelper, stopFlashHelper } from './flash-helper';
+
+// This binary is also the X11 overlay helper on GNOME/Wayland (ADR 0030): then
+// it runs only the overlay — no log tee, no single-instance lock, no daemon.
+if (process.argv.includes(HELPER_FLAG)) {
+  runFlashHelper();
+} else {
+  runApp();
+}
+
+function runApp(): void {
 
 // Tee all main/daemon/renderer logs to a single tail-able file as early as possible.
 initFileLogging();
@@ -86,7 +97,10 @@ function createWindow() {
   // The overlays are created once the main window has loaded, so the main
   // window is always the app's first page (the screenshot driver takes the
   // first window; an overlay first gave a blank white capture).
-  mainWindow.webContents.once('did-finish-load', () => initFlashOverlay());
+  // On GNOME/Wayland the overlays live in the X11 helper instead (ADR 0030).
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (!startFlashHelper()) initFlashOverlay();
+  });
 
   // Forward daemon events to renderer.
   ipcBridge.on('event', (event) => {
@@ -96,7 +110,8 @@ function createWindow() {
         Array.isArray(at) && at.length === 2 && at.every((n: unknown) => Number.isFinite(n))
           ? ([at[0], at[1]] as [number, number])
           : null;
-      flash(event.payload?.kind === 'locate' ? 'locate' : 'arrive', point);
+      const kind = event.payload?.kind === 'locate' ? 'locate' : 'arrive';
+      if (!sendToHelper(kind, point)) flash(kind, point);
       return;
     }
     if (event?.type === 'CaptureAccess') {
@@ -212,6 +227,7 @@ app.on('second-instance', (_event, argv) => {
 
 app.on('before-quit', async () => {
   isQuitting = true;
+  stopFlashHelper();
   destroyTray();
   ipcBridge?.disconnect();
   await stopDaemon();
@@ -258,3 +274,4 @@ app.on('activate', () => {
     createWindow();
   }
 });
+}
