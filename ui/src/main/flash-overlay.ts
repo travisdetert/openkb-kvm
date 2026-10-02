@@ -33,7 +33,9 @@ const PATTERNS: Record<FlashKind, { pulses: Pulse[]; gap: number }> = {
  * `count` rings, `duration` ms each, starting `start` times its size.
  */
 const RINGS: Record<FlashKind, { count: number; duration: number; start: number }> = {
-  arrive: { count: 1, duration: 420, start: 4 },
+  // 650 ms: at 420 it was over before it registered — "it flashes pretty fast
+  // and hard to see" (framework, 2026-10-02).
+  arrive: { count: 1, duration: 650, start: 4 },
   locate: { count: 2, duration: 650, start: 7 },
 };
 
@@ -44,7 +46,7 @@ const RINGS: Record<FlashKind, { count: number; duration: number; start: number 
  * annoying" — 2026-10-01). `size` px across at rest, starting `start` times
  * that, peaking at `peak` opacity.
  */
-export const GLOW = { size: 360, duration: 480, start: 1.8, peak: 0.9 };
+export const GLOW = { size: 360, duration: 750, start: 1.8, peak: 0.9 };
 
 /** Keyframes for the glow: it closes in, brightens, then fades as it settles. Pure; tested. */
 export function glowKeyframes(): { transform: string; opacity: number; offset?: number }[] {
@@ -140,10 +142,18 @@ function pointerUnknown(): boolean {
   return process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland';
 }
 
+/**
+ * Show an overlay and play `script` once it is actually on screen: two
+ * animation frames after showing, since a frame is only produced for a visible
+ * window. Played at once, the start of the cue ran before the window appeared —
+ * on framework's X11 helper the first frames of a 480 ms cue were never seen.
+ */
 function show(win: BrowserWindow, script: string): void {
   if (win.isDestroyed()) return;
   win.showInactive();
-  win.webContents.executeJavaScript(script).catch(() => {});
+  win.webContents
+    .executeJavaScript(`requestAnimationFrame(() => requestAnimationFrame(() => { ${script} }))`)
+    .catch(() => {});
 }
 
 /**
@@ -184,5 +194,5 @@ export function flash(kind: FlashKind, at?: [number, number] | null): void {
   if (hideTimer) clearTimeout(hideTimer);
   hideTimer = setTimeout(() => {
     for (const w of windows) if (!w.isDestroyed()) w.hide();
-  }, longest + 50);
+  }, longest + 150); // + the two frames waited for in show()
 }
