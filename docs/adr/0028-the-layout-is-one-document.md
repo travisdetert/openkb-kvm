@@ -4,7 +4,9 @@ Date: 2026-10-02
 
 ## Status
 
-Accepted.
+Accepted — **Implemented 2026-10-02**. Verified on the desk: after the
+migration, macbook2019 adopted studio's copy (same epoch and timestamp,
+higher writer), and all three machines' views agree in studio's coordinates.
 
 ## Context
 
