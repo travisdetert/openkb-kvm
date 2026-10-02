@@ -7,10 +7,12 @@
   <true/>
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
   <true/>
-  <!-- Allow spawning the bundled Rust daemon (a separate executable). -->
-  <key>com.apple.security.cs.allow-dyld-environment-variables</key>
-  <true/>
-  <key>com.apple.security.cs.disable-library-validation</key>
-  <true/>
+  <!--
+    Deliberately absent: allow-dyld-environment-variables and
+    disable-library-validation. Together they let any program running as the
+    user inject a library into the signed app (DYLD_INSERT_LIBRARIES) — code
+    inside the app holds its control-socket token (ADR 0025). Spawning the
+    bundled daemon needs neither: it is a separate, signed executable.
+  -->
 </dict>
 </plist>
