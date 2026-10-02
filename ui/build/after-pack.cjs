@@ -13,7 +13,7 @@
 // it has edited the bundle (Info.plist, the daemon in Resources/bin), so the
 // stock Electron signature no longer matches and Apple Silicon refuses to
 // launch it. An ad-hoc signature makes it runnable. When a real identity is
-// configured (CSC_LINK or CSC_KEYCHAIN), electron-builder signs after this hook
+// configured (CSC_LINK, CSC_KEYCHAIN or CSC_NAME), electron-builder signs after this hook
 // and replaces it.
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
@@ -39,7 +39,7 @@ exports.default = async function afterPack(context) {
 
   // A real identity (a .p12, or the release workflow's signing keychain) is
   // applied by electron-builder after this hook.
-  if (context.electronPlatformName !== 'darwin' || process.env.CSC_LINK || process.env.CSC_KEYCHAIN) return;
+  if (context.electronPlatformName !== 'darwin' || process.env.CSC_LINK || process.env.CSC_KEYCHAIN || process.env.CSC_NAME) return;
   console.log(`  • ad-hoc signing (no certificate)  app=${binary}`);
   execFileSync('codesign', ['--force', '--deep', '--sign', '-', binary], { stdio: 'inherit' });
 };
