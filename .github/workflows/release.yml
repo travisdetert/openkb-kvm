@@ -24,6 +24,10 @@ jobs:
   package:
     name: Package — ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    env:
+      # `if:` cannot read secrets directly; this says whether the Mac signing
+      # certificate is configured.
+      HAS_MAC_CERT: ${{ secrets.MAC_CSC_LINK != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -88,21 +92,56 @@ jobs:
         working-directory: ui
         run: npx tsc && npx vite build
 
+      # The signing keychain is set up here rather than by electron-builder:
+      # given the .p12, its own import failed on the macOS runner at
+      # `security set-key-partition-list` (which it calls with the certificate's
+      # password where the keychain's belongs) and hid the error. Doing it in the
+      # open shows every step, and electron-builder signs from this keychain.
+      - name: Signing keychain (macOS)
+        if: runner.os == 'macOS' && env.HAS_MAC_CERT == 'true'
+        shell: bash
+        run: |
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KP="$(openssl rand -hex 24)"
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          printf '%s' "$MAC_CSC_LINK" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MAC_CSC_KEY_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/productbuild
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$KC"
+          # electron-builder takes the name after the "Developer ID Application: "
+          # prefix, which it adds itself.
+          NAME="$(security find-identity -v -p codesigning "$KC" \
+            | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"' \
+            | sed 's/^Developer ID Application: //')"
+          [ -n "$NAME" ] || { echo "::error::no Developer ID Application identity in the certificate"; exit 1; }
+          echo "CSC_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+          echo "CSC_NAME=$NAME" >> "$GITHUB_ENV"
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+
       - name: Package
         working-directory: ui
         shell: bash
         run: |
-          # An unset secret still arrives as an empty variable, and electron-builder
-          # reads an empty CSC_LINK as a certificate path. Unset the empty ones.
-          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+          # An unset secret still arrives as an empty variable; unset the empty ones.
+          for v in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
             [ -n "${!v}" ] || unset "$v"
           done
-          # No certificate → don't search the runner's keychain for one.
-          if [ -z "${CSC_LINK:-}" ]; then export CSC_IDENTITY_AUTO_DISCOVERY=false; fi
+          # Sign from the keychain set up above (it holds only the Developer ID
+          # identity); without one, don't search the runner's keychains.
+          if [ -n "${CSC_KEYCHAIN:-}" ]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=true
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
           npx electron-builder ${{ matrix.builder }} --publish never
         env:
-          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
-          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
           # electron-builder notarises (and staples) when all three are set.
           APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}

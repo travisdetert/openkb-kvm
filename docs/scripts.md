@@ -164,6 +164,15 @@ Local Signing", in the login keychain, so `install-app.sh` can give the app an
 identity that stays the same across builds (ADR 0013). It is not added to any
 trust store and never leaves the machine. Safe to re-run.
 
+## setup-release-signing.sh
+
+One-time setup for signed, notarised **release** builds: puts the five secrets
+the release workflow needs into the GitHub repo. It does everything except the
+two steps Apple keeps behind your signed-in session — creating the Developer ID
+certificate in Xcode, and an app-specific password — and waits for you at each.
+Not to be confused with `setup-signing.sh`, which makes a local identity for
+`install-app.sh`. See [Releasing](releasing.md#one-time-macos-signing-secrets).
+
 ## build-icon.mjs
 
 Installs the app icon — `mark-connected` from the brand library at

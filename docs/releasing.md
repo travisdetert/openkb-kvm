@@ -35,8 +35,24 @@ appear as workflow artifacts instead.
 ## One-time: macOS signing secrets
 
 The Mac builds are signed and notarised only when these repository secrets exist
-(GitHub → the repo → Settings → Secrets and variables → Actions). Set them
-yourself; they never go in the repo.
+(GitHub → the repo → Settings → Secrets and variables → Actions). They never go
+in the repo.
+
+**Run `scripts/setup-release-signing.sh`.** It sets all five. You do only the two
+steps Apple keeps behind your signed-in session, and it tells you when:
+
+1. Xcode → Settings → Accounts → your team → Manage Certificates → **+** →
+   **Developer ID Application**. The script waits for the certificate, exports
+   it with a random password that is never shown, uploads it, and deletes the
+   file. macOS asks once to allow the keychain export.
+2. account.apple.com → Sign-In and Security → App-Specific Passwords → **+**.
+   Paste it at the script's hidden prompt.
+
+The team ID comes from Xcode, and the Apple Account email from Xcode or a
+prompt. A paid membership is required: an *Apple Development* certificate (free
+accounts have one) cannot sign for distribution.
+
+What the script sets, for reference:
 
 | Secret | What |
 |---|---|
@@ -46,12 +62,6 @@ yourself; they never go in the repo.
 | `APPLE_APP_SPECIFIC_PASSWORD` | from account.apple.com → Sign-In and Security → App-Specific Passwords |
 | `APPLE_TEAM_ID` | the 10-character team ID (developer.apple.com → Membership) |
 
-Getting the `.p12`: create a *Developer ID Application* certificate at
-developer.apple.com → Certificates (or in Xcode → Settings → Accounts → Manage
-Certificates), which installs it in the login keychain; then in Keychain Access
-→ My Certificates, right-click it → Export → `.p12`. Encode it with
-`base64 -i DeveloperID.p12 | pbcopy` and paste as `MAC_CSC_LINK`. An *Apple
-Development* certificate is not the same thing and will not pass Gatekeeper.
 
 The workflow's "Verify macOS bundle" step prints the designated requirement and
 runs `spctl --assess`; a signed build shows `source=Notarized Developer ID`.
