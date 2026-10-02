@@ -615,6 +615,8 @@ async fn main() -> Result<()> {
     // The machine this one drove as of the last loop pass, so the one it stops
     // driving is told (`FocusLeave`) whichever path moved focus away.
     let mut was_driving: Option<String> = None;
+    // The arrangement last turned into crossing edges for the platform.
+    let mut crossing_for: Vec<String> = Vec::new();
     // One SIGTERM listener for the daemon's life: re-created each pass, a
     // signal arriving between passes would find no listener, and with the
     // default action replaced the daemon would not exit.
@@ -695,6 +697,15 @@ async fn main() -> Result<()> {
         // Reconciled at the top of every pass (select! arms `continue`), from
         // the state the previous pass left.
         //
+        // Barriers (Wayland) only on edges that lead somewhere (ADR 0031).
+        let now_described = describe(&arrangement);
+        if now_described != crossing_for {
+            let edges = screen::edge::active_edges(&arrangement, &config.machine_id);
+            info!("Crossing edges [left, right, top, bottom]: {:?}", edges);
+            platform.set_crossing_edges(edges);
+            crossing_for = now_described;
+        }
+
         // Tell a machine we stopped driving it.
         let driving = match &focus {
             FocusState::Remote(id) => Some(id.clone()),

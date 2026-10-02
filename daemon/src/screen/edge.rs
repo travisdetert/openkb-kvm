@@ -61,17 +61,35 @@ pub fn detect_edge_hit(
         return None;
     }
 
-    let edge = if cursor_x <= local.x + DEADZONE_PX {
-        Some(ScreenEdge::Left)
+    // Every edge the cursor is against — two at a corner. Each is tried in turn
+    // and the first that leads somewhere wins: trying only the first (left/right
+    // before top/bottom) sent a push into framework's top-left corner to its
+    // left edge, which leads nowhere, though studio is above (2026-10-02).
+    let mut edges = Vec::with_capacity(2);
+    if cursor_x <= local.x + DEADZONE_PX {
+        edges.push(ScreenEdge::Left);
     } else if cursor_x >= local.x + local.width as i32 - DEADZONE_PX {
-        Some(ScreenEdge::Right)
-    } else if cursor_y <= local.y + DEADZONE_PX {
-        Some(ScreenEdge::Top)
+        edges.push(ScreenEdge::Right);
+    }
+    if cursor_y <= local.y + DEADZONE_PX {
+        edges.push(ScreenEdge::Top);
     } else if cursor_y >= local.y + local.height as i32 - DEADZONE_PX {
-        Some(ScreenEdge::Bottom)
-    } else {
-        None
-    }?;
+        edges.push(ScreenEdge::Bottom);
+    }
+    edges
+        .into_iter()
+        .find_map(|edge| hit_through(arrangement, local_machine_id, local, edge, cursor_x, cursor_y))
+}
+
+/// The crossing through `edge` at the cursor, if that edge leads anywhere there.
+fn hit_through(
+    arrangement: &ScreenArrangement,
+    local_machine_id: &str,
+    local: &ScreenPosition,
+    edge: ScreenEdge,
+    cursor_x: i32,
+    cursor_y: i32,
+) -> Option<EdgeHit> {
 
     // Find the nearest screen in the edge direction.
     // No pixel-perfect adjacency required — find any screen whose center
@@ -262,6 +280,27 @@ pub fn resolve_remote_exit(
         Some(hit) => RemoteExit::Enter { machine_id: hit.target_machine_id, x: hit.entry_x, y: hit.entry_y },
         None => RemoteExit::Wall { x: rx.clamp(0, w - 1), y: ry.clamp(0, h - 1) },
     })
+}
+
+/// Which of this machine's edges lead to another machine anywhere along them:
+/// `[left, right, top, bottom]`. Probed every 16 px along each edge with the
+/// same rule a crossing uses. On Wayland only these get pointer barriers — a
+/// barrier on an edge that leads nowhere can only capture the pointer, and a
+/// push into a dead corner re-captured it every 400 ms (ADR 0031).
+pub fn active_edges(arrangement: &ScreenArrangement, local_id: &str) -> [bool; 4] {
+    let Some(local) = arrangement.screens.get(local_id) else { return [false; 4] };
+    let (x0, y0) = (local.x, local.y);
+    let (w, h) = (local.width as i32, local.height as i32);
+    let probe = |edge: ScreenEdge, x: i32, y: i32| {
+        hit_through(arrangement, local_id, local, edge, x, y).is_some()
+    };
+    let along = |len: i32| (DEADZONE_PX + 1..len - DEADZONE_PX - 1).step_by(16);
+    [
+        along(h).clone().any(|y| probe(ScreenEdge::Left, x0, y0 + y)),
+        along(h).clone().any(|y| probe(ScreenEdge::Right, x0 + w - 1, y0 + y)),
+        along(w).clone().any(|x| probe(ScreenEdge::Top, x0 + x, y0)),
+        along(w).any(|x| probe(ScreenEdge::Bottom, x0 + x, y0 + h - 1)),
+    ]
 }
 
 #[cfg(test)]
@@ -617,6 +656,30 @@ mod tests {
             Some(RemoteExit::Enter { machine_id, .. }) => assert_eq!(machine_id, "studio"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_corner_crosses_through_whichever_edge_leads_somewhere() {
+        // framework's top-left corner: nothing to the left, studio above.
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("fw".into(), 0, 0, 1440, 900, "fw");
+        arr.set_screen("studio".into(), -1600, -1440, 4480, 1440, "fw");
+        let hit = detect_edge_hit(&arr, "fw", 1, 1).unwrap();
+        assert_eq!((hit.edge, hit.target_machine_id.as_str()), (ScreenEdge::Top, "studio"));
+    }
+
+    #[test]
+    fn active_edges_are_the_ones_that_lead_somewhere() {
+        let mut arr = ScreenArrangement::new();
+        arr.set_screen("fw".into(), 0, 0, 1440, 900, "fw");
+        arr.set_screen("studio".into(), -1600, -1440, 4480, 1440, "fw");
+        // [left, right, top, bottom]
+        assert_eq!(active_edges(&arr, "fw"), [false, false, true, false]);
+        let mut desk = ScreenArrangement::new();
+        desk.set_screen("studio".into(), 0, 0, 4480, 1440, "studio");
+        desk.set_screen("mb".into(), -1680, 0, 1680, 1050, "studio");
+        desk.set_screen("fw".into(), 1600, 1440, 1440, 900, "studio");
+        assert_eq!(active_edges(&desk, "studio"), [true, false, false, true]);
     }
 }
 

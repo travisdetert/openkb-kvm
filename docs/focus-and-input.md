@@ -330,7 +330,10 @@ Source: `daemon/src/input/linux.rs`
     (the controller decides every exit, and a driven pointer tripping a
     barrier was captured, freezing the cursor); every portal call is bounded
     to 2 s, and a capture that outlives its release closes the session, so it
-    can never hold the machine's input ([ADR 0031](adr/0031-no-barriers-while-driven.md)); `cursor_position()` reports the pinned position only
+    can never hold the machine's input ([ADR 0031](adr/0031-no-barriers-while-driven.md));
+    barriers go only on edges that lead to another machine, a driven pointer is
+    parked 8 px inside when control ends, and at a corner the edge that leads
+    somewhere wins ([ADR 0032](adr/0032-corners.md)); `cursor_position()` reports the pinned position only
     while the pointer is held against one, which is exactly when the edge poll
     needs it, and errors otherwise;
   - returns the pointer with the portal's `Release(cursor_position)` — at the

@@ -52,6 +52,15 @@ const PORTAL_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// which always ends it, rather than leave the machine's input held.
 const STUCK_CAPTURE: Duration = Duration::from_secs(2);
 
+/// What the coordinator tells the session task.
+#[derive(Debug, Clone, Copy)]
+enum Ctl {
+    /// A peer started (true) or stopped driving this machine.
+    Driven(bool),
+    /// The set of edges that lead somewhere changed: re-arm.
+    Edges,
+}
+
 /// Await a portal call for at most `PORTAL_CALL_TIMEOUT`.
 async fn bounded<T>(what: &str, call: impl std::future::Future<Output = ashpd::Result<T>>) -> ashpd::Result<T> {
     match tokio::time::timeout(PORTAL_CALL_TIMEOUT, call).await {
@@ -137,6 +146,9 @@ pub fn next_release(
 pub struct PointerState {
     activation: Option<Activation>,
     bounds: Option<Bounds>,
+    /// Edges that lead somewhere, `[left, right, top, bottom]`; `None` (not
+    /// told yet) arms all four.
+    crossing_edges: Option<[bool; 4]>,
 }
 
 /// Wayland pointer tracking for the Linux adapter.
@@ -149,7 +161,7 @@ pub struct WaylandPointer {
     access: Arc<Mutex<CaptureAccess>>,
     /// Tells the session whether a peer is driving this machine: its barriers
     /// are switched off meanwhile (ADR 0031).
-    driven_tx: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<bool>>>>,
+    driven_tx: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<Ctl>>>>,
 }
 
 impl Default for WaylandPointer {
@@ -279,7 +291,25 @@ impl WaylandPointer {
     pub fn set_receiving_remote(&self, receiving: bool) {
         self.receiving_remote.store(receiving, Ordering::SeqCst);
         if let Some(tx) = self.driven_tx.lock().ok().and_then(|t| t.clone()) {
-            let _ = tx.send(receiving);
+            let _ = tx.send(Ctl::Driven(receiving));
+        }
+    }
+
+    /// Arm barriers only on these edges, `[left, right, top, bottom]`: one on
+    /// an edge that leads nowhere can only capture the pointer (ADR 0031).
+    pub fn set_crossing_edges(&self, edges: [bool; 4]) {
+        let changed = match self.state.lock() {
+            Ok(mut st) => {
+                let changed = st.crossing_edges != Some(edges);
+                st.crossing_edges = Some(edges);
+                changed
+            }
+            Err(_) => false,
+        };
+        if changed {
+            if let Some(tx) = self.driven_tx.lock().ok().and_then(|t| t.clone()) {
+                let _ = tx.send(Ctl::Edges);
+            }
         }
     }
 
@@ -325,7 +355,7 @@ async fn run_session(
     receiving_remote: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     access: Arc<Mutex<CaptureAccess>>,
-    mut driven_rx: tokio::sync::mpsc::UnboundedReceiver<bool>,
+    mut driven_rx: tokio::sync::mpsc::UnboundedReceiver<Ctl>,
 ) -> ashpd::Result<()> {
     let portal = InputCapture::new().await?;
     let wanted = Capabilities::Keyboard | Capabilities::Pointer;
@@ -430,23 +460,31 @@ async fn run_session(
                     info!("Wayland: display layout changed — re-arming barriers");
                     bounded("SetPointerBarriers", set_barriers(&portal, &session, &state)).await?;
                 }
-                Some(driven) = driven_rx.recv() => {
+                Some(ctl) = driven_rx.recv() => match ctl {
+                    Ctl::Edges => {
+                        if enabled {
+                            info!("Wayland: crossing edges changed — re-arming barriers");
+                            bounded("SetPointerBarriers", set_barriers(&portal, &session, &state)).await?;
+                        }
+                    }
                     // Being driven, this machine needs no barriers — the controller
                     // decides every exit — and each one the driven pointer touched
                     // captured it, freezing and hiding the cursor (ADR 0031).
-                    if driven && enabled {
+                    Ctl::Driven(true) if enabled => {
                         if let Ok(mut st) = state.lock() {
                             st.activation = None;
                         }
                         bounded("Disable", portal.disable(&session, Default::default())).await?;
                         enabled = false;
                         info!("Wayland: edge barriers off while this machine is being driven");
-                    } else if !driven && !enabled {
+                    }
+                    Ctl::Driven(false) if !enabled => {
                         bounded("Enable", portal.enable(&session, Default::default())).await?;
                         enabled = true;
                         info!("Wayland: edge barriers back on");
                     }
-                }
+                    Ctl::Driven(_) => {}
+                },
                 _ = tick.tick() => {
                     let (release, stuck) = {
                         let Ok(st) = state.lock() else { continue };
@@ -516,6 +554,7 @@ async fn set_barriers(
     state: &Arc<Mutex<PointerState>>,
 ) -> ashpd::Result<()> {
     let zones = portal.zones(session, Default::default()).await?.response()?;
+    let crossing = state.lock().ok().and_then(|st| st.crossing_edges).unwrap_or([true; 4]);
     let mut barriers = Vec::new();
     let mut union: Option<(i32, i32, i32, i32)> = None;
     for (n, r) in zones.regions().iter().enumerate() {
@@ -531,6 +570,9 @@ async fn set_barriers(
             (x, y + h, x + w - 1, y + h), // bottom
         ];
         for (i, pos) in edges.into_iter().enumerate() {
+            if !crossing[i] {
+                continue; // leads nowhere: a barrier here could only capture
+            }
             if let Some(id) = BarrierID::new((n * 4 + i + 1) as u32) {
                 barriers.push(Barrier::new(id, pos));
             }

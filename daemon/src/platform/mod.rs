@@ -76,6 +76,10 @@ pub trait PlatformAdapter: Send {
     /// Ask again after the user dismissed the request (or it ended).
     fn request_capture_access(&self) {}
 
+    /// Which edges lead to another machine, `[left, right, top, bottom]`.
+    /// Wayland arms pointer barriers on these only (ADR 0031).
+    fn set_crossing_edges(&self, _edges: [bool; 4]) {}
+
     // -- Normalization (ADR 0023) --
 
     /// The main display's density and the cursor's size, where measurable.

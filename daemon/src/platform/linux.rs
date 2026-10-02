@@ -49,6 +49,16 @@ fn set_gnome_cursor_size(size: u32) -> Result<()> {
     Ok(())
 }
 
+/// How far inside every edge a driven pointer is moved when control ends.
+const PARK_INSET: i32 = 8;
+
+/// `pos` moved at least `PARK_INSET` inside a `w`×`h` screen; unchanged if it
+/// already is.
+pub fn park_inside((x, y): (i32, i32), (w, h): (u32, u32)) -> (i32, i32) {
+    let (w, h) = (w as i32, h as i32);
+    (x.clamp(PARK_INSET, (w - 1 - PARK_INSET).max(PARK_INSET)), y.clamp(PARK_INSET, (h - 1 - PARK_INSET).max(PARK_INSET)))
+}
+
 /// Apply a forwarded move to the driven pointer, clamped to the screen.
 pub fn step_driven((x, y): (i32, i32), (dx, dy): (i32, i32), (w, h): (u32, u32)) -> (i32, i32) {
     (
@@ -190,6 +200,20 @@ impl PlatformAdapter for LinuxAdapter {
     }
 
     fn set_receiving_remote(&self, receiving: bool) {
+        // Control ending: a driven pointer left on an edge — where the
+        // controller's cursor exited — sits on a barrier once they are re-armed,
+        // and the next move captured it (framework's top-left corner,
+        // 2026-10-02). Move it inside first.
+        if !receiving && self.wayland.is_some() {
+            if let Some(pos) = self.driven.lock().ok().and_then(|d| *d) {
+                let inside = park_inside(pos, (self.screen_width, self.screen_height));
+                if inside != pos && self.injector.warp_cursor(inside.0, inside.1).is_ok() {
+                    if let Ok(mut d) = self.driven.lock() {
+                        *d = Some(inside);
+                    }
+                }
+            }
+        }
         if let Some(ref wayland) = self.wayland {
             wayland.set_receiving_remote(receiving);
         }
@@ -244,6 +268,12 @@ impl PlatformAdapter for LinuxAdapter {
         match self.wayland {
             Some(ref wayland) => wayland.access(),
             None => crate::ipc::protocol::CaptureAccess::Granted,
+        }
+    }
+
+    fn set_crossing_edges(&self, edges: [bool; 4]) {
+        if let Some(ref wayland) = self.wayland {
+            wayland.set_crossing_edges(edges);
         }
     }
 
