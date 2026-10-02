@@ -207,6 +207,9 @@ pub enum WireMessage {
         cursor_points: f32,
         match_cursor_size: bool,
     },
+    /// The whole screen layout, verbatim (ADR 0028). Replaces
+    /// `ScreenLayoutUpdate`, which is now ignored.
+    Layout(crate::screen::layout::Layout),
 }
 
 impl WireMessage {

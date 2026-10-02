@@ -88,9 +88,17 @@ The default socket path is resolved in order:
 
 Appended with `openkb-kvm.sock`.
 
-## Saved Screens
+## Layout
 
-The `[[saved_screens]]` array stores screen positions with full CRDT metadata so that layouts survive daemon restarts and temporary peer disconnects.
+`[layout]` holds the screen layout document ([ADR 0028](adr/0028-the-layout-is-one-document.md)):
+`version` (`epoch`, `timestamp`, `writer`) and `positions` (machine id → `[x, y]`,
+in the writer's coordinates). It is written by UI edits and by adopting a newer
+version from a peer.
+
+## Saved Screens (legacy)
+
+Read once, on the first start without `[layout]`, to migrate; no longer written.
+The `[[saved_screens]]` array stored screen positions with per-screen CRDT metadata.
 
 ### Fields
 

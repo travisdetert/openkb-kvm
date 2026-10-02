@@ -42,6 +42,10 @@ pub struct Config {
     /// Pointer speed per peer machine id, 0.5–2.0; absent means 1.
     #[serde(default)]
     pub pointer_speed: std::collections::BTreeMap<String, f64>,
+    /// The screen layout document (ADR 0028). Supersedes `saved_screens`,
+    /// which is read once to migrate and no longer written.
+    #[serde(default)]
+    pub layout: Option<crate::screen::layout::Layout>,
 }
 
 impl Default for Config {
@@ -58,6 +62,7 @@ impl Default for Config {
             match_physical_size: false,
             match_cursor_size: false,
             pointer_speed: Default::default(),
+            layout: None,
         }
     }
 }

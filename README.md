@@ -52,7 +52,7 @@ desktop's **InputCapture portal** (GNOME 45+, KDE Plasma 6.1+), which asks you t
 | [Networking](docs/networking.md) | TLS connections, wire protocol, codec, connection lifecycle, heartbeat, daemon lifecycle |
 | [Discovery](docs/discovery.md) | mDNS service registration, browsing, stale cleanup |
 | [Focus & Input](docs/focus-and-input.md) | Edge detection, focus state machine, input capture/injection, visual feedback, keymap, escape hotkey, watchdog |
-| [Screen Arrangement](docs/screen-arrangement.md) | CRDT design, write paths, merge algorithm, coordinate transforms, persistence, overlap detection, pruning |
+| [Screen Arrangement](docs/screen-arrangement.md) | The layout document: versions, the derived local view, auto-placement, sync, migration |
 | [Clipboard & File Transfer](docs/clipboard-and-transfer.md) | Clipboard sync, echo suppression, file transfer protocol |
 | [Security](docs/security.md) | Ed25519 TLS certificates, enforced TOFU authentication, known peers |
 | [IPC Protocol](docs/ipc.md) | Unix-socket / named-pipe JSON protocol, UiRequest/DaemonEvent reference, handler routing |
@@ -64,7 +64,7 @@ desktop's **InputCapture portal** (GNOME 45+, KDE Plasma 6.1+), which asks you t
 
 ## Architecture
 
-- **Daemon** (`daemon/`) — Rust async service (single `tokio::select!` loop) handling input capture/injection, mDNS discovery, P2P TLS connections, screen edge detection, CRDT arrangement sync, clipboard sync, and file transfer.
+- **Daemon** (`daemon/`) — Rust async service (single `tokio::select!` loop) handling input capture/injection, mDNS discovery, P2P TLS connections, screen edge detection, layout sync, clipboard sync, and file transfer.
 - **UI** (`ui/`) — Electron + Vite + React + Zustand frontend for configuration and status display, communicating with the daemon over a Unix domain socket (a named pipe on Windows).
 
 ## Prerequisites
@@ -136,7 +136,7 @@ daemon/
     main.rs       # Coordinator: single tokio::select! loop
     config.rs     # TOML configuration (<config dir>/)
     net/          # TLS P2P networking, wire protocol (bincode), codec
-    screen/       # Screen arrangement CRDT & edge detection
+    screen/       # Screen layout document & edge detection
     input/        # Platform input capture & injection (macOS, Linux, Windows)
     discovery/    # mDNS service discovery (mdns-sd)
     transfer/     # File transfer (sender, receiver, progress tracking)

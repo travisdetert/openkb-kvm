@@ -163,24 +163,23 @@ flowchart TD
     G --> H[Exit]
 ```
 
-## 6. Screen Arrangement & Merge
+## 6. Screen Arrangement
+
+One versioned document; the newest wins whole and every machine derives its
+own view from it (ADR 0028).
 
 ```mermaid
-flowchart LR
-    subgraph Local [Local Arrangement clock=2]
-        L1["Screen A (0,0)"]
-        L2["Screen B (1920,0)"]
-    end
-
-    subgraph Remote [Remote Arrangement clock=5]
-        R1["Screen A (0,0)"]
-        R2["Screen C (1920,0)"]
-    end
-
-    Remote -->|"merge(): remote clock 5 > local clock 2"| Result
-
-    subgraph Result [Merged Arrangement clock=5]
-        M1["Screen A (0,0)"]
-        M2["Screen C (1920,0)"]
-    end
+sequenceDiagram
+    participant UI as UI (studio)
+    participant S as studio
+    participant M as macbook2019
+    participant F as framework
+    UI->>S: UpdateArrangement (screens in studio's view)
+    S->>S: Layout v453 (studio's coordinates), save, re-derive view
+    S->>M: Layout v453
+    S->>F: Layout v453
+    M->>M: newer → adopt, view = positions − own position
+    F->>F: newer → adopt, view = positions − own position
+    Note over M,F: a peer that later sends v452 is sent v453 back
 ```
+

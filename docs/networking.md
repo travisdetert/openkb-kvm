@@ -64,7 +64,8 @@ enum WireMessage {
     ClipboardUpdate { content },
 
     // Screen layout
-    ScreenLayoutUpdate { screens: Vec<ScreenInfo> },
+    ScreenLayoutUpdate { screens: Vec<ScreenInfo> },   // ignored since ADR 0028
+    Layout(Layout),                                    // the whole layout document, verbatim
 
     // Lifecycle
     RestartRequest,
@@ -74,7 +75,7 @@ enum WireMessage {
 
 ### ScreenInfo
 
-Carried inside `ScreenLayoutUpdate` with full CRDT metadata:
+Carried inside the old `ScreenLayoutUpdate`, which is now ignored — the layout travels as one `Layout` document ([ADR 0028](adr/0028-the-layout-is-one-document.md)):
 
 ```rust
 struct ScreenInfo {

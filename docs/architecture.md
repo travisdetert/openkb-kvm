@@ -303,43 +303,21 @@ Both sides apply the same rule, so they deterministically keep the same connecti
 └──────────────────────────────────┘
 ```
 
-### CRDT Screen Arrangement
+### Screen Arrangement
 
-`daemon/src/screen/arrangement.rs`
-
-**Per-screen Last-Write-Wins register** with three-tier conflict resolution:
-
-```
-1. Higher edit_epoch wins           (user edits always beat auto-positioning)
-2. Same epoch → higher timestamp    (later edit wins)
-3. Same timestamp → higher writer_id (deterministic tie-breaker)
-```
-
-**Write Paths:**
-
-| Function | Caller | edit_epoch | Behavior |
-|----------|--------|------------|----------|
-| `set_screen()` | Auto-position on connect | 0 | No epoch bump |
-| `set_screen_from_ui()` | Single screen edit | counter++ | Bumps global counter |
-| `set_screens_from_ui()` | Batch drag-drop | counter++ (once) | Atomic: all screens get same epoch/timestamp |
-| `set_screen_from_saved()` | Config restore | preserved | Restores full CRDT metadata |
-
-**Merge Flow (on receiving ScreenLayoutUpdate):**
+`daemon/src/screen/layout.rs` — **one versioned document**
+([ADR 0028](adr/0028-the-layout-is-one-document.md), details in
+[Screen Arrangement](screen-arrangement.md)): positions in the writer's
+coordinates, stored and sent verbatim; newest version (epoch, timestamp,
+writer) wins whole; each machine derives its own view with itself at (0, 0).
+A peer sending an older version is sent the newer one back.
 
 ```mermaid
 flowchart TD
-    A["Receive ScreenLayoutUpdate<br/>from peer"] --> B["Find local screen in<br/>remote's coordinate system"]
-    B --> C["Calculate offset (dx, dy)"]
-    C --> D["Transform all remote positions<br/>to local coords: subtract (dx, dy)"]
-    D --> E["Per-screen LWW merge:<br/>remote_wins() check"]
-    E --> F["Prune unknown machine_ids<br/>(stale UUIDs)"]
-    F --> G["Re-pin local screen at (0,0)<br/>translate all coords"]
-    G --> H["Persist to config"]
-    H --> I{"Did merge change<br/>anything?"}
-    I -->|Yes| J["Relay to other peers"]
-    I -->|No| K["Skip relay (idempotent)"]
-    J --> L["Notify UI:<br/>ArrangementUpdated"]
-    K --> L
+    A["Layout from a peer"] --> B{"Newer than ours?"}
+    B -->|Yes| C["Adopt whole, save"] --> D["Re-derive local view<br/>(positions − own position,<br/>auto-place the rest)"] --> E["Relay to other peers"] --> F["Notify UI:<br/>ArrangementUpdated"]
+    B -->|"Older"| G["Send ours back"]
+    B -->|"Same"| H["Nothing"]
 ```
 
 ### Edge Detection & Focus

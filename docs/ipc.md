@@ -55,7 +55,7 @@ Source: `daemon/src/ipc/protocol.rs`
 | `GetDevices` | none | Coordinator | Returns peer list with live connection state |
 | `GetDiagnostics` | none | Coordinator | Returns warnings, peer health, uptime |
 | `Ping` | none | RequestHandler | Returns `Pong` |
-| `UpdateArrangement` | `{ screens: ScreenRect[] }` | Coordinator | CRDT batch update, persist, broadcast to peers |
+| `UpdateArrangement` | `{ screens: ScreenRect[] }` | Coordinator | New layout version (ADR 0028), persist, send to peers |
 | `ConnectPeer` | `{ address }` | Coordinator | Spawns TLS client task |
 | `DisconnectPeer` | `{ machine_id }` | Coordinator | Drops connection, cleans up focus/arrangement |
 | `AcceptPeer` | `{ machine_id, fingerprint }` | Coordinator | TOFU accept: trusts the peer (it can then drive input and receive the clipboard) — why only the app may use this socket |
@@ -172,7 +172,7 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
 | `GetDevices` | List peers + connection state | `DeviceList { devices }` |
 | `GetDiagnostics` | Build health report | `Diagnostics(DiagnosticInfo)` |
 | `Ping` | Heartbeat check | `Pong` |
-| `UpdateArrangement` | CRDT update, persist, broadcast | peers get `ScreenLayoutUpdate` wire message |
+| `UpdateArrangement` | New layout version, persist, broadcast | peers get a `Layout` wire message |
 | `ConnectPeer` | Spawn TLS client task | `PeerConnected` on success |
 | `DisconnectPeer` | Drop connection, cleanup | `PeerDisconnected` |
 | `AcceptPeer` | TOFU auth decision | connection proceeds |

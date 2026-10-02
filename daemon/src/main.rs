@@ -298,6 +298,54 @@ async fn cancel_transfers_with(
     }
 }
 
+/// Derive this machine's view of the layout (ADR 0028) into `arrangement`,
+/// which edge detection and crossings read: this machine and every connected
+/// one, placed by the document or auto-placed.
+fn apply_layout(
+    arrangement: &mut screen::arrangement::ScreenArrangement,
+    layout: &screen::layout::Layout,
+    local: &str,
+    local_size: (u32, u32),
+    connections: &HashMap<String, PeerConnectionHandle>,
+) {
+    let mut present = std::collections::BTreeMap::new();
+    present.insert(local.to_string(), local_size);
+    for (id, handle) in connections {
+        present.insert(id.clone(), (handle.screen_width, handle.screen_height));
+    }
+    arrangement.screens.clear();
+    for p in layout.view(local, &present) {
+        arrangement.screens.insert(p.machine_id.clone(), screen::arrangement::ScreenPosition {
+            machine_id: p.machine_id,
+            x: p.x,
+            y: p.y,
+            width: p.width,
+            height: p.height,
+            edit_epoch: layout.version.epoch,
+            writer_id: layout.version.writer.clone(),
+            timestamp: layout.version.timestamp,
+        });
+    }
+}
+
+fn ui_screens(arrangement: &screen::arrangement::ScreenArrangement) -> Vec<ScreenRect> {
+    arrangement.screens.values().map(|s| ScreenRect {
+        machine_id: s.machine_id.clone(),
+        x: s.x,
+        y: s.y,
+        width: s.width,
+        height: s.height,
+    }).collect()
+}
+
+fn describe(arrangement: &screen::arrangement::ScreenArrangement) -> Vec<String> {
+    let mut v: Vec<String> = arrangement.screens.iter()
+        .map(|(id, s)| format!("{}@({},{} {}x{})", &id[..8.min(id.len())], s.x, s.y, s.width, s.height))
+        .collect();
+    v.sort();
+    v
+}
+
 /// Resolves when the process is asked to terminate (SIGTERM — how the UI app
 /// and the installer stop the daemon). Never on Windows.
 async fn terminate_requested() {
@@ -607,44 +655,30 @@ async fn main() -> Result<()> {
     let mut active_sends: HashMap<String, (String, PathBuf, TransferProgress)> = HashMap::new(); // transfer_id → (peer_id, file_path, progress)
     let mut active_receives: HashMap<String, (String, FileReceiver, TransferProgress)> = HashMap::new(); // transfer_id → (peer_id, receiver, progress)
 
-    // Add local screen to arrangement. Use the max edit_epoch from ALL
-    // saved screens so the local screen is part of the same user-edited
-    // layout and wins CRDT merges against auto-positioned peers.
-    let max_saved_epoch = config.saved_screens.iter()
-        .map(|s| s.edit_epoch)
-        .max()
-        .unwrap_or(0);
-    let max_saved_ts = config.saved_screens.iter()
-        .map(|s| s.timestamp)
-        .max()
-        .unwrap_or(0);
-    if max_saved_epoch > 0 {
-        arrangement.set_screen_from_saved(screen::arrangement::ScreenPosition {
-            machine_id: config.machine_id.clone(),
-            x: 0, // always pin local at origin
-            y: 0,
-            width: screen_width,
-            height: screen_height,
-            edit_epoch: max_saved_epoch,
-            writer_id: config.machine_id.clone(),
-            timestamp: max_saved_ts,
-        });
-        info!("Local screen restored with edit_epoch={}", max_saved_epoch);
-    } else {
-        arrangement.set_screen(
-            config.machine_id.clone(),
-            0,
-            0,
-            screen_width,
-            screen_height,
-            &config.machine_id,
-        );
-    }
-
-    // Log saved screen positions (they'll be restored when each peer connects).
-    if !config.saved_screens.is_empty() {
-        info!("Have {} saved screen positions from config (will restore on peer connect)", config.saved_screens.len());
-    }
+    // The layout document (ADR 0028): from config, or migrated once from the
+    // old per-screen `saved_screens`.
+    let local_size = (screen_width, screen_height);
+    let mut layout = match config.layout.clone() {
+        Some(layout) => layout,
+        None => {
+            let saved: Vec<(String, i32, i32, u64, u64)> = config.saved_screens.iter()
+                .map(|s| (s.machine_id.clone(), s.x, s.y, s.edit_epoch, s.timestamp))
+                .collect();
+            let layout = screen::layout::Layout::migrated(&config.machine_id, &saved).unwrap_or_else(|| {
+                screen::layout::Layout {
+                    version: Default::default(),
+                    positions: [(config.machine_id.clone(), (0, 0))].into(),
+                }
+            });
+            info!("Layout migrated from {} saved screen position(s): version {:?}", saved.len(), layout.version);
+            config.layout = Some(layout.clone());
+            if let Err(e) = config.save() {
+                warn!("Could not save the migrated layout: {}", e);
+            }
+            layout
+        }
+    };
+    apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &HashMap::new());
 
     // Edge detection / heartbeat timers.
     let mut edge_check_interval = tokio::time::interval(Duration::from_millis(16));
@@ -709,7 +743,7 @@ async fn main() -> Result<()> {
                         info!("Disconnecting peer {}", machine_id);
                         if let Some(handle) = connections.remove(&machine_id) {
                             drop(handle);
-                            arrangement.remove_screen(&machine_id);
+                            apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &connections);
                             if let FocusState::Remote(ref id) = focus {
                                 if id == &machine_id {
                                     set_focus!(focus, FocusState::Local, broadcast_tx);
@@ -931,46 +965,35 @@ async fn main() -> Result<()> {
                         let _ = broadcast_tx.send(DaemonEvent::Diagnostics(diagnostics)).await;
                     }
                     UiRequest::UpdateArrangement { screens } => {
-                        let batch: Vec<(String, i32, i32, u32, u32)> = screens.iter().map(|r| {
-                            (r.machine_id.clone(), r.x, r.y, r.width, r.height)
-                        }).collect();
-                        arrangement.set_screens_from_ui(&batch, &config.machine_id);
-                        // Dragging a connected group in the UI moves this machine's
-                        // screen too; without re-pinning, edge detection compared the
-                        // real cursor (0..width) against a screen 11148 px away and
-                        // never fired again, and the offset was saved to config.
-                        arrangement.pin_local(&config.machine_id);
-                        info!("Screen arrangement updated from UI ({} screens, epoch={})",
-                            screens.len(), arrangement.edit_epoch_counter);
+                        // A UI edit writes a new version of the whole layout
+                        // (ADR 0028), in this machine's view coordinates, with
+                        // this machine pinned back at (0, 0) — dragging a
+                        // connected group moves it too.
+                        let (ox, oy) = screens.iter()
+                            .find(|r| r.machine_id == config.machine_id)
+                            .map(|r| (r.x, r.y))
+                            .unwrap_or((0, 0));
+                        let edits: Vec<(String, i32, i32)> = screens.iter()
+                            .map(|r| (r.machine_id.clone(), r.x - ox, r.y - oy))
+                            .collect();
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        layout = layout.edited(&config.machine_id, &edits, now);
+                        apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &connections);
+                        info!("Layout edited in the UI: version {:?}, {:?}", layout.version, describe(&arrangement));
 
                         // Suppress false edge hits from arrangement change.
                         last_edge_transition = Instant::now();
 
-                        // Persist to config.
-                        config.update_saved_screens(&arrangement);
+                        config.layout = Some(layout.clone());
                         if let Err(e) = config.save() {
                             warn!("Failed to save arrangement to config: {}", e);
                         }
-
-                        // Broadcast to all connected peers.
-                        info!("Broadcasting layout to {} connected peers", connections.len());
-                        let screen_infos: Vec<net::protocol::ScreenInfo> = arrangement.screens.values().map(|s| {
-                            net::protocol::ScreenInfo {
-                                machine_id: s.machine_id.clone(),
-                                x: s.x,
-                                y: s.y,
-                                width: s.width,
-                                height: s.height,
-                                edit_epoch: s.edit_epoch,
-                                writer_id: s.writer_id.clone(),
-                                timestamp: s.timestamp,
-                            }
-                        }).collect();
-                        let layout_msg = WireMessage::ScreenLayoutUpdate {
-                            screens: screen_infos,
-                        };
+                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement) }).await;
                         for handle in connections.values() {
-                            let _ = handle.send(layout_msg.clone()).await;
+                            let _ = handle.send(WireMessage::Layout(layout.clone())).await;
                         }
                     }
                     UiRequest::SendFile { peer_id, path } => {
@@ -1069,7 +1092,7 @@ async fn main() -> Result<()> {
                         peer_fingerprints.remove(&machine_id);
                         if let Some(handle) = connections.remove(&machine_id) {
                             drop(handle);
-                            arrangement.remove_screen(&machine_id);
+                            apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &connections);
                             if controlled_by.as_ref() == Some(&machine_id) {
                                 controlled_by = None;
                                 platform.set_receiving_remote(false);
@@ -1204,54 +1227,9 @@ async fn main() -> Result<()> {
                             }
                         }
 
-                        // Restore saved position if available and non-overlapping with local screen,
-                        // otherwise auto-position to the right.
-                        let local_screen = arrangement.screens.get(&config.machine_id).cloned();
-                        let restored = if let Some(saved) = config.saved_screens.iter().find(|s| s.machine_id == machine_id) {
-                            // Check saved position doesn't overlap local screen.
-                            let overlaps = if let Some(ref ls) = local_screen {
-                                saved.x < ls.x + ls.width as i32
-                                    && saved.x + peer_sw as i32 > ls.x
-                                    && saved.y < ls.y + ls.height as i32
-                                    && saved.y + peer_sh as i32 > ls.y
-                            } else {
-                                false
-                            };
-                            if !overlaps {
-                                arrangement.set_screen_from_saved(screen::arrangement::ScreenPosition {
-                                    machine_id: machine_id.clone(),
-                                    x: saved.x,
-                                    y: saved.y,
-                                    width: peer_sw,
-                                    height: peer_sh,
-                                    edit_epoch: saved.edit_epoch,
-                                    writer_id: saved.writer_id.clone(),
-                                    timestamp: saved.timestamp,
-                                });
-                                info!("Screen arrangement: {} restored to saved position ({}, {})", machine_id, saved.x, saved.y);
-                                true
-                            } else {
-                                info!("Screen arrangement: {} saved position ({}, {}) overlaps local screen, auto-positioning", machine_id, saved.x, saved.y);
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        if !restored {
-                            let max_x = arrangement.screens.values()
-                                .map(|s| s.x + s.width as i32)
-                                .max()
-                                .unwrap_or(0);
-                            arrangement.set_screen(machine_id.clone(), max_x, 0, peer_sw, peer_sh, &config.machine_id);
-                            info!("Screen arrangement: {} auto-positioned at x={}", machine_id, max_x);
-                        }
-
-                        // Log arrangement after positioning peer.
-                        info!("Arrangement after peer connect: {:?}",
-                            arrangement.screens.iter().map(|(id, s)|
-                                format!("{}@({},{} {}x{} e={})", &id[..8], s.x, s.y, s.width, s.height, s.edit_epoch)
-                            ).collect::<Vec<_>>()
-                        );
+                        // Place it from the layout document (ADR 0028).
+                        apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &connections);
+                        info!("Arrangement after peer connect: {:?}", describe(&arrangement));
 
                         // Suppress false edge hits caused by cursor already being at a
                         // boundary when the arrangement changes.
@@ -1269,36 +1247,12 @@ async fn main() -> Result<()> {
                         peers.lock().await.insert(machine_id.clone(), peer_info.clone());
                         let _ = broadcast_tx.send(DaemonEvent::PeerConnected(peer_info)).await;
 
-                        // Push current arrangement to the UI so it reflects saved positions.
-                        let ui_screens: Vec<ScreenRect> = arrangement.screens.values().map(|s| {
-                            ScreenRect {
-                                machine_id: s.machine_id.clone(),
-                                x: s.x,
-                                y: s.y,
-                                width: s.width,
-                                height: s.height,
-                            }
-                        }).collect();
-                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens }).await;
+                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement) }).await;
 
-                        // Send current arrangement to the new peer.
+                        // Send our layout to the new peer; the newer one wins on both
+                        // sides.
                         if let Some(handle) = connections.get(&machine_id) {
-                            let screen_infos: Vec<net::protocol::ScreenInfo> = arrangement.screens.values().map(|s| {
-                                net::protocol::ScreenInfo {
-                                    machine_id: s.machine_id.clone(),
-                                    x: s.x,
-                                    y: s.y,
-                                    width: s.width,
-                                    height: s.height,
-                                    edit_epoch: s.edit_epoch,
-                                    writer_id: s.writer_id.clone(),
-                                    timestamp: s.timestamp,
-                                }
-                            }).collect();
-                            let _ = handle.send(WireMessage::ScreenLayoutUpdate {
-                                screens: screen_infos,
-                            }).await;
-                            debug!("Sent arrangement to new peer {}", machine_id);
+                            let _ = handle.send(WireMessage::Layout(layout.clone())).await;
                         }
                     }
 
@@ -1329,7 +1283,7 @@ async fn main() -> Result<()> {
                         clipboard_streams.remove(&machine_id);
                         if let Some(handle) = connections.remove(&machine_id) {
                             warn!("Peer disconnected: {} ({})", handle.hostname, machine_id);
-                            arrangement.remove_screen(&machine_id);
+                            apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &connections);
 
                             // If focus was on this peer, return to local.
                             if let FocusState::Remote(ref id) = focus {
@@ -1631,119 +1585,36 @@ async fn main() -> Result<()> {
                                     _ => debug!("ClipboardRequest {} from {} but nothing shared", id, machine_id),
                                 }
                             }
-                            WireMessage::ScreenLayoutUpdate { screens: peer_screens } => {
-                                info!("ScreenLayoutUpdate from {} ({} screens)", machine_id, peer_screens.len());
-
-                                // Transform remote positions to local coordinates before
-                                // merging. The remote sends positions in ITS coordinate
-                                // system (its own screen at origin). We need to re-center
-                                // so that OUR screen is at origin, preserving relative
-                                // positions. Without this, the per-screen CRDT merge can
-                                // mix coordinate systems and create overlapping screens.
-                                let local_in_remote = peer_screens.iter()
-                                    .find(|s| s.machine_id == config.machine_id);
-                                let (dx, dy) = match local_in_remote {
-                                    Some(s) => (s.x, s.y),
-                                    None => (0, 0),
-                                };
-
-                                // Transform remote positions to local coordinate
-                                // system. Each screen keeps its own CRDT metadata
-                                // (edit_epoch, timestamp, writer_id) intact — the
-                                // per-screen LWW merge handles conflict resolution.
-                                let remote_positions: Vec<screen::arrangement::ScreenPosition> = peer_screens.iter().map(|s| {
-                                    screen::arrangement::ScreenPosition {
-                                        machine_id: s.machine_id.clone(),
-                                        x: s.x - dx,
-                                        y: s.y - dy,
-                                        width: s.width,
-                                        height: s.height,
-                                        edit_epoch: s.edit_epoch,
-                                        writer_id: s.writer_id.clone(),
-                                        timestamp: s.timestamp,
+                            WireMessage::ScreenLayoutUpdate { .. } => {
+                                // The per-screen merge this carried is gone (ADR 0028).
+                                debug!("Ignoring a per-screen layout update from {}", machine_id);
+                            }
+                            WireMessage::Layout(theirs) => {
+                                if theirs.is_newer_than(&layout) {
+                                    info!("Layout from {}: version {:?} replaces {:?}", machine_id, theirs.version, layout.version);
+                                    layout = theirs;
+                                    apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &connections);
+                                    info!("Arrangement after layout update: {:?}", describe(&arrangement));
+                                    last_edge_transition = Instant::now();
+                                    config.layout = Some(layout.clone());
+                                    if let Err(e) = config.save() {
+                                        warn!("Failed to save arrangement to config: {}", e);
                                     }
-                                }).collect();
-
-                                info!("Transformed remote layout by ({}, {}) to local coords: {:?}",
-                                    -dx, -dy,
-                                    remote_positions.iter().map(|s| format!("{}@({},{} {}x{} e={})", &s.machine_id[..8], s.x, s.y, s.width, s.height, s.edit_epoch)).collect::<Vec<_>>()
-                                );
-
-                                let changed = arrangement.merge(&remote_positions);
-
-                                // Prune screens for unknown machine_ids (stale UUIDs from
-                                // peers that regenerated their config).
-                                let known_ids: HashSet<&String> = std::iter::once(&config.machine_id)
-                                    .chain(connections.keys())
-                                    .collect();
-                                let unknown_ids: Vec<String> = arrangement.screens.keys()
-                                    .filter(|id| !known_ids.contains(id))
-                                    .cloned()
-                                    .collect();
-                                for id in &unknown_ids {
-                                    arrangement.screens.remove(id);
-                                    info!("Pruned unknown screen {} from merged arrangement", id);
-                                }
-
-                                // Re-pin local screen at origin (0,0) since cursor
-                                // coordinates are relative to local screen origin.
-                                arrangement.pin_local(&config.machine_id);
-
-                                // Log final arrangement after merge + re-pin for debugging.
-                                info!("Arrangement after merge: {:?}",
-                                    arrangement.screens.iter().map(|(id, s)|
-                                        format!("{}@({},{} {}x{} e={})", &id[..8], s.x, s.y, s.width, s.height, s.edit_epoch)
-                                    ).collect::<Vec<_>>()
-                                );
-
-                                // Suppress false edge hits from arrangement change.
-                                last_edge_transition = Instant::now();
-
-                                // Persist.
-                                config.update_saved_screens(&arrangement);
-                                if let Err(e) = config.save() {
-                                    warn!("Failed to save arrangement from peer: {}", e);
-                                }
-
-                                // Notify UI.
-                                let ui_screens: Vec<ScreenRect> = arrangement.screens.values().map(|s| {
-                                    ScreenRect {
-                                        machine_id: s.machine_id.clone(),
-                                        x: s.x,
-                                        y: s.y,
-                                        width: s.width,
-                                        height: s.height,
+                                    let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement) }).await;
+                                    // Pass it on, so a peer this one cannot reach directly
+                                    // still converges.
+                                    for (id, handle) in &connections {
+                                        if id != &machine_id {
+                                            let _ = handle.send(WireMessage::Layout(layout.clone())).await;
+                                        }
                                     }
-                                }).collect();
-                                let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens }).await;
-
-                                // Re-broadcast to other connected peers only if merge changed something.
-                                // Per-screen CRDT merge is idempotent: if nothing changed, relaying
-                                // would be a no-op for downstream peers too.
-                                if changed {
-                                    let relay_screens: Vec<net::protocol::ScreenInfo> = arrangement.screens.values().map(|s| {
-                                        net::protocol::ScreenInfo {
-                                            machine_id: s.machine_id.clone(),
-                                            x: s.x,
-                                            y: s.y,
-                                            width: s.width,
-                                            height: s.height,
-                                            edit_epoch: s.edit_epoch,
-                                            writer_id: s.writer_id.clone(),
-                                            timestamp: s.timestamp,
-                                        }
-                                    }).collect();
-                                    let relay_msg = WireMessage::ScreenLayoutUpdate {
-                                        screens: relay_screens,
-                                    };
-                                    for (peer_id, handle) in connections.iter() {
-                                        if peer_id != &machine_id {
-                                            let _ = handle.send(relay_msg.clone()).await;
-                                        }
+                                } else if layout.is_newer_than(&theirs) {
+                                    // They are behind: send ours back, so disagreement heals.
+                                    if let Some(handle) = connections.get(&machine_id) {
+                                        let _ = handle.send(WireMessage::Layout(layout.clone())).await;
                                     }
                                 }
                             }
-                            // -- File Transfer wire messages --
                             WireMessage::FileOffer { transfer_id, filename, size, sha256 } => {
                                 info!("FileOffer from {}: {} ({} bytes)", machine_id, filename, size);
                                 let download_dir = PathBuf::from(&config.download_dir);
@@ -1949,7 +1820,7 @@ async fn main() -> Result<()> {
                                 discovered_addresses.remove(stale_id);
                                 connections.remove(stale_id);
                                 connecting.remove(stale_id);
-                                arrangement.remove_screen(stale_id);
+                                apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &connections);
                                 info!("Removed stale peer {} (hostname {} now has machine_id {})", stale_id, peer.hostname, peer.machine_id);
                             }
                             peers_guard.insert(peer.machine_id.clone(), peer_info.clone());
@@ -2475,7 +2346,7 @@ async fn main() -> Result<()> {
                 for machine_id in timed_out {
                     warn!("Peer {} timed out (no heartbeat for >6s)", machine_id);
                     if let Some(handle) = connections.remove(&machine_id) {
-                        arrangement.remove_screen(&machine_id);
+                        apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &connections);
 
                         if let FocusState::Remote(ref id) = focus {
                             if id == &machine_id {
