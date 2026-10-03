@@ -541,6 +541,17 @@ struct TapState {
 /// How often to retry the event tap while permission is missing.
 const TAP_RETRY: Duration = Duration::from_secs(2);
 
+/// Whether the event tap exists — i.e. macOS granted Accessibility and Input
+/// Monitoring. Reported to the app as input-capture access (ADR 0027): a Mac
+/// waiting for them used to look connected and simply never cross, and macOS
+/// shows no prompt at all when a stale entry for an earlier signature of the
+/// app is already in the list.
+static TAP_READY: AtomicBool = AtomicBool::new(false);
+
+pub fn tap_ready() -> bool {
+    TAP_READY.load(Ordering::SeqCst)
+}
+
 /// Request the permissions the event tap needs, if not already held.
 ///
 /// These are the official entry points (macOS 10.15+): each shows the system's
@@ -774,6 +785,7 @@ fn run_event_tap(
         }
 
         info!("CGEventTap created successfully");
+        TAP_READY.store(true, Ordering::SeqCst);
 
         // Store tap reference in state so the callback can re-enable it.
         (*state_ptr).tap = tap;

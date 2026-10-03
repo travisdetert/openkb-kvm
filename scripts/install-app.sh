@@ -88,23 +88,41 @@ if [[ "$OS" == "Darwin" ]]; then
     APP="$(first_existing ui/release/mac*/OpenKB-KVM.app)"
     [[ -n "$APP" ]] || { echo "error: electron-builder produced no OpenKB-KVM.app" >&2; exit 1; }
     # electron-builder edits the bundle, which breaks Electron's own signature,
-    # and Apple Silicon will not run an unsigned app. Sign with this Mac's local
-    # identity when it has one (scripts/setup-signing.sh, ADR 0013): its identity
-    # is stable, so macOS keeps Accessibility and Input Monitoring across
-    # updates. Ad hoc otherwise — which works, but loses those grants each time.
-    IDENTITY="OpenKB-KVM Local Signing"
-    # First install on this Mac: create the identity. It needs the login
-    # keychain, which a non-interactive session (SSH) cannot write — then fall
-    # back to ad hoc and say so.
-    if ! security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then
-        bash "$SCRIPT_DIR/setup-signing.sh" || echo "    (could not create the signing identity from this session)"
-    fi
-    if security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then
-        codesign --force --deep --sign "$IDENTITY" "$APP"
-        echo "    signed with \"$IDENTITY\" — permissions carry over"
+    # and Apple Silicon will not run an unsigned app. macOS ties Accessibility
+    # and Input Monitoring to the signing identity, so the identity decides
+    # whether the grants survive an update (ADR 0035):
+    #
+    #   1. Developer ID (when this Mac's keychain has it): the same identity as
+    #      the released app, so local builds and releases share one set of
+    #      grants — switching between them asks for nothing.
+    #   2. "OpenKB-KVM Local Signing" (scripts/setup-signing.sh, ADR 0013):
+    #      stable across local builds, but a different app from the release.
+    #   3. Ad hoc: runs, but every install needs the grants again.
+    DEVID="$(security find-identity -v -p codesigning | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')"
+    LOCAL_ID="OpenKB-KVM Local Signing"
+    if [[ -n "$DEVID" ]]; then
+        # Like the release build: hardened runtime, its entitlements, and the
+        # bundled daemon signed explicitly (--deep does not reach Resources/bin).
+        ENT="$PROJECT_ROOT/ui/build/entitlements.mac.plist"
+        codesign --force --options runtime --timestamp=none --sign "$DEVID" \
+            "$APP/Contents/Resources/bin/openkb-kvm-daemon"
+        codesign --force --deep --options runtime --timestamp=none --entitlements "$ENT" --sign "$DEVID" "$APP"
+        echo "    signed with \"$DEVID\" — same identity as the releases; permissions carry over both ways"
     else
-        codesign --force --deep --sign - "$APP"
-        echo "    signed ad hoc — run scripts/setup-signing.sh once to keep permissions across updates"
+        # First install on this Mac: create the local identity. It needs the
+        # login keychain, which a non-interactive session (SSH) cannot write —
+        # then fall back to ad hoc and say so.
+        if ! security find-certificate -c "$LOCAL_ID" >/dev/null 2>&1; then
+            bash "$SCRIPT_DIR/setup-signing.sh" || echo "    (could not create the signing identity from this session)"
+        fi
+        if security find-certificate -c "$LOCAL_ID" >/dev/null 2>&1; then
+            codesign --force --deep --sign "$LOCAL_ID" "$APP"
+            echo "    signed with \"$LOCAL_ID\" — permissions carry over between local builds,"
+            echo "    but a released build is a different app to macOS (needs the grants once)"
+        else
+            codesign --force --deep --sign - "$APP"
+            echo "    signed ad hoc — run scripts/setup-signing.sh once to keep permissions across updates"
+        fi
     fi
     rm -rf /Applications/OpenKB-KVM.app
     ditto "$APP" /Applications/OpenKB-KVM.app

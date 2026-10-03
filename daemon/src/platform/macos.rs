@@ -166,6 +166,22 @@ impl PlatformAdapter for MacOSAdapter {
         self.injector.warp_cursor(x + self.origin_x, y + self.origin_y)
     }
 
+    fn capture_access(&self) -> crate::ipc::protocol::CaptureAccess {
+        if crate::input::macos::tap_ready() {
+            crate::ipc::protocol::CaptureAccess::Granted
+        } else {
+            crate::ipc::protocol::CaptureAccess::Waiting
+        }
+    }
+
+    /// macOS asks once per app; after that only System Settings can grant it.
+    /// Open the pane (fixed URL, no user input).
+    fn request_capture_access(&self) {
+        let _ = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .spawn();
+    }
+
     fn display_info(&self) -> crate::normalize::DisplayInfo {
         let main = core_graphics::display::CGDisplay::main();
         let mm = main.screen_size();

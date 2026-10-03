@@ -13,7 +13,21 @@ import { Notification } from 'electron';
 export type CaptureAccess = 'granted' | 'waiting' | 'declined' | 'unavailable';
 
 /** What to tell the user about a state. Pure; tested. */
-export function noticeFor(state: CaptureAccess): { title: string; body: string; onClick: 'show' | 'ask' } | null {
+export function noticeFor(
+  state: CaptureAccess,
+  platform: NodeJS.Platform = process.platform,
+): { title: string; body: string; onClick: 'show' | 'ask' } | null {
+  // macOS asks once per app; with a stale entry from an earlier signature it
+  // does not ask at all. Only System Settings can grant it.
+  if (platform === 'darwin') {
+    return state === 'granted'
+      ? null
+      : {
+          title: 'Allow OpenKB-KVM to use the keyboard and mouse',
+          body: 'System Settings → Privacy & Security: turn it on under Accessibility and Input Monitoring. Already listed? Remove it with – and add it again.',
+          onClick: 'ask',
+        };
+  }
   switch (state) {
     case 'waiting':
       return {
@@ -33,7 +47,13 @@ export function noticeFor(state: CaptureAccess): { title: string; body: string; 
 }
 
 /** The tray line for a state, or null when there is nothing to say. Pure; tested. */
-export function trayLineFor(state: CaptureAccess): { label: string; action: 'ask' | null } | null {
+export function trayLineFor(
+  state: CaptureAccess,
+  platform: NodeJS.Platform = process.platform,
+): { label: string; action: 'ask' | null } | null {
+  if (platform === 'darwin') {
+    return state === 'granted' ? null : { label: '⚠ Allow Accessibility & Input Monitoring…', action: 'ask' };
+  }
   switch (state) {
     case 'waiting':
       return { label: '⚠ Waiting for you to click Allow', action: null };
@@ -75,5 +95,5 @@ export function setCaptureAccess(
     notice = new Notification({ title: n.title, body: n.body, urgency: 'critical' });
     notice.on('click', () => (n.onClick === 'ask' ? actions.ask() : actions.show()));
     notice.show();
-  }, next === 'waiting' ? NOTIFY_AFTER_MS : 0);
+  }, next === 'waiting' && process.platform !== 'darwin' ? NOTIFY_AFTER_MS : 0);
 }

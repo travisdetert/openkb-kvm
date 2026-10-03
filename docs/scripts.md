@@ -157,6 +157,11 @@ Accessibility and Input Monitoring survive updates; without one it is signed ad
 hoc and **both grants are lost on every install**. Create the identity once per
 Mac with `scripts/setup-signing.sh` (ADR 0013).
 
+
+**Signing (ADR 0035):** with a *Developer ID Application* identity in the
+keychain, the app is signed with it, exactly as releases are, so local installs
+and releases share one set of macOS permissions. Otherwise it uses "OpenKB-KVM
+Local Signing" (ADR 0013), and then ad hoc.
 ## setup-signing.sh
 
 One-time, per Mac: creates a self-signed code-signing certificate, "OpenKB-KVM
