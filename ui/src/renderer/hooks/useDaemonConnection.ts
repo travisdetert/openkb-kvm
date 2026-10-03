@@ -49,7 +49,7 @@ export function useDaemonConnection() {
           break;
         case 'PeerDiscovered': {
           const p = event.payload;
-          store.addPeer(p);
+          store.notePeerDiscovered(p);
           log('info', `Discovered: ${p.hostname} (${p.machine_id.slice(0, 8)}) at ${p.address || 'unknown'}`);
           break;
         }

@@ -96,6 +96,15 @@ sequenceDiagram
 
 ## Stale Entry Cleanup
 
+A discovery updates **only where a machine can be reached**. Its connection
+state and screen size come from the live connection, and a record without a
+`hostname` TXT property keeps the name already known (never the mDNS host name
+`openkb-<id>.local`). Until 2026-10-02, every mDNS refresh re-inserted a peer as
+disconnected with a 0x0 screen, and the UI replaced its entry with that. Every
+window then showed no machine connected and redrew screens at a fallback size,
+overlapping. The UI now merges discovery into what it knows
+(`notePeerDiscovered`).
+
 If the same hostname is discovered with a different `machine_id` (e.g., after a daemon reinstall), old entries for that hostname are pruned from the peer list. This prevents ghost peers from accumulating.
 
 ## Coordinator Integration

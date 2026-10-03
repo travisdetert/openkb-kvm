@@ -1805,20 +1805,38 @@ async fn main() -> Result<()> {
                 }
             } => {
                 match event {
-                    DiscoveryEvent::Found(peer) => {
+                    DiscoveryEvent::Found(mut peer) => {
+                        // A record without a name keeps the one we know (from the
+                        // live connection, or an earlier record), else a short id.
+                        if peer.hostname.is_empty() {
+                            peer.hostname = match connections.get(&peer.machine_id) {
+                                Some(handle) => handle.hostname.clone(),
+                                None => match peers.lock().await.get(&peer.machine_id) {
+                                    Some(known) if !known.hostname.is_empty() => known.hostname.clone(),
+                                    _ => peer.machine_id.chars().take(8).collect(),
+                                },
+                            };
+                        }
                         info!("Peer discovered via mDNS: {} at {}", peer.hostname, peer.addresses.join(", "));
                         recorder.record_once(
                             kinds::FIRST_PEER_DISCOVERED,
                             Some(format!("{} @ {}", peer.hostname, peer.address())),
                         );
                         let address = peer.address().to_string();
+                        // Discovery says where a machine can be reached, nothing
+                        // more. Its connection state and screen come from the live
+                        // connection: this used to reset them to disconnected and
+                        // 0x0 on every mDNS refresh (hundreds a day), so every window
+                        // showed no machine connected and redrew screens at a
+                        // fallback size, in the wrong places (2026-10-02).
+                        let live = connections.get(&peer.machine_id);
                         let peer_info = PeerInfo {
                             machine_id: peer.machine_id.clone(),
                             hostname: peer.hostname.clone(),
-                            address: address.clone(),
-                            connected: false,
-                            screen_width: 0,
-                            screen_height: 0,
+                            address: live.map(|h| h.address.clone()).unwrap_or_else(|| address.clone()),
+                            connected: live.is_some(),
+                            screen_width: live.map(|h| h.screen_width).unwrap_or(0),
+                            screen_height: live.map(|h| h.screen_height).unwrap_or(0),
                         };
 
                         // Remove stale entries for the same hostname with a different machine_id

@@ -135,11 +135,16 @@ impl DiscoveryService {
                             continue;
                         }
 
+                        // The display name comes only from the TXT record. A
+                        // partial resolution can lack it; falling back to the mDNS
+                        // host name (`openkb-<id>.local`) then relabelled a known
+                        // machine in every window. Empty means "keep the name we
+                        // know" — the coordinator decides.
                         let peer_hostname = info
                             .get_properties()
                             .get("hostname")
                             .map(|v| v.val_str().to_string())
-                            .unwrap_or_else(|| info.get_hostname().trim_end_matches('.').to_string());
+                            .unwrap_or_default();
 
                         let peer = DiscoveredPeer {
                             machine_id: peer_machine_id,

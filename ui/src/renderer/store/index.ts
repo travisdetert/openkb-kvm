@@ -27,6 +27,9 @@ interface AppState {
   // Discovered and connected peers.
   peers: Map<string, PeerInfo>;
   addPeer: (peer: PeerInfo) => void;
+  /** A peer seen by discovery: updates where it is reachable, never downgrades
+   *  what the connection established (connected, screen size, name). */
+  notePeerDiscovered: (peer: PeerInfo) => void;
   removePeer: (machineId: string) => void;
   updatePeer: (machineId: string, update: Partial<PeerInfo>) => void;
   setPeers: (peers: PeerInfo[]) => void;
@@ -94,6 +97,25 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => {
       const peers = new Map(state.peers);
       peers.set(peer.machine_id, peer);
+      return { peers };
+    }),
+  notePeerDiscovered: (peer) =>
+    set((state) => {
+      const peers = new Map(state.peers);
+      const known = peers.get(peer.machine_id);
+      peers.set(
+        peer.machine_id,
+        known
+          ? {
+              ...known,
+              address: peer.address || known.address,
+              hostname: peer.hostname || known.hostname,
+              connected: known.connected || peer.connected,
+              screen_width: peer.screen_width || known.screen_width,
+              screen_height: peer.screen_height || known.screen_height,
+            }
+          : peer,
+      );
       return { peers };
     }),
   removePeer: (machineId) =>
