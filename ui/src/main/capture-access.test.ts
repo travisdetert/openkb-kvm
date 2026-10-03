@@ -27,7 +27,7 @@ describe('input-capture access cues', () => {
   });
 
   it('on macOS, every missing-access state points at System Settings', () => {
-    expect(noticeFor('waiting', 'darwin')?.body).toMatch(/Accessibility and Input Monitoring/);
+    expect(noticeFor('waiting', 'darwin')?.body).toMatch(/under Accessibility/);
     expect(noticeFor('waiting', 'darwin')?.onClick).toBe('ask');
     expect(trayLineFor('waiting', 'darwin')?.action).toBe('ask');
     expect(noticeFor('granted', 'darwin')).toBeNull();

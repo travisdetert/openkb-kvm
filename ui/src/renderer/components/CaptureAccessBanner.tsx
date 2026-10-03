@@ -18,8 +18,7 @@ export function CaptureAccessBanner() {
       <div className="capture-banner waiting" role="alert">
         <p>
           <strong>Allow OpenKB-KVM to use this Mac's keyboard and mouse.</strong> Turn OpenKB-KVM on
-          under <em>Accessibility</em> and <em>Input Monitoring</em> in System Settings. It starts
-          working as soon as both are on.
+          under <em>Accessibility</em> in System Settings. It starts working as soon as it is on.
         </p>
         <button className="btn btn-sm btn-primary" onClick={askAgain}>
           Open System Settings

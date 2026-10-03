@@ -24,7 +24,7 @@ export function noticeFor(
       ? null
       : {
           title: 'Allow OpenKB-KVM to use the keyboard and mouse',
-          body: 'Turn OpenKB-KVM on in System Settings (Accessibility and Input Monitoring). Click to open it.',
+          body: 'Turn OpenKB-KVM on under Accessibility in System Settings. Click to open it.',
           onClick: 'ask',
         };
   }
@@ -52,7 +52,7 @@ export function trayLineFor(
   platform: NodeJS.Platform = process.platform,
 ): { label: string; action: 'ask' | null } | null {
   if (platform === 'darwin') {
-    return state === 'granted' ? null : { label: '⚠ Allow Accessibility & Input Monitoring…', action: 'ask' };
+    return state === 'granted' ? null : { label: '⚠ Allow Accessibility…', action: 'ask' };
   }
   switch (state) {
     case 'waiting':

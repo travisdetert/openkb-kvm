@@ -177,6 +177,8 @@ impl PlatformAdapter for MacOSAdapter {
     /// Open the System Settings pane for the first permission still missing
     /// (fixed URLs, no user input).
     fn request_capture_access(&self) {
+        // Accessibility alone lets the event tap start (ADR 0037); Input
+        // Monitoring only if Accessibility is already on and it still waits.
         let (post, _listen) = crate::input::macos::input_access();
         let pane = if post { "Privacy_ListenEvent" } else { "Privacy_Accessibility" };
         let _ = std::process::Command::new("open")

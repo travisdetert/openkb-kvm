@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, systemPreferences } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { IpcBridge } from './ipc-bridge';
@@ -117,7 +117,11 @@ function createWindow() {
     if (event?.type === 'CaptureAccess') {
       const state = event.payload?.state as CaptureAccess;
       if (['granted', 'waiting', 'declined', 'unavailable'].includes(state)) {
-        const ask = () => ipcBridge?.send({ type: 'RequestCaptureAccess' });
+        const ask = () => {
+          promptAccessibility();
+          ipcBridge?.send({ type: 'RequestCaptureAccess' });
+        };
+        if (state === 'waiting') promptAccessibilitySoon();
         setCaptureAccess(state, {
           show: () => mainWindow && showWindow(mainWindow),
           ask,
@@ -274,4 +278,27 @@ app.on('activate', () => {
     createWindow();
   }
 });
+}
+
+// macOS: list the app under Accessibility and show the system's own dialog, so
+// the user only flips a switch (ADR 0037). Asked by the app — the process with
+// the window, which macOS attributes the request to reliably; the daemon's own
+// request after clearing a stale entry did not register on macOS 15. A grant
+// covers the daemon too (macOS attributes it to the app that launched it), and
+// Accessibility alone is enough for the event tap.
+function promptAccessibility(): void {
+  if (process.platform !== 'darwin') return;
+  if (!systemPreferences.isTrustedAccessibilityClient(false)) {
+    console.log('[main] asking macOS to list OpenKB-KVM under Accessibility');
+    systemPreferences.isTrustedAccessibilityClient(true);
+  }
+}
+
+let accessibilityPrompted = false;
+// Once per launch, a moment after the daemon reports waiting: the daemon
+// clears a stale entry at startup, and that must not erase this new one.
+function promptAccessibilitySoon(): void {
+  if (accessibilityPrompted || process.platform !== 'darwin') return;
+  accessibilityPrompted = true;
+  setTimeout(promptAccessibility, 1500);
 }
