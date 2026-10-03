@@ -1,5 +1,13 @@
 # Security Posture — OpenKB-KVM
 
+> **Known open issues (2026-10-03): v0.2.1 is not safe on an untrusted network.**
+> The TLS handshake does not verify that a peer holds the private key for its
+> certificate, so any LAN host can impersonate a paired machine (Critical). The
+> packaged app also loads any page named in `VITE_DEV_SERVER_URL` (High). Where
+> this file and docs/security.md describe identity as bound to the TLS session,
+> that is the intent, not yet the fact. Findings, threat model and fix order:
+> [docs/security/pre-production-plan.md](docs/security/pre-production-plan.md).
+
 OpenKB-KVM captures and injects keyboard/mouse input and moves it, the clipboard,
 and files between machines over the LAN. That makes it a high-trust tool: a flaw
 can let an unauthorized peer drive another machine's input. Security is a primary

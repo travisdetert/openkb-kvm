@@ -70,6 +70,10 @@ v1 is done when all of these are true.
   (2026-10-02) — macOS arm64/x64 signed + notarised, Linux .deb/.AppImage,
   built locally with `scripts/release-local.sh` (ADR 0033; GitHub Actions
   minutes ran out). No Windows build.
+- **Security (2026-10-03):** pre-production review found a Critical (TLS
+  handshake signatures unverified, so peers can be impersonated) and a High
+  (the packaged app honours `VITE_DEV_SERVER_URL`). Plan and exit criteria:
+  `docs/security/pre-production-plan.md`. Phase 0 → v0.2.2.
 - **Next:** install v0.2.1 on a fresh machine of each OS (the last DoD item);
   decide framework's install (repo build vs `.deb`).
 - **Known limits:** GNOME asks to Allow input capture on every app start
@@ -77,6 +81,15 @@ v1 is done when all of these are true.
   blocking clipboard sync between the Macs — turning Handoff off is advised.
 
 ## Backlog
+
+**Touchscreen on framework — backlogged (owner, 2026-10-03).** framework's screen is a
+touchscreen. A touch on it is *local input*: while another machine drives framework, a
+touch should reclaim focus exactly as a key press or a mouse move does
+(`docs/focus-and-input.md`, reclaim; Linux capture is libevdev in
+`daemon/src/input/linux.rs`, which watches keyboard and pointer devices, not touch).
+Touch is never forwarded to another machine. openkb-desktop's side (a touch mode for the
+app on framework) is its BACKLOG 166.
+
 
 **Roles in the layout document — decided, not started (owner, 2026-10-01).** The layout
 document (ADR 0028) gains `roles: address → [role]` beside `positions`, where the address
