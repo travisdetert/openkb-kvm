@@ -77,8 +77,9 @@ flowchart TD
 **Touching an edge is not crossing it.** Crossing hands this machine's own
 keyboard and mouse to another one — from the seat, the controls stop working —
 so it has to be meant. After the pointer reaches an edge that has a neighbour,
-it must keep being pushed outward (`screen/push.rs`): 80 px of raw motion, over
-at least 150 ms, and still moving when it crosses. The OS pins the pointer at
+it must keep being pushed outward (`screen/push.rs`): 50 px of raw motion, over
+at least 100 ms, and still moving (within 30 ms) when it crosses — shortened
+from 80 px / 150 ms / 60 ms on 2026-10-02 ([ADR 0034](adr/0034-quicker-push-through.md)). The OS pins the pointer at
 the edge but keeps reporting motion, which is what is counted. A flick up to a
 Mac's menu bar, resting against an edge, or sliding along one never crosses;
 before this, with studio arranged above macbook2019, reaching macbook2019's
@@ -100,7 +101,7 @@ edge no longer bounces straight back.
 | `DEADZONE_PX` | 5 px | Cursor must be within 5px of edge to trigger |
 | Edge poll interval | 16 ms | ~60 Hz cursor position polling |
 | Edge debounce | 250 ms | Minimum time between consecutive edge transitions |
-| `PUSH_DISTANCE` / `PUSH_DWELL` | 80 px / 150 ms | Push-through needed to cross out of this machine (`screen/push.rs`) |
+| `PUSH_DISTANCE` / `PUSH_DWELL` / `STILL_PUSHING` | 50 px / 100 ms / 30 ms | Push-through needed to cross out of this machine (`screen/push.rs`, ADR 0034) |
 | Early exit margin | 55 px | Skip detection if cursor is far from any edge |
 
 ### EdgeHit Result

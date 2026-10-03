@@ -19,16 +19,21 @@ use std::time::{Duration, Instant};
 
 use super::edge::ScreenEdge;
 
-/// Outward travel needed after reaching the edge, in points.
-const PUSH_DISTANCE: i32 = 80;
+/// Outward travel needed after reaching the edge, in points. 80 until
+/// 2026-10-02, when the owner asked for crossings to feel more natural.
+const PUSH_DISTANCE: i32 = 50;
 
 /// The pointer must have been against the edge at least this long. A flick to
-/// the menu bar decelerates into the edge for well under this.
-const PUSH_DWELL: Duration = Duration::from_millis(150);
+/// the menu bar decelerates into the edge for well under this. (150 ms until
+/// 2026-10-02.)
+const PUSH_DWELL: Duration = Duration::from_millis(100);
 
 /// The push must still be going: outward motion within this long of the
-/// crossing. Resting against the edge after a hard flick never crosses.
-const STILL_PUSHING: Duration = Duration::from_millis(60);
+/// crossing. Resting against the edge after a hard flick never crosses. Tighter
+/// than the dwell's slack: a flick that stops at 56 ms must not still count as
+/// pushing when the 100 ms dwell is up, while a real push reports motion every
+/// ~8 ms. (60 ms until 2026-10-02, with a 150 ms dwell.)
+const STILL_PUSHING: Duration = Duration::from_millis(30);
 
 /// A pause in outward motion this long starts the push over.
 const PUSH_IDLE_RESET: Duration = Duration::from_millis(250);
@@ -128,8 +133,8 @@ mod tests {
     fn a_deliberate_push_crosses() {
         let mut p = EdgePush::new();
         let crossed = push(&mut p, ScreenEdge::Top, Instant::now(), 60, 10);
-        // 150 ms of dwell at 8 ms a frame, and 80 px at 10 px a frame.
-        assert!(matches!(crossed, Some(f) if (18..=20).contains(&f)), "{crossed:?}");
+        // 100 ms of dwell at 8 ms a frame (frame 13), and 50 px at 10 px a frame.
+        assert!(matches!(crossed, Some(f) if (12..=14).contains(&f)), "{crossed:?}");
     }
 
     #[test]
@@ -168,15 +173,31 @@ mod tests {
         assert!(!p.at_edge(None, t0 + ms(90)));
         // Back at the edge: the earlier push no longer counts.
         let again = push(&mut p, ScreenEdge::Top, t0 + ms(100), 60, 10);
-        assert!(matches!(again, Some(f) if f >= 18), "{again:?}");
+        assert!(matches!(again, Some(f) if f >= 12), "{again:?}");
+    }
+
+    #[test]
+    fn a_flick_that_stops_just_before_the_dwell_does_not_cross() {
+        // The menu-bar case at the new timings: the flick's last outward motion
+        // is 44 ms before the dwell completes — longer than STILL_PUSHING.
+        let mut p = EdgePush::new();
+        let t0 = Instant::now();
+        assert!(!p.at_edge(Some(ScreenEdge::Top), t0));
+        for (i, dy) in [-60, -40, -25, -15, -8, -4, -2, -1].iter().enumerate() {
+            let now = t0 + ms(8 * i as u64);
+            p.feed(0, *dy, now);
+        }
+        for f in 8..40 {
+            assert!(!p.at_edge(Some(ScreenEdge::Top), t0 + ms(8 * f)), "crossed at {} ms", 8 * f);
+        }
     }
 
     #[test]
     fn a_slow_push_crosses_once_it_covers_the_distance() {
         let mut p = EdgePush::new();
         let crossed = push(&mut p, ScreenEdge::Right, Instant::now(), 100, 2);
-        // 2 px a frame: 80 px takes 40 frames.
-        assert!(matches!(crossed, Some(f) if (40..=42).contains(&f)), "{crossed:?}");
+        // 2 px a frame: 50 px takes 25 frames.
+        assert!(matches!(crossed, Some(f) if (25..=27).contains(&f)), "{crossed:?}");
     }
 }
 
