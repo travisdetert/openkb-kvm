@@ -75,6 +75,15 @@ v1 is done when all of these are true.
 
 ## Backlog
 
+**Roles in the layout document — decided, not started (owner, 2026-10-01).** The layout
+document (ADR 0028) gains `roles: address → [role]` beside `positions`, where the address
+is a machine id or `machine/monitor key`. Roles say what each machine and screen is *for*
+(media, messages, terminal, preview…). openkb-desktop's Workstations routes what is
+opened to the screen whose role matches. One map of the desk:
+`openkb-claude-harness/docs/adr/0010-one-desk-document-holds-layout-and-roles.md`. A role
+edit is a new whole-document version, like a move. Gets its own ADR here, extending 0028,
+when the field lands; older peers must tolerate the new field.
+
 **Windows — low priority (owner, 2026-10-01).** It compiles and CI packages it,
 but it has never run on hardware, and there is no Windows machine on the desk.
 Parked until there is one:
