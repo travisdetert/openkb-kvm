@@ -558,22 +558,56 @@ pub fn tap_ready() -> bool {
 /// prompt the first time and adds the app to its list in System Settings, so the
 /// user only has to turn a switch on. Attributed to the app that launched us.
 fn request_input_access() {
-    extern "C" {
-        fn CGPreflightPostEventAccess() -> bool;
-        fn CGRequestPostEventAccess() -> bool;
-        fn CGPreflightListenEventAccess() -> bool;
-        fn CGRequestListenEventAccess() -> bool;
-    }
+    let (post, listen) = input_access();
+    // macOS prompts only an app with no entry in the list. An entry left by an
+    // earlier signature of this app looks switched on, matches nothing, and
+    // silently swallows the request: no prompt, and a connected-looking app
+    // that never crosses (v0.2.1, 2026-10-03). Clear this app's entry for
+    // just the missing permission — a working grant is never touched — so the
+    // request below shows the system dialog, whose button opens the right pane
+    // with the app already listed (ADR 0035).
     unsafe {
-        if !CGPreflightPostEventAccess() {
+        if !post {
+            reset_tcc(&["Accessibility", "PostEvent"]);
             info!("Requesting Accessibility (post events) permission");
-            CGRequestPostEventAccess();
+            ffi_access::CGRequestPostEventAccess();
         }
-        if !CGPreflightListenEventAccess() {
+        if !listen {
+            reset_tcc(&["ListenEvent"]);
             info!("Requesting Input Monitoring (listen events) permission");
-            CGRequestListenEventAccess();
+            ffi_access::CGRequestListenEventAccess();
         }
     }
+}
+
+/// This app's bundle identifier, as macOS's privacy database knows it.
+const BUNDLE_ID: &str = "com.openkb.kvm";
+
+/// Forget this app's privacy decisions for `services` (tccutil, fixed
+/// arguments). Only for permissions this app does not hold.
+fn reset_tcc(services: &[&str]) {
+    for service in services {
+        match std::process::Command::new("/usr/bin/tccutil").args(["reset", service, BUNDLE_ID]).output() {
+            Ok(out) if out.status.success() => info!("Cleared any stale {} entry for {}", service, BUNDLE_ID),
+            Ok(out) => debug!("tccutil reset {}: {}", service, String::from_utf8_lossy(&out.stderr).trim()),
+            Err(e) => debug!("tccutil unavailable: {}", e),
+        }
+    }
+}
+
+mod ffi_access {
+    extern "C" {
+        pub fn CGPreflightPostEventAccess() -> bool;
+        pub fn CGRequestPostEventAccess() -> bool;
+        pub fn CGPreflightListenEventAccess() -> bool;
+        pub fn CGRequestListenEventAccess() -> bool;
+    }
+}
+
+/// Which input permissions this app holds: (Accessibility / posting events,
+/// Input Monitoring / listening to events).
+pub fn input_access() -> (bool, bool) {
+    unsafe { (ffi_access::CGPreflightPostEventAccess(), ffi_access::CGPreflightListenEventAccess()) }
 }
 
 fn run_event_tap(

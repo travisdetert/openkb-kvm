@@ -174,11 +174,13 @@ impl PlatformAdapter for MacOSAdapter {
         }
     }
 
-    /// macOS asks once per app; after that only System Settings can grant it.
-    /// Open the pane (fixed URL, no user input).
+    /// Open the System Settings pane for the first permission still missing
+    /// (fixed URLs, no user input).
     fn request_capture_access(&self) {
+        let (post, _listen) = crate::input::macos::input_access();
+        let pane = if post { "Privacy_ListenEvent" } else { "Privacy_Accessibility" };
         let _ = std::process::Command::new("open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}"))
             .spawn();
     }
 
