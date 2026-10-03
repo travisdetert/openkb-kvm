@@ -122,10 +122,7 @@ fn kill_pid(pid: i32) {
 
 fn write_pid_file() {
     let pid_path = pid_file_path();
-    if let Some(parent) = pid_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(&pid_path, std::process::id().to_string());
+    let _ = config::write_private(&pid_path, std::process::id().to_string().as_bytes());
 }
 
 fn remove_pid_file() {
@@ -417,10 +414,16 @@ async fn main() -> Result<()> {
     kill_previous_instance();
     write_pid_file();
 
+    // `info` by default. Anything carrying a key — what was typed — logs under
+    // its own target, `openkb_keys`, outside this crate's namespace, so no
+    // `openkb_kvm_daemon=debug` turns it on by accident: only an explicit
+    // RUST_LOG=openkb_keys=debug does. A debug default used to write every
+    // keystroke, passwords included, to the log of a hand-started daemon
+    // (docs/security/pre-production-plan.md, M13; tests/no_keystroke_logs.rs).
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "openkb_kvm_daemon=debug,info".into()),
+                .unwrap_or_else(|_| "info".into()),
         )
         .init();
 
@@ -1380,13 +1383,13 @@ async fn main() -> Result<()> {
                                 }
                                 match input_event {
                                     InputEvent::KeyDown { keycode, .. } => {
-                                        debug!("Injecting KeyDown(keycode={}) from {}", keycode, machine_id);
+                                        debug!(target: "openkb_keys", "Injecting KeyDown(keycode={}) from {}", keycode, machine_id);
                                     }
                                     InputEvent::KeyUp { keycode, .. } => {
-                                        debug!("Injecting KeyUp(keycode={}) from {}", keycode, machine_id);
+                                        debug!(target: "openkb_keys", "Injecting KeyUp(keycode={}) from {}", keycode, machine_id);
                                     }
                                     InputEvent::ModifierChange { modifiers } => {
-                                        debug!("Injecting ModifierChange({:?}) from {}", modifiers, machine_id);
+                                        debug!(target: "openkb_keys", "Injecting ModifierChange({:?}) from {}", modifiers, machine_id);
                                     }
                                     _ => {}
                                 }
@@ -2104,13 +2107,13 @@ async fn main() -> Result<()> {
                                 if let Some(handle) = connections.get(target_id) {
                                     match &input_event {
                                         InputEvent::KeyDown { keycode, .. } => {
-                                            debug!("Forwarding KeyDown(keycode={}) to {}", keycode, target_id);
+                                            debug!(target: "openkb_keys", "Forwarding KeyDown(keycode={}) to {}", keycode, target_id);
                                         }
                                         InputEvent::KeyUp { keycode, .. } => {
-                                            debug!("Forwarding KeyUp(keycode={}) to {}", keycode, target_id);
+                                            debug!(target: "openkb_keys", "Forwarding KeyUp(keycode={}) to {}", keycode, target_id);
                                         }
                                         InputEvent::ModifierChange { modifiers } => {
-                                            debug!("Forwarding ModifierChange({:?}) to {}", modifiers, target_id);
+                                            debug!(target: "openkb_keys", "Forwarding ModifierChange({:?}) to {}", modifiers, target_id);
                                         }
                                         _ => {}
                                     }

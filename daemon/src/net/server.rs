@@ -46,16 +46,18 @@ impl ClientCertVerifier for AcceptAnyClientCert {
         _cert: &CertificateDer<'_>,
         _dss: &DigitallySignedStruct,
     ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
+        Err(crate::security::cert::refuse_tls12())
     }
 
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        Ok(HandshakeSignatureValid::assertion())
+        // The certificate is accepted without a CA (TOFU), but the peer must
+        // prove it holds the certificate's private key.
+        crate::security::cert::verify_possession(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -91,7 +93,7 @@ impl PeerServer {
         let certs = parse_certs(&cert_pem)?;
         let key = parse_key(&key_pem)?;
 
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
             .with_client_cert_verifier(Arc::new(AcceptAnyClientCert))
             .with_single_cert(certs, key)?;
 

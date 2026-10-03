@@ -138,11 +138,8 @@ impl Config {
     /// Save config to the standard path.
     pub fn save(&self) -> Result<()> {
         let path = config_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let content = toml::to_string_pretty(self)?;
-        std::fs::write(&path, content)?;
+        write_private(&path, content.as_bytes())?;
         Ok(())
     }
 }
@@ -158,6 +155,68 @@ impl Config {
 ///
 /// Note the platform default is **not** `~/.config` everywhere: on macOS
 /// `dirs::config_dir()` is `~/Library/Application Support`.
+/// Write a file private to this user: created 0600 beside its destination,
+/// then renamed over it, so the content is never readable by others, not even
+/// briefly. The config directory holds the TLS private key — this machine's
+/// identity to its peers — so nothing in it may be world-readable
+/// (docs/security/pre-production-plan.md, M1).
+pub fn write_private(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        create_private_dir(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Create `dir` (and parents) if needed; the leaf is made 0700.
+pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Make `dir` 0700 and every file in it 0600 — repairs installs from before
+/// 2026-10-03, whose key.pem was written world-readable. Returns how many
+/// files were tightened.
+pub fn secure_dir(dir: &std::path::Path) -> std::io::Result<usize> {
+    create_private_dir(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut tightened = 0;
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_file() && meta.permissions().mode() & 0o077 != 0 {
+                std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o600))?;
+                tightened += 1;
+            }
+        }
+        Ok(tightened)
+    }
+    // Windows: the profile directory's ACL already limits it to the user.
+    #[cfg(not(unix))]
+    Ok(0)
+}
+
 pub fn config_dir() -> PathBuf {
     CONFIG_DIR
         .get_or_init(|| {
@@ -218,6 +277,50 @@ fn default_socket_path() -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    fn mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// M1: the TLS key and its neighbours are created private to the user.
+    #[cfg(unix)]
+    #[test]
+    fn write_private_creates_owner_only_files_and_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("openkb-kvm");
+        let key = dir.join("key.pem");
+        write_private(&key, b"secret").unwrap();
+        assert_eq!(std::fs::read(&key).unwrap(), b"secret");
+        assert_eq!(mode(&key), 0o600);
+        assert_eq!(mode(&dir), 0o700);
+        // Overwriting keeps it private and leaves no temp file behind.
+        write_private(&key, b"rotated").unwrap();
+        assert_eq!(mode(&key), 0o600);
+        assert!(!dir.join("key.pem.tmp").exists());
+    }
+
+    /// M1: installs from before the fix had key.pem 0644 in a 0755 directory.
+    #[cfg(unix)]
+    #[test]
+    fn secure_dir_repairs_world_readable_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("openkb-kvm");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for name in ["key.pem", "known_peers.toml"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert_eq!(secure_dir(&dir).unwrap(), 2);
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("key.pem")), 0o600);
+        assert_eq!(mode(&dir.join("known_peers.toml")), 0o600);
+        assert_eq!(secure_dir(&dir).unwrap(), 0, "already private");
+    }
+
     use super::*;
     use crate::screen::arrangement::{ScreenArrangement, ScreenPosition};
     use std::collections::HashMap;

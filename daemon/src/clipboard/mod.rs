@@ -207,6 +207,11 @@ impl ClipboardManager {
 }
 
 fn write_content(clipboard: &mut arboard::Clipboard, content: &ClipboardContent) -> Result<()> {
+    if content.is_clear() {
+        // A peer's clipboard was cleared (or turned concealed): drop what it
+        // shared with us.
+        return clipboard.clear().map_err(|e| anyhow::anyhow!("Clipboard clear error: {}", e));
+    }
     match content {
         ClipboardContent::Text(text) => clipboard
             .set_text(text.to_owned())
@@ -464,7 +469,8 @@ impl WatchState {
     /// Returns false when the receiving channel has closed and the watcher
     /// should stop.
     fn poll_once(&mut self, emit: bool) -> bool {
-        let content = match read_current(&mut self.clipboard) {
+        let clipboard = &mut self.clipboard;
+        let content = match to_share(marker(), || read_current(clipboard)) {
             Some(c) => c,
             None => return true,
         };
@@ -474,6 +480,13 @@ impl WatchState {
             return true;
         }
         self.last_hash = content_hash;
+
+        if content.is_clear() {
+            // Nothing to bring a new peer up to date with; peers that have
+            // what we last shared are told to drop it (below).
+            *self.last.lock().unwrap() = None;
+            self.shared_hash.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
 
         if self.suppressor.take_echo(&content, content_hash) {
             crate::timing::mark("clipboard_echo_suppressed", format_args!("bytes={} hash={:x}", content.byte_len(), content_hash));
@@ -545,6 +558,201 @@ fn read_text(clipboard: &mut arboard::Clipboard) -> Option<ClipboardContent> {
     match clipboard.get_text() {
         Ok(text) if !text.is_empty() => Some(ClipboardContent::Text(text)),
         _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Concealed and empty clipboards (docs/security/pre-production-plan.md, H4)
+// ---------------------------------------------------------------------------
+
+/// What the clipboard holds, decided before its content is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Marker {
+    Normal,
+    /// Nothing on the clipboard — e.g. a password manager clearing it.
+    Empty,
+    /// Content its owner marked as not to be shared or recorded: a password
+    /// manager's copy (macOS `org.nspasteboard.ConcealedType`/`TransientType`,
+    /// Windows `ExcludeClipboardContentFromMonitorProcessing`, X11
+    /// `x-kde-passwordManagerHint`).
+    Concealed,
+}
+
+/// What to send peers for the clipboard's current state, or None to send
+/// nothing. A concealed clipboard is never read at all; it and an empty one
+/// become a clear, so that what we shared earlier does not outlive its
+/// source on every peer. Until 2026-10-03 passwords went to every paired
+/// peer and stayed there after the password manager cleared them. Pure.
+pub(crate) fn to_share(marker: Marker, read: impl FnOnce() -> Option<ClipboardContent>) -> Option<ClipboardContent> {
+    match marker {
+        Marker::Concealed => {
+            debug!("Clipboard content is marked concealed (password manager); not sharing it");
+            Some(ClipboardContent::clear())
+        }
+        Marker::Empty => Some(ClipboardContent::clear()),
+        Marker::Normal => read(),
+    }
+}
+
+/// macOS: the general pasteboard's declared types.
+#[cfg(target_os = "macos")]
+fn marker() -> Marker {
+    use std::ffi::c_void;
+    type Id = *mut c_void;
+    type Sel = *mut c_void;
+    extern "C" {
+        fn objc_getClass(name: *const u8) -> Id;
+        fn sel_registerName(name: *const u8) -> Sel;
+        // Declared exactly as watch_loop declares it (one symbol, one
+        // signature); only its address is used, cast to exact types below.
+        fn objc_msgSend(receiver: *mut c_void, sel: *mut c_void, ...) -> isize;
+        fn objc_autoreleasePoolPush() -> *mut c_void;
+        fn objc_autoreleasePoolPop(pool: *mut c_void);
+    }
+    // objc_msgSend must be called through its exact signature: passing
+    // arguments through a variadic declaration is wrong on Apple Silicon.
+    type Send0 = unsafe extern "C" fn(Id, Sel) -> Id;
+    type SendCount = unsafe extern "C" fn(Id, Sel) -> usize;
+    type SendStr = unsafe extern "C" fn(Id, Sel, *const u8) -> Id;
+    type SendBool = unsafe extern "C" fn(Id, Sel, Id) -> u8;
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let msg = objc_msgSend as *const ();
+        let send0: Send0 = std::mem::transmute(msg);
+        let send_count: SendCount = std::mem::transmute(msg);
+        let send_str: SendStr = std::mem::transmute(msg);
+        let send_bool: SendBool = std::mem::transmute(msg);
+
+        let pasteboard = send0(objc_getClass(c"NSPasteboard".as_ptr().cast()), sel_registerName(c"generalPasteboard".as_ptr().cast()));
+        let types = send0(pasteboard, sel_registerName(c"types".as_ptr().cast()));
+        let result = if types.is_null() || send_count(types, sel_registerName(c"count".as_ptr().cast())) == 0 {
+            Marker::Empty
+        } else {
+            let ns_string = objc_getClass(c"NSString".as_ptr().cast());
+            let from_utf8 = sel_registerName(c"stringWithUTF8String:".as_ptr().cast());
+            let contains = sel_registerName(c"containsObject:".as_ptr().cast());
+            let concealed = [c"org.nspasteboard.ConcealedType", c"org.nspasteboard.TransientType"]
+                .iter()
+                .any(|name| send_bool(types, contains, send_str(ns_string, from_utf8, name.as_ptr().cast())) != 0);
+            if concealed {
+                Marker::Concealed
+            } else {
+                Marker::Normal
+            }
+        };
+        objc_autoreleasePoolPop(pool);
+        result
+    }
+}
+
+/// Windows: the registered exclusion format, and the format count.
+#[cfg(target_os = "windows")]
+fn marker() -> Marker {
+    use windows::core::w;
+    use windows::Win32::System::DataExchange::{CountClipboardFormats, IsClipboardFormatAvailable, RegisterClipboardFormatW};
+    unsafe {
+        if CountClipboardFormats() == 0 {
+            return Marker::Empty;
+        }
+        let exclude = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+        if exclude != 0 && IsClipboardFormatAvailable(exclude).is_ok() {
+            return Marker::Concealed;
+        }
+    }
+    Marker::Normal
+}
+
+/// Linux/X11: the CLIPBOARD selection's owner and its TARGETS.
+#[cfg(target_os = "linux")]
+fn marker() -> Marker {
+    use std::cell::RefCell;
+    thread_local! {
+        static PROBE: RefCell<Option<x11_probe::Probe>> = const { RefCell::new(None) };
+    }
+    PROBE.with(|probe| {
+        let mut probe = probe.borrow_mut();
+        if probe.is_none() {
+            *probe = x11_probe::Probe::new().ok();
+        }
+        match probe.as_ref().map(|p| p.marker()) {
+            Some(Ok(m)) => m,
+            Some(Err(e)) => {
+                debug!("Clipboard TARGETS probe failed ({}); reconnecting next time", e);
+                *probe = None;
+                Marker::Normal
+            }
+            None => Marker::Normal,
+        }
+    })
+}
+
+#[cfg(target_os = "linux")]
+mod x11_probe {
+    use super::Marker;
+    use std::time::{Duration, Instant};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{
+        Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, WindowClass,
+    };
+    use x11rb::protocol::Event;
+    use x11rb::rust_connection::RustConnection;
+    use x11rb::CURRENT_TIME;
+
+    pub struct Probe {
+        conn: RustConnection,
+        window: u32,
+        clipboard: Atom,
+        targets: Atom,
+        property: Atom,
+        hint: Atom,
+    }
+
+    impl Probe {
+        pub fn new() -> anyhow::Result<Self> {
+            let (conn, screen) = x11rb::connect(None)?;
+            let root = conn.setup().roots[screen].root;
+            let window = conn.generate_id()?;
+            conn.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0,
+                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE))?;
+            let atom = |name: &[u8]| -> anyhow::Result<Atom> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
+            let probe = Self {
+                clipboard: atom(b"CLIPBOARD")?,
+                targets: atom(b"TARGETS")?,
+                property: atom(b"OPENKB_TARGETS")?,
+                hint: atom(b"x-kde-passwordManagerHint")?,
+                conn,
+                window,
+            };
+            probe.conn.flush()?;
+            Ok(probe)
+        }
+
+        pub fn marker(&self) -> anyhow::Result<Marker> {
+            if self.conn.get_selection_owner(self.clipboard)?.reply()?.owner == x11rb::NONE {
+                return Ok(Marker::Empty);
+            }
+            self.conn.convert_selection(self.window, self.clipboard, self.targets, self.property, CURRENT_TIME)?;
+            self.conn.flush()?;
+            // The owner answers asynchronously; bound the wait so a stuck owner
+            // cannot stall the watcher.
+            let deadline = Instant::now() + Duration::from_millis(200);
+            loop {
+                match self.conn.poll_for_event()? {
+                    Some(Event::SelectionNotify(e)) if e.requestor == self.window => {
+                        if e.property == x11rb::NONE {
+                            return Ok(Marker::Normal);
+                        }
+                        break;
+                    }
+                    Some(_) => continue,
+                    None if Instant::now() > deadline => return Ok(Marker::Normal),
+                    None => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            let reply = self.conn.get_property(true, self.window, self.property, AtomEnum::ATOM, 0, 1024)?.reply()?;
+            let concealed = reply.value32().into_iter().flatten().any(|a| a == self.hint);
+            Ok(if concealed { Marker::Concealed } else { Marker::Normal })
+        }
     }
 }
 
@@ -689,6 +897,44 @@ fn polling_watch_loop(state: &mut WatchState) {
 
 #[cfg(test)]
 mod tests {
+
+    // -- Concealed and empty clipboards (H4) --
+
+    /// Prints what the real clipboard is marked as. Driven by hand: put a
+    /// concealed / plain / empty item on the clipboard, then run with
+    /// `--ignored --nocapture` (docs/security/pre-production-plan.md, H4).
+    #[test]
+    #[ignore]
+    fn live_marker() {
+        println!("LIVE_MARKER={:?}", marker());
+    }
+
+    #[test]
+    fn concealed_clipboard_is_never_read_and_clears_peers() {
+        let shared = to_share(Marker::Concealed, || panic!("a concealed clipboard must not even be read"));
+        assert!(shared.unwrap().is_clear());
+    }
+
+    #[test]
+    fn emptied_clipboard_clears_peers() {
+        let shared = to_share(Marker::Empty, || panic!("nothing to read"));
+        assert!(shared.unwrap().is_clear());
+    }
+
+    #[test]
+    fn normal_clipboard_is_read_and_shared() {
+        let shared = to_share(Marker::Normal, || Some(text("hello")));
+        assert!(matches!(shared, Some(ClipboardContent::Text(t)) if t == "hello"));
+        assert!(to_share(Marker::Normal, || None).is_none(), "unsupported content is not shared");
+    }
+
+    #[test]
+    fn a_clear_is_empty_text_on_the_wire() {
+        assert!(matches!(ClipboardContent::clear(), ClipboardContent::Text(t) if t.is_empty()));
+        assert!(!text("x").is_clear());
+        assert!(!image(vec![1]).is_clear());
+    }
+
     use super::*;
 
     fn text(s: &str) -> ClipboardContent {

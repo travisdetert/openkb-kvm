@@ -267,7 +267,7 @@ fn read_device_events(
                         };
                         let _ = tx.blocking_send(event);
                     } else {
-                        debug!("Unmapped evdev keycode: {}", evdev_code);
+                        debug!(target: "openkb_keys", "Unmapped evdev keycode: {}", evdev_code);
                     }
                 }
                 InputEventKind::RelAxis(axis) => {
@@ -571,7 +571,7 @@ impl InputInjector for LinuxInjector {
                     self.write_event(uinput_sys::EV_KEY as u16, evdev_code, 1)?;
                     self.syn()?;
                 } else {
-                    debug!("Unmapped macOS keycode for injection: {}", keycode);
+                    debug!(target: "openkb_keys", "Unmapped macOS keycode for injection: {}", keycode);
                 }
             }
             InputEvent::KeyUp { keycode, .. } => {
@@ -579,7 +579,7 @@ impl InputInjector for LinuxInjector {
                     self.write_event(uinput_sys::EV_KEY as u16, evdev_code, 0)?;
                     self.syn()?;
                 } else {
-                    debug!("Unmapped macOS keycode for injection: {}", keycode);
+                    debug!(target: "openkb_keys", "Unmapped macOS keycode for injection: {}", keycode);
                 }
             }
             InputEvent::MouseMove { dx, dy } => {

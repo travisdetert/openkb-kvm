@@ -75,7 +75,9 @@ pub enum PeerEvent {
         /// The peer's OS, so forwarded shortcuts can be translated to what that
         /// platform actually means by them (`input::translate`).
         peer_os: PeerOs,
-        /// The peer's self-reported TLS certificate fingerprint (TOFU identity).
+        /// Fingerprint of the certificate the peer presented and proved it holds
+        /// the key for in the TLS handshake (TOFU identity; ADR 0038) — not the
+        /// self-reported copy in its Hello.
         cert_fingerprint: String,
         framed: Framed<PeerStream, MessageCodec>,
         /// True if we initiated the connection (client), false if peer connected to us (server).

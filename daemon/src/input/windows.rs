@@ -336,7 +336,7 @@ impl InputInjector for WindowsInjector {
                     }
                 }
                 InputEvent::KeyDown { keycode, modifiers } => {
-                    debug!("Injecting Windows KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
+                    debug!(target: "openkb_keys", "Injecting Windows KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
                     
                     if let Some(vk) = macos_to_windows_vk(*keycode) {
                         // Set modifier states first
@@ -360,7 +360,7 @@ impl InputInjector for WindowsInjector {
                     }
                 }
                 InputEvent::KeyUp { keycode, modifiers } => {
-                    debug!("Injecting Windows KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
+                    debug!(target: "openkb_keys", "Injecting Windows KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
                     
                     if let Some(vk) = macos_to_windows_vk(*keycode) {
                         let input = INPUT {
@@ -380,7 +380,7 @@ impl InputInjector for WindowsInjector {
                     }
                 }
                 InputEvent::ModifierChange { modifiers } => {
-                    debug!("Injecting Windows ModifierChange: modifiers={:?}", modifiers);
+                    debug!(target: "openkb_keys", "Injecting Windows ModifierChange: modifiers={:?}", modifiers);
                     set_modifier_states(*modifiers)?;
                 }
                 InputEvent::MouseMove { dx, dy } => {
@@ -750,7 +750,7 @@ pub fn macos_to_windows_vk(macos: u16) -> Option<u16> {
         121 => Some(VK_NEXT.0 as u16),    // PageDown
         
         _ => {
-            debug!("Unmapped macOS keycode for Windows: {}", macos);
+            debug!(target: "openkb_keys", "Unmapped macOS keycode for Windows: {}", macos);
             None
         }
     }

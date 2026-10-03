@@ -1,6 +1,15 @@
 # Pre-production security plan
 
-Date: 2026-10-03 · Status: **plan, not started** · Applies to v0.2.1 and `main` at `3fab49d`
+Date: 2026-10-03 · Status: **Phase 0 done (v0.2.2); Phases 1–3 open** · Reviewed v0.2.1 / `main` at `3fab49d`
+
+| Phase 0 item | Finding | Status | How we know |
+|---|---|---|---|
+| 0.1 | C1 | **fixed** (ADR 0038) | tested: `tests/attack_cert_replay.rs` — both directions failed before, pass now |
+| 0.2 | H1 | **fixed** (ADR 0039) | tested: `ui/src/main/page-trust.test.ts` |
+| 0.3 | M1 | **fixed** | tested: `config::tests::write_private_*`, `secure_dir_repairs_world_readable_files` |
+| 0.4 | H4 | **fixed** (ADR 0040) | tested: `clipboard::tests::concealed_*`, `emptied_*`; live on a macOS pasteboard (`live_marker`); Windows/X11 compile-checked only |
+| 0.5 | M13, L (logs) | **fixed** | tested: `tests/no_keystroke_logs.rs` (shown to fail when a keystroke log is reintroduced) |
+| 0.6 | docs | **done** | docs/security.md, SECURITY.md corrected; reporting channel pending a public repo |
 
 > People treat tools like this as vulnerability vectors, and they are not wrong.
 > A software KVM is, by construction, a **keylogger plus remote control**. It sees

@@ -5,6 +5,7 @@ import { IpcBridge } from './ipc-bridge';
 import { isolatedDir, startDaemon, stopDaemon, stopDaemonSync } from './daemon-lifecycle';
 import { createTray, destroyTray, refreshTrayMenu, setTrayStatus, showWindow } from './tray';
 import { setCaptureAccess, trayLineFor, type CaptureAccess } from './capture-access';
+import { isAppPage, pageToLoad } from './page-trust';
 import { launchedAtLogin, loginItemSupported, setLoginItemEnabled } from './login-item';
 import { initFileLogging, attachRendererConsole } from './logger';
 import { initFlashOverlay, flash } from './flash-overlay';
@@ -64,13 +65,22 @@ function createWindow() {
   // Forward renderer console into the unified main-process log.
   attachRendererConsole(mainWindow.webContents);
 
-  if (process.env.VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
+  // The window shows the app's own page and nothing else (page-trust.ts, H1):
+  // the dev server only in a development run, no navigation, no new windows.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!isAppPage(url, appPage)) {
+      console.warn(`[main] blocked navigation to ${url}`);
+      event.preventDefault();
+    }
+  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  if (appPage.kind === 'url') {
+    mainWindow.loadURL(appPage.target);
     mainWindow.webContents.openDevTools();
   } else {
     // The BUILT page (vite build → dist/). ui/index.html is the Vite source,
     // whose script points at /src — loading it gave the packaged app a blank window.
-    mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
+    mainWindow.loadFile(appPage.target);
   }
 
   mainWindow.on('closed', () => {
@@ -150,8 +160,15 @@ function createWindow() {
   tray = createTray(mainWindow);
 }
 
-// Handle IPC from renderer to daemon.
-ipcMain.handle('daemon-request', async (_event, request) => {
+// The page the window may show; only it may use the daemon bridge.
+const appPage = pageToLoad(app.isPackaged, process.env.VITE_DEV_SERVER_URL, path.join(__dirname, '../../dist/index.html'));
+
+// Handle IPC from renderer to daemon — from the app's own page only.
+ipcMain.handle('daemon-request', async (event, request) => {
+  if (!isAppPage(event.senderFrame?.url, appPage)) {
+    console.warn(`[main] refused daemon request from ${event.senderFrame?.url ?? 'an unknown frame'}`);
+    return { error: 'Not allowed' };
+  }
   if (!ipcBridge) return { error: 'Not connected to daemon' };
   try {
     ipcBridge.send(request);
@@ -161,7 +178,8 @@ ipcMain.handle('daemon-request', async (_event, request) => {
   }
 });
 
-ipcMain.handle('daemon-status', () => {
+ipcMain.handle('daemon-status', (event) => {
+  if (!isAppPage(event.senderFrame?.url, appPage)) return { connected: false };
   return { connected: ipcBridge?.isConnected() ?? false };
 });
 

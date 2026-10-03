@@ -32,6 +32,18 @@ pub enum ClipboardContent {
     Image { png_data: Vec<u8>, width: u32, height: u32 },
 }
 
+impl ClipboardContent {
+    /// "Drop what I shared": sent when the sender's clipboard is emptied or
+    /// turns concealed. Encoded as empty text, so older peers apply it too.
+    pub fn clear() -> Self {
+        ClipboardContent::Text(String::new())
+    }
+
+    pub fn is_clear(&self) -> bool {
+        matches!(self, ClipboardContent::Text(t) if t.is_empty())
+    }
+}
+
 /// The shape of a chunked clipboard payload, sent up-front in `ClipboardBegin`
 /// so the receiver can reassemble raw bytes back into a `ClipboardContent`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

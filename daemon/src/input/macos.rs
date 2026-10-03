@@ -865,14 +865,14 @@ fn convert_event(
             let keycode =
                 event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
             let modifiers = extract_modifiers(event.get_flags());
-            debug!("Captured KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
+            debug!(target: "openkb_keys", "Captured KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
             Some(InputEvent::KeyDown { keycode, modifiers })
         }
         CGEventType::KeyUp => {
             let keycode =
                 event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
             let modifiers = extract_modifiers(event.get_flags());
-            debug!("Captured KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
+            debug!(target: "openkb_keys", "Captured KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
             Some(InputEvent::KeyUp { keycode, modifiers })
         }
         CGEventType::FlagsChanged => {
@@ -891,10 +891,10 @@ fn convert_event(
             let modifiers = extract_modifiers(flags);
             let pressed = is_modifier_pressed(keycode, flags);
             if pressed {
-                debug!("Captured FlagsChanged as KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
+                debug!(target: "openkb_keys", "Captured FlagsChanged as KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
                 Some(InputEvent::KeyDown { keycode, modifiers })
             } else {
-                debug!("Captured FlagsChanged as KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
+                debug!(target: "openkb_keys", "Captured FlagsChanged as KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
                 Some(InputEvent::KeyUp { keycode, modifiers })
             }
         },
@@ -1071,12 +1071,12 @@ impl InputInjector for MacOSInjector {
 
         match event {
             InputEvent::MediaKey { key, down } => {
-                debug!("Injecting media key {:?} down={}", key, down);
+                debug!(target: "openkb_keys", "Injecting media key {:?} down={}", key, down);
                 // SAFETY: Objective-C runtime calls with the exact signatures of the NSEvent methods.
                 unsafe { media_macos::post(*key, *down)? };
             }
             InputEvent::KeyDown { keycode, modifiers } => {
-                debug!("Injecting KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
+                debug!(target: "openkb_keys", "Injecting KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
                 let cg_event = CGEvent::new_keyboard_event(source, *keycode, true)
                     .map_err(|_| anyhow::anyhow!("Failed to create keyboard event"))?;
                 cg_event.set_type(injected_key_type(*keycode, true));
@@ -1087,7 +1087,7 @@ impl InputInjector for MacOSInjector {
                 cg_event.post(CGEventTapLocation::HID);
             }
             InputEvent::KeyUp { keycode, modifiers } => {
-                debug!("Injecting KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
+                debug!(target: "openkb_keys", "Injecting KeyUp: keycode={} modifiers={:?}", keycode, modifiers);
                 let cg_event = CGEvent::new_keyboard_event(source, *keycode, false)
                     .map_err(|_| anyhow::anyhow!("Failed to create keyboard event"))?;
                 cg_event.set_type(injected_key_type(*keycode, false));

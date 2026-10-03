@@ -1,6 +1,9 @@
 # Security
 
-OpenKB-KVM uses TLS 1.3 with self-signed Ed25519 certificates and a Trust-On-First-Use (TOFU) authentication model. All peer-to-peer traffic is encrypted.
+OpenKB-KVM uses TLS 1.3 (only — 1.2 is not compiled in) with self-signed
+Ed25519 certificates, mutual authentication, and a Trust-On-First-Use (TOFU)
+model. All peer-to-peer traffic is encrypted. Open findings and their order:
+[security/pre-production-plan.md](security/pre-production-plan.md).
 
 ## TLS Certificates
 
@@ -19,14 +22,18 @@ Each daemon generates a self-signed Ed25519 certificate on first run and reuses 
 
 ### Fingerprint
 
-The certificate fingerprint is a SHA-256 hash of the PEM-encoded certificate, formatted with colon-separated hex bytes:
+The certificate fingerprint is a SHA-256 hash of the certificate's DER bytes
+(identical to `openssl x509 -fingerprint -sha256`), formatted with
+colon-separated hex bytes:
 
 ```
 AA:BB:CC:DD:EE:FF:00:11:22:33:...
 ```
 
 This fingerprint is:
-- Included in `Hello`/`HelloAck` handshake messages
+- Taken from the certificate the peer **presented and proved it holds the key
+  for** in the TLS handshake — never from a self-reported field (the copy in
+  `Hello`/`HelloAck` is ignored for trust)
 - Displayed to the user during TOFU verification
 - Stored in `known_peers.toml` after trust is established
 
@@ -121,8 +128,8 @@ sequenceDiagram
         A->>A: Auto-trust, proceed with connection
 
     else Known peer, fingerprint changed
-        A->>UI: PeerAuthRequest (fingerprint mismatch warning)
-        Note over UI: User must re-verify
+        A->>UI: PeerAuthRequest (same dialog as a new device)
+        Note over UI: User must re-verify — no distinct "key changed"<br/>warning yet (plan H3)
     end
 ```
 
@@ -173,18 +180,29 @@ If the fingerprint has changed (e.g., the peer regenerated its certificate), `is
 
 ## TLS Configuration
 
+Both sides pin **TLS 1.3**, and both present a certificate (mutual TLS).
+
+### Proof of possession (ADR 0038)
+
+There is no CA, so neither side checks *who signed* a certificate (TOFU). Both
+**do** check the handshake signature (CertificateVerify) against the presented
+certificate — `security::cert::verify_possession`. That is what makes the
+fingerprint an identity: a certificate is public (every daemon hands its own to
+anyone who connects), and until 2026-10-03 this check was stubbed out on both
+sides, so any LAN host could replay a paired peer's certificate and be treated
+as that peer. `tests/attack_cert_replay.rs` plays that attacker in both
+directions and must be refused.
+
 ### Server Side
 
-- Uses `tokio_rustls::TlsAcceptor` with the local cert and key
-- Certificate chain: single self-signed cert
+- `tokio_rustls::TlsAcceptor` with the local cert and key; requires a client certificate (`AcceptAnyClientCert`: any issuer, proven possession)
 - Key parsing: tries PKCS8 first, falls back to any recognized private key format
 
 ### Client Side
 
-- Uses `tokio_rustls::TlsConnector` with a custom `AcceptAnyCertVerifier`
+- `tokio_rustls::TlsConnector` with `AcceptAnyCertVerifier` (any issuer, proven possession); presents our own certificate
 - Server name: `openkb-kvm.local`
-- TLS-level certificate verification is disabled — authentication happens at the application layer via TOFU
-- The cert fingerprint from the `Hello`/`HelloAck` message is checked against `known_peers.toml`
+- After the handshake, the fingerprint of the certificate the server presented is checked against `known_peers.toml`
 
 ## Control Socket (ADR 0025)
 
@@ -212,6 +230,12 @@ Out of scope: a same-user attacker who can rewrite the installed app bundle
 current-user-only DACL is set yet.
 
 ## File Paths
+
+Everything in the config directory is private to the user: the directory is
+0700 and every file 0600, written via `config::write_private` (create 0600,
+then rename) and repaired at startup by `config::secure_dir`. Until 2026-10-03
+`key.pem` was world-readable, so another local account could copy this
+machine's identity.
 
 | File | Purpose |
 |------|---------|

@@ -113,7 +113,7 @@ pub fn pending_restore() -> Option<f64> {
 
 pub fn remember_original(value: f64) {
     if pending_restore().is_none() {
-        let _ = std::fs::write(restore_path(), value.to_string());
+        let _ = crate::config::write_private(&restore_path(), value.to_string().as_bytes());
     }
 }
 

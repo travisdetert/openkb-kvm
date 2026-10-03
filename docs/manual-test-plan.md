@@ -53,7 +53,7 @@ Every machine writes one unified log, rotated at 5 MB to `openkb-kvm.log.1`
 which follows the file across a rotation:
 
 - macOS/Linux: `tail -F "$TMPDIR/openkb-kvm.log"` (macOS) or
-  `tail -F /tmp/openkb-kvm.log` (Linux).
+  `tail -F "$XDG_RUNTIME_DIR/openkb-kvm.log"` (Linux; `/tmp` only if that is unset).
 - Windows: `Get-Content -Wait $env:TEMP\openkb-kvm.log`
 
 The once-a-poll "Edge poll" status line is DEBUG; run the daemon with
@@ -275,6 +275,6 @@ machine:
 | Peers take minutes to reconnect after a restart | Should not happen any more: each address gets 3 s and the retry sweep re-dials every 10 s. The log line `Connect to … failed:` lists every address tried and why. |
 | Cursor jumps to a peer while still on a *second* monitor, or slides onto a second monitor instead of crossing | On macOS the KVM treats every display as one desktop (the union of their bounds), so only the desktop's outer edges cross — restart the app after adding or removing a display. The startup log line `Desktop: WxH at (x, y) across N display(s)` shows what it sees. |
 
-**Log locations:** macOS `"$TMPDIR/openkb-kvm.log"`, Linux `/tmp/openkb-kvm.log`,
+**Log locations** (all private to the user, 0600): macOS `"$TMPDIR/openkb-kvm.log"`, Linux `"$XDG_RUNTIME_DIR/openkb-kvm.log"`,
 Windows `%TEMP%\openkb-kvm.log` (plus `.log.1`, the previous 5 MB). Daemon-only logs also print to its stdout (dev:
 visible in the `scripts/dev.sh` terminal, tagged `[daemon]`).

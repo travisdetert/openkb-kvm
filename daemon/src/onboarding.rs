@@ -91,10 +91,17 @@ fn build_milestone(start: Instant, kind: &str, details: Option<String>) -> Miles
 fn append_to_disk(path: &Option<PathBuf>, m: &Milestone) {
     let Some(path) = path else { return };
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = crate::config::create_private_dir(parent);
     }
     let Ok(line) = serde_json::to_string(m) else { return };
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Ok(mut f) = options.open(path) {
         let _ = writeln!(f, "{}", line);
     }
 }

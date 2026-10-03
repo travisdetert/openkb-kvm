@@ -33,11 +33,8 @@ impl KnownPeers {
 
     pub fn save(&self) -> Result<()> {
         let path = known_peers_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let content = toml::to_string_pretty(self)?;
-        std::fs::write(&path, content)?;
+        crate::config::write_private(&path, content.as_bytes())?;
         Ok(())
     }
 

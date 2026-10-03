@@ -76,7 +76,15 @@ export class RotatingLog {
 
   private open(): void {
     try {
-      this.fd = fs.openSync(this.path, 'a')
+      // Private to the user: the log holds hostnames, peer ids and file names
+      // (openkb-kvm security plan, L). 0600 on create, and tightened if an
+      // older run left it world-readable.
+      this.fd = fs.openSync(this.path, 'a', 0o600)
+      try {
+        fs.fchmodSync(this.fd, 0o600)
+      } catch {
+        /* not the owner, or no POSIX modes (Windows) */
+      }
       this.size = fs.fstatSync(this.fd).size
     } catch {
       this.fd = null // unwritable path: the app keeps its console, just no file

@@ -169,7 +169,30 @@ re-encode.
 
 ### Filtering
 
-- Empty clipboard content is ignored
+Before anything is read, `marker()` classifies the clipboard (ADR 0040):
+
+```mermaid
+flowchart TD
+    C[Clipboard changed] --> M{marker}
+    M -->|Concealed: password manager| X[Not read · peers sent a clear]
+    M -->|Empty| E[Peers sent a clear]
+    M -->|Normal| R[Read text / image]
+    R -->|unsupported type| I[Ignored]
+    R --> H{Same hash as last?}
+    X --> H
+    E --> H
+    H -->|yes| S[Skip]
+    H -->|no| P[Send to paired peers]
+```
+
+- **Concealed** content — `org.nspasteboard.ConcealedType`/`TransientType`
+  (macOS), `ExcludeClipboardContentFromMonitorProcessing` (Windows),
+  `x-kde-passwordManagerHint` (X11) — is never read or sent
+- **A cleared clipboard clears peers**: a clear is empty text on the wire, and
+  the receiver empties its clipboard. Until 2026-10-03 an empty clipboard was
+  ignored, so a password manager's timed clear never reached peers
+- A clear is not cached as current content, so a peer that connects later is
+  not wiped
 - Unchanged content (same hash as the last read) is skipped
 - Payloads over `MAX_CLIPBOARD_BYTES` are skipped rather than truncated — a
   partial image on the peer's clipboard is worse than leaving the old content

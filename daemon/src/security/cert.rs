@@ -14,7 +14,12 @@ pub struct CertManager {
 impl CertManager {
     pub fn new() -> Result<Self> {
         let config_dir = crate::config::config_dir();
-        std::fs::create_dir_all(&config_dir)?;
+        // Tighten the directory and anything already in it (key.pem was
+        // written world-readable before 2026-10-03).
+        match crate::config::secure_dir(&config_dir)? {
+            0 => {}
+            n => info!("Made {} file(s) in {} private to this user", n, config_dir.display()),
+        }
 
         Ok(Self {
             cert_path: config_dir.join("cert.pem"),
@@ -44,8 +49,8 @@ impl CertManager {
         let cert_pem = cert.pem();
         let key_pem = key_pair.serialize_pem();
 
-        std::fs::write(&self.cert_path, &cert_pem)?;
-        std::fs::write(&self.key_path, &key_pem)?;
+        crate::config::write_private(&self.cert_path, cert_pem.as_bytes())?;
+        crate::config::write_private(&self.key_path, key_pem.as_bytes())?;
 
         let fingerprint = compute_fingerprint(&cert_pem);
         info!("Generated certificate (fingerprint: {})", fingerprint);
@@ -71,6 +76,33 @@ fn compute_fingerprint(cert_pem: &str) -> String {
 /// `openssl x509 -fingerprint -sha256`.
 pub fn fingerprint_cert(cert: &CertificateDer<'_>) -> String {
     fingerprint_bytes(cert.as_ref())
+}
+
+/// Check the handshake signature (TLS 1.3 CertificateVerify) that proves the
+/// peer holds the private key for the certificate it presented.
+///
+/// A certificate is public — every daemon hands its own to anyone who connects
+/// — so the fingerprint identifies a peer only once this has passed. Until
+/// 2026-10-03 both verifiers returned "valid" here unconditionally, and any LAN
+/// host could replay a paired peer's certificate and be treated as that peer
+/// (docs/security/pre-production-plan.md, C1; tests/attack_cert_replay.rs).
+pub fn verify_possession(
+    message: &[u8],
+    cert: &CertificateDer<'_>,
+    dss: &rustls::DigitallySignedStruct,
+) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+    rustls::crypto::verify_tls13_signature(
+        message,
+        cert,
+        dss,
+        &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+    )
+}
+
+/// TLS 1.2 is not offered (the configs pin TLS 1.3); refuse it outright
+/// rather than leave a path whose signatures nobody checks.
+pub fn refuse_tls12() -> rustls::Error {
+    rustls::Error::General("TLS 1.2 is not supported".into())
 }
 
 /// Fingerprint of the leaf certificate a peer presented over TLS, or `None` if

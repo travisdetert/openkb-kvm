@@ -1,12 +1,17 @@
 # Security Posture — OpenKB-KVM
 
-> **Known open issues (2026-10-03): v0.2.1 is not safe on an untrusted network.**
-> The TLS handshake does not verify that a peer holds the private key for its
-> certificate, so any LAN host can impersonate a paired machine (Critical). The
-> packaged app also loads any page named in `VITE_DEV_SERVER_URL` (High). Where
-> this file and docs/security.md describe identity as bound to the TLS session,
-> that is the intent, not yet the fact. Findings, threat model and fix order:
+> **v0.2.1 and earlier are not safe on an untrusted network — upgrade to 0.2.2.**
+> Before 0.2.2 the TLS handshake did not verify that a peer holds the private
+> key for its certificate, so any LAN host could impersonate a paired machine
+> (Critical), and the packaged app loaded any page named in
+> `VITE_DEV_SERVER_URL` (High). Both are fixed in 0.2.2, each with an attack
+> test, along with world-readable key files, password-manager clipboard
+> leaks, and keystroke logging. Open findings, threat model and fix order:
 > [docs/security/pre-production-plan.md](docs/security/pre-production-plan.md).
+>
+> **Reporting a vulnerability:** contact the maintainer privately, not in a
+> public issue. GitHub private vulnerability reporting is to be enabled when the
+> repository is made public (plan 0.6) — until then there is no public channel.
 
 OpenKB-KVM captures and injects keyboard/mouse input and moves it, the clipboard,
 and files between machines over the LAN. That makes it a high-trust tool: a flaw
@@ -18,6 +23,14 @@ concern, not an afterthought.
   (via `rcgen`) stored under the OS config dir. Treat the private key as sensitive.
 - Clipboard contents and transferred files are user data in flight — never log them.
 - No API keys or cloud credentials; operation is fully local/LAN.
+- **Password-manager clipboard content is never read or sent** (ADR 0040):
+  content marked concealed/transient (`org.nspasteboard.ConcealedType`,
+  `ExcludeClipboardContentFromMonitorProcessing`, `x-kde-passwordManagerHint`)
+  stays local, and clearing the clipboard clears what peers got from us.
+- **No keystrokes in logs by default:** key-bearing lines use the `openkb_keys`
+  target, enabled only by an explicit `RUST_LOG=openkb_keys=debug`
+  (`tests/no_keystroke_logs.rs`). Logs and the config directory are private
+  to the user (0600/0700).
 
 ## External / untrusted inputs
 - **Peer network traffic** — TLS-framed bincode wire protocol (input events,
@@ -51,7 +64,9 @@ concern, not an afterthought.
   a per-launch 32-byte token handed to the daemon over its stdin, presented
   first on every connection (constant-time compare, 5 s deadline); socket 0600
   and peer-uid checked; request lines capped at 1 MiB; test-only requests absent
-  from release builds. The packaged Electron binary has the RunAsNode,
+  from release builds. The window shows only the app's own page — the dev
+  server only in an unpackaged run — and the daemon bridge refuses any other
+  page (ADR 0039). The packaged Electron binary has the RunAsNode,
   NODE_OPTIONS and inspect fuses off, so it cannot be borrowed as a script
   runner; the built page has a content security policy (scripts only from the
   app, nothing fetched).
