@@ -66,9 +66,12 @@ v1 is done when all of these are true.
   when they stop being driven (`FocusLeave`). Only the app can use the
   daemon's control socket (ADR 0025: per-launch token over stdin, 0600 + uid
   check, Electron fuses off, page CSP); cut-off transfers leave no files.
-- **Next:** Tag `v0.2.0` (the signing secrets are in place —
-  `scripts/setup-release-signing.sh`), then validate onboarding on a fresh
-  machine of each OS; decide framework's install (repo build vs `.deb`).
+- **Released:** [`v0.2.1`](https://github.com/travisdetert/openkb-kvm/releases/tag/v0.2.1)
+  (2026-10-02) — macOS arm64/x64 signed + notarised, Linux .deb/.AppImage,
+  built locally with `scripts/release-local.sh` (ADR 0033; GitHub Actions
+  minutes ran out). No Windows build.
+- **Next:** install v0.2.1 on a fresh machine of each OS (the last DoD item);
+  decide framework's install (repo build vs `.deb`).
 - **Known limits:** GNOME asks to Allow input capture on every app start
   (ADR 0007); with Handoff on, Apple's Universal Clipboard runs a second,
   blocking clipboard sync between the Macs — turning Handoff off is advised.
