@@ -159,7 +159,7 @@ Mac with `scripts/setup-signing.sh` (ADR 0013).
 
 
 **Signing (ADR 0035):** with a *Developer ID Application* identity in the
-keychain, the app is signed with it, exactly as releases are, so local installs
+keychain, electron-builder signs the app with it while packaging, exactly as releases are (every nested library inside-out; the installer then refuses a bundle with any file from another team), so local installs
 and releases share one set of macOS permissions. Otherwise it uses "OpenKB-KVM
 Local Signing" (ADR 0013), and then ad hoc.
 ## setup-signing.sh

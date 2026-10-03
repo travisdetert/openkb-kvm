@@ -47,8 +47,24 @@ npx vite build --logLevel warn
 # skips the signing an identity-less machine cannot do.
 # (ui/package.json pins Electron exactly: electron-builder reads the version
 # from there, since Electron is installed in the workspace root, not ui/.)
-CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --dir 2>&1 \
-    | grep -E "packaging|building|⨯|[Ee]rror" || true
+#
+# With a Developer ID in the keychain (macOS), electron-builder signs the bundle
+# exactly as the release does (ADR 0035): every nested library inside-out, then
+# the app — the hardened runtime refuses a library signed by anyone else, which
+# is why a codesign --deep afterwards is not enough (it misses
+# Electron Framework's libffmpeg.dylib, and the app dies at launch). Not
+# notarised: Gatekeeper checks only downloaded apps.
+DEVID=""
+if [[ "$OS" == "Darwin" ]]; then
+    DEVID="$(security find-identity -v -p codesigning | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')"
+fi
+if [[ -n "$DEVID" ]]; then
+    CSC_IDENTITY_AUTO_DISCOVERY=true CSC_NAME="${DEVID#Developer ID Application: }" npx electron-builder --dir 2>&1 \
+        | grep -E "packaging|building|signing|⨯|[Ee]rror" || true
+else
+    CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --dir 2>&1 \
+        | grep -E "packaging|building|⨯|[Ee]rror" || true
+fi
 cd "$PROJECT_ROOT"
 
 step 3 "Stopping the dev build and any installed copy"
@@ -98,15 +114,19 @@ if [[ "$OS" == "Darwin" ]]; then
     #   2. "OpenKB-KVM Local Signing" (scripts/setup-signing.sh, ADR 0013):
     #      stable across local builds, but a different app from the release.
     #   3. Ad hoc: runs, but every install needs the grants again.
-    DEVID="$(security find-identity -v -p codesigning | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')"
     LOCAL_ID="OpenKB-KVM Local Signing"
     if [[ -n "$DEVID" ]]; then
-        # Like the release build: hardened runtime, its entitlements, and the
-        # bundled daemon signed explicitly (--deep does not reach Resources/bin).
-        ENT="$PROJECT_ROOT/ui/build/entitlements.mac.plist"
-        codesign --force --options runtime --timestamp=none --sign "$DEVID" \
-            "$APP/Contents/Resources/bin/openkb-kvm-daemon"
-        codesign --force --deep --options runtime --timestamp=none --entitlements "$ENT" --sign "$DEVID" "$APP"
+        # Signed while packaging (above). Refuse to install a bundle that
+        # would not launch.
+        codesign --verify --deep --strict "$APP" \
+            || { echo "error: the signed bundle does not verify" >&2; exit 1; }
+        # A valid signature from another team still kills the app at launch.
+        TEAM="$(codesign -dv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+        while IFS= read -r -d '' f; do
+            file -b "$f" | grep -q "Mach-O" || continue
+            t="$(codesign -dv "$f" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+            [[ "$t" == "$TEAM" ]] || { echo "error: $f is signed by team '${t:-none}', not $TEAM" >&2; exit 1; }
+        done < <(find "$APP" -type f \( -name "*.dylib" -o -name "*.so" -o -name "*.node" -o -perm -u+x \) -print0)
         echo "    signed with \"$DEVID\" — same identity as the releases; permissions carry over both ways"
     else
         # First install on this Mac: create the local identity. It needs the
