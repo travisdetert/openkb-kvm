@@ -64,7 +64,9 @@ mac_build() {
     chmod +x ui/build/bin/openkb-kvm-daemon
     local env=(CSC_IDENTITY_AUTO_DISCOVERY=true "CSC_NAME=${IDENTITY#Developer ID Application: }")
     if [[ $NOTARIZE == 1 ]]; then
-        env+=("APPLE_KEYCHAIN_PROFILE=$PROFILE" "APPLE_KEYCHAIN=$HOME/Library/Keychains/login.keychain-db")
+        # The profile name alone: naming the login keychain's path made notarytool
+        # miss the profile, which current macOS keeps outside that file.
+        env+=("APPLE_KEYCHAIN_PROFILE=$PROFILE")
     fi
     (cd ui && env "${env[@]}" npx electron-builder --mac "--$arch" --publish never \
         -c.extraMetadata.version="$VERSION" 2>&1 | grep -E "signing|notariz|building|⨯|[Ee]rror" || true)
