@@ -17,14 +17,14 @@ export function noticeFor(
   state: CaptureAccess,
   platform: NodeJS.Platform = process.platform,
 ): { title: string; body: string; onClick: 'show' | 'ask' } | null {
-  // macOS asks once per app; with a stale entry from an earlier signature it
-  // does not ask at all. Only System Settings can grant it.
+  // The daemon clears any stale entry and asks macOS to prompt (ADR 0036);
+  // this points at the one switch left to flip.
   if (platform === 'darwin') {
     return state === 'granted'
       ? null
       : {
           title: 'Allow OpenKB-KVM to use the keyboard and mouse',
-          body: 'System Settings → Privacy & Security: turn it on under Accessibility and Input Monitoring. Already listed? Remove it with – and add it again.',
+          body: 'Turn OpenKB-KVM on in System Settings (Accessibility and Input Monitoring). Click to open it.',
           onClick: 'ask',
         };
   }

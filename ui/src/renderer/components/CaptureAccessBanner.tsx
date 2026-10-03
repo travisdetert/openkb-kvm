@@ -12,15 +12,14 @@ export function CaptureAccessBanner() {
 
   const askAgain = () => window.daemon.sendRequest({ type: 'RequestCaptureAccess' });
   if (/Macintosh/.test(navigator.userAgent)) {
-    // macOS asks once per app — and not at all when an entry for an earlier
-    // signature of it is already listed. Only System Settings can grant it.
+    // The daemon clears any stale entry and asks macOS to prompt (ADR 0036);
+    // what is left is one switch in System Settings.
     return (
       <div className="capture-banner waiting" role="alert">
         <p>
-          <strong>Allow OpenKB-KVM to use this Mac's keyboard and mouse.</strong> In System Settings →
-          Privacy &amp; Security, turn OpenKB-KVM on under <em>Accessibility</em> and{' '}
-          <em>Input Monitoring</em>. Already listed but not working? Remove it with <strong>–</strong>{' '}
-          and add it again with <strong>+</strong>. It starts working as soon as both are on.
+          <strong>Allow OpenKB-KVM to use this Mac's keyboard and mouse.</strong> Turn OpenKB-KVM on
+          under <em>Accessibility</em> and <em>Input Monitoring</em> in System Settings. It starts
+          working as soon as both are on.
         </p>
         <button className="btn btn-sm btn-primary" onClick={askAgain}>
           Open System Settings
