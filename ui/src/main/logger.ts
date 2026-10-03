@@ -1,3 +1,4 @@
+import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { WebContents } from 'electron';
@@ -28,6 +29,7 @@ export function initFileLogging(): string {
   initialized = true;
 
   teeToRotatingLog(LOG_PATH);
+  removeLegacyLinuxLog();
 
   console.log(`[main] Unified log: ${LOG_PATH}`);
   return LOG_PATH;
@@ -46,6 +48,28 @@ export function attachRendererConsole(webContents: WebContents): void {
     const where = sourceId ? ` (${sourceId}:${lineNumber})` : '';
     console.log(`${tag} ${message}${where}`);
   });
+}
+
+/**
+ * Linux: before 2026-10-03 the log lived in /tmp, readable by every local user.
+ * Once it has moved to the private runtime directory, remove the old copies —
+ * only files this user owns, by their fixed names.
+ */
+function removeLegacyLinuxLog(): void {
+  const legacyDir = os.tmpdir();
+  if (process.platform !== 'linux' || path.dirname(LOG_PATH) === legacyDir) return;
+  for (const name of ['openkb-kvm.log', 'openkb-kvm.log.1']) {
+    const legacy = path.join(legacyDir, name);
+    try {
+      const st = fs.lstatSync(legacy);
+      if (st.isFile() && st.uid === process.getuid?.()) {
+        fs.unlinkSync(legacy);
+        console.log(`[main] removed the old shared log ${legacy}`);
+      }
+    } catch {
+      /* not there */
+    }
+  }
 }
 
 export function logPath(): string {
