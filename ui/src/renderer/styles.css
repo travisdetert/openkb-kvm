@@ -256,6 +256,35 @@ body {
   50% { stroke-opacity: 1; }
 }
 
+/* A machine with several monitors (ADR 0043): the block becomes a faint case,
+   each monitor a panel inside it, so an area no monitor covers reads as empty. */
+.svg-screen-rect.multi {
+  fill: rgba(var(--accent-rgb), 0.02);
+}
+
+.svg-screen-rect.local.multi {
+  fill: rgba(var(--success-rgb), 0.02);
+}
+
+.svg-monitor rect {
+  fill: rgba(var(--accent-rgb), 0.12);
+  stroke: rgba(var(--accent-rgb), 0.6);
+  stroke-width: 6;
+  pointer-events: none;
+}
+
+.svg-monitor.local rect {
+  fill: rgba(var(--success-rgb), 0.12);
+  stroke: rgba(var(--success-rgb), 0.6);
+}
+
+.svg-monitor-label {
+  font-size: 60px;
+  fill: var(--text-secondary);
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
 .svg-screen-label {
   font-size: 90px;
   font-weight: 500;

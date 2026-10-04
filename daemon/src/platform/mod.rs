@@ -32,6 +32,13 @@ pub trait PlatformAdapter: Send {
     /// Get the current screen size in points (not pixels).
     fn screen_size(&self) -> (u32, u32);
 
+    /// This machine's monitors within its screen (ADR 0043): one covering the
+    /// whole screen unless the platform knows better.
+    fn monitors(&self) -> Vec<crate::screen::monitors::MonitorRect> {
+        let (width, height) = self.screen_size();
+        vec![crate::screen::monitors::MonitorRect { x: 0, y: 0, width, height }]
+    }
+
     // -- Focus / grab --
 
     /// Grab all input (hide cursor, freeze mouse, swallow events).

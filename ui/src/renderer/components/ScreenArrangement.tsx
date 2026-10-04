@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store';
-import type { ScreenRect } from '../types';
+import type { MonitorRect, ScreenRect } from '../types';
+import { labelCentre, monitorPanels } from './monitorLayout';
 
 interface ScreenItem {
   machine_id: string;
@@ -14,6 +15,8 @@ interface ScreenItem {
   connected: boolean;
   x: number;
   y: number;
+  /** Its monitors, relative to the block (ADR 0043). */
+  monitors: MonitorRect[];
 }
 
 interface EdgeIndicator {
@@ -212,6 +215,7 @@ export function ScreenArrangement() {
         connected: true,
         x: saved?.x ?? 0,
         y: saved?.y ?? 0,
+        monitors: saved?.monitors ?? [],
       });
     }
 
@@ -234,6 +238,7 @@ export function ScreenArrangement() {
         connected: p.connected,
         x: saved?.x ?? nextX,
         y: saved?.y ?? 0,
+        monitors: saved?.monitors ?? [],
       });
       if (!saved) {
         nextX += w;
@@ -486,8 +491,10 @@ export function ScreenArrangement() {
 
       {/* Screen blocks */}
       {screens.map((screen) => {
-        const cx = screen.x + screen.width / 2;
-        const cy = screen.y + screen.height / 2;
+        // Two or more monitors: draw each inside the block, and centre the name
+        // on the largest so it does not sit across the seam (ADR 0043).
+        const panels = monitorPanels(screen.x, screen.y, screen.width, screen.height, screen.monitors);
+        const { cx, cy } = labelCentre(screen.x, screen.y, screen.width, screen.height, panels);
         const isInGroup = dragging && dragGroup.current?.has(screen.machine_id);
         const isUnlocked = unlockedScreens.has(screen.machine_id);
 
@@ -505,6 +512,7 @@ export function ScreenArrangement() {
           isSelected ? 'selected' : '',
           isFlashing ? 'focus-flash' : '',
           isDropTarget ? 'drop-target' : '',
+          panels.length ? 'multi' : '',
         ].filter(Boolean).join(' ');
 
         return (
@@ -517,6 +525,20 @@ export function ScreenArrangement() {
               rx={30}
               className={rectClass}
             />
+            {panels.map((m, i) => (
+              <g key={i} className={`svg-monitor${screen.isLocal ? ' local' : ''}`}>
+                <rect x={m.x} y={m.y} width={m.width} height={m.height} rx={18} />
+                <text
+                  x={m.x + m.width / 2}
+                  y={m.y + m.height - FONT_DIMS}
+                  className="svg-monitor-label"
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                >
+                  {m.label}
+                </text>
+              </g>
+            ))}
             {/* Lock toggle: a drawn padlock in the theme's text colour (an emoji
                 keeps its own colours and was nearly invisible on light). The
                 shackle swings open when unlocked. */}
@@ -540,9 +562,9 @@ export function ScreenArrangement() {
             <text x={cx} y={cy - 20} className="svg-screen-label" textAnchor="middle" dominantBaseline="middle">
               {screen.hostname}
             </text>
-            {/* Dimensions */}
+            {/* Dimensions, or how many displays */}
             <text x={cx} y={cy + FONT_LABEL / 2 + 10} className="svg-screen-dims" textAnchor="middle" dominantBaseline="middle">
-              {screen.realWidth}x{screen.realHeight}
+              {panels.length ? `${panels.length} displays` : `${screen.realWidth}x${screen.realHeight}`}
             </text>
             {/* Offline badge */}
             {!screen.connected && (

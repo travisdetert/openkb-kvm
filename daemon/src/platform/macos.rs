@@ -186,6 +186,19 @@ impl PlatformAdapter for MacOSAdapter {
             .spawn();
     }
 
+    fn monitors(&self) -> Vec<crate::screen::monitors::MonitorRect> {
+        let rects: Vec<(i32, i32, u32, u32)> = crate::input::macos::display_rects()
+            .into_iter()
+            .map(|(x, y, w, h)| (x.round() as i32, y.round() as i32, w.round() as u32, h.round() as u32))
+            .collect();
+        let monitors = crate::screen::monitors::normalize(&rects);
+        if monitors.is_empty() {
+            let (width, height) = self.screen_size();
+            return vec![crate::screen::monitors::MonitorRect { x: 0, y: 0, width, height }];
+        }
+        monitors
+    }
+
     fn display_info(&self) -> crate::normalize::DisplayInfo {
         let main = core_graphics::display::CGDisplay::main();
         let mm = main.screen_size();

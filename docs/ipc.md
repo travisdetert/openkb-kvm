@@ -91,7 +91,7 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
 | `InputEvent` | `InputEventInfo` | Input event for debug display |
 | `Pong` | none | Liveness response |
 | `DeviceList` | `{ devices: PeerInfo[] }` | List of known devices |
-| `ArrangementUpdated` | `{ screens: ScreenRect[] }` | Screen layout changed |
+| `ArrangementUpdated` | `{ screens: ScreenRect[] }` | Screen layout changed. Each `ScreenRect` carries `monitors` (its displays, relative to it; ADR 0043) |
 | `FocusChanged` | `{ focus }` | Focus state changed (e.g., `"Local"`, `"Remote(peer-abc)"`) |
 | `ShowDebugPanel` | none | Remote peer requested debug panel |
 | `Flash` | `{ kind: "arrive" \| "locate", at: [x, y] \| null }` | Draw the arrival or locate cue (ADR 0020, 0024); intercepted by the app's main process, never reaches the renderer. `at` is where the daemon placed the cursor, used where the app cannot read the pointer (Wayland) |

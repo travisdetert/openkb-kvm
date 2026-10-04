@@ -229,6 +229,8 @@ pub enum WireMessage {
     /// Pairing, step 2: the nonce itself, sent only after the peer's
     /// commitment has arrived.
     PairReveal { nonce: [u8; 32] },
+    /// The sender's monitors within its screen, for drawing (ADR 0043).
+    Monitors(Vec<crate::screen::monitors::MonitorRect>),
 }
 
 impl WireMessage {

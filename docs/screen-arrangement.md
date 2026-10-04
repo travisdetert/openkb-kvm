@@ -95,3 +95,13 @@ This prevents the cursor's current position from immediately triggering an edge 
 Screens can be locked or unlocked in the UI:
 - **Locked** (default): dragging one screen flood-fills adjacent locked screens and moves them as a group
 - **Unlocked**: screen can be dragged independently
+
+## Monitors within a machine (ADR 0043)
+
+A machine's rectangle is the bounding box of its displays. Each machine also
+reports its monitors, relative to that box (`PlatformAdapter::monitors`;
+`WireMessage::Monitors` to paired peers; `ScreenRect.monitors` to the UI). The
+arrangement view draws a multi-monitor machine as one panel per monitor inside
+a faint case, so the area no monitor covers is visible. Monitors are drawing
+only: edges and crossing still use the bounding box (and its sliding rules,
+ADR 0029).

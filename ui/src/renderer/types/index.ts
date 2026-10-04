@@ -13,6 +13,16 @@ export interface ScreenRect {
   y: number;
   width: number;
   height: number;
+  /** Its monitors, relative to this rect (ADR 0043). */
+  monitors?: MonitorRect[];
+}
+
+/** A monitor within its machine's screen. */
+export interface MonitorRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface DaemonStatus {

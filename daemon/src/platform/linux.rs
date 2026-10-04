@@ -25,6 +25,8 @@ pub struct LinuxAdapter {
     driven: std::sync::Mutex<Option<(i32, i32)>>,
     screen_width: u32,
     screen_height: u32,
+    /// Monitors in the logical desktop (GNOME), empty when unknown (ADR 0043).
+    monitors: Vec<crate::screen::monitors::MonitorRect>,
     /// Main display density, logical points per mm (GNOME + EDID).
     points_per_mm: Option<f32>,
     /// The user's own GNOME cursor-size; `set_cursor_scale` is relative to it.
@@ -83,6 +85,13 @@ impl LinuxAdapter {
         let (screen_width, screen_height) = logical_size
             .or_else(|| injector.screen_size().ok())
             .unwrap_or((1920, 1080));
+        let monitors = logical
+            .as_ref()
+            .map(|l| {
+                let rects: Vec<(i32, i32, u32, u32)> = l.monitors.iter().map(|m| (m.x, m.y, m.width, m.height)).collect();
+                crate::screen::monitors::normalize(&rects)
+            })
+            .unwrap_or_default();
         let points_per_mm = logical.as_ref().and_then(|l| {
             let m = l.primary()?;
             let (mm_w, _) = super::gnome_display::edid_size_mm(&m.connector)?;
@@ -115,6 +124,7 @@ impl LinuxAdapter {
             driven: std::sync::Mutex::new(None),
             screen_width,
             screen_height,
+            monitors,
             points_per_mm,
             own_cursor_size,
         }
@@ -179,6 +189,13 @@ impl PlatformAdapter for LinuxAdapter {
 
     fn screen_size(&self) -> (u32, u32) {
         (self.screen_width, self.screen_height)
+    }
+
+    fn monitors(&self) -> Vec<crate::screen::monitors::MonitorRect> {
+        if self.monitors.is_empty() {
+            return vec![crate::screen::monitors::MonitorRect { x: 0, y: 0, width: self.screen_width, height: self.screen_height }];
+        }
+        self.monitors.clone()
     }
 
     fn grab(&mut self) -> Result<()> {

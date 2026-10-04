@@ -274,3 +274,10 @@ On Ctrl+C (`tokio::signal::ctrl_c`):
 | Retry sweep interval | 10s | `main.rs` (`RETRY_SWEEP_TICKS`) |
 | Per-address connect timeout | 3s | `client.rs` |
 | Handshake timeout | 10s | `client.rs` |
+
+### `Monitors` (ADR 0043)
+
+`Monitors(Vec<MonitorRect>)`, sent after the handshake: the sender's monitors
+relative to its screen's top-left. It is drawn only, and checked first by
+`screen::monitors::accept_from_peer`. Like every message but heartbeats and
+pairing, it is dropped from unpaired peers.

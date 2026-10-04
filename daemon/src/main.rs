@@ -360,13 +360,17 @@ fn apply_layout(
     }
 }
 
-fn ui_screens(arrangement: &screen::arrangement::ScreenArrangement) -> Vec<ScreenRect> {
+fn ui_screens(
+    arrangement: &screen::arrangement::ScreenArrangement,
+    monitors_of: &HashMap<String, Vec<screen::monitors::MonitorRect>>,
+) -> Vec<ScreenRect> {
     arrangement.screens.values().map(|s| ScreenRect {
         machine_id: s.machine_id.clone(),
         x: s.x,
         y: s.y,
         width: s.width,
         height: s.height,
+        monitors: monitors_of.get(&s.machine_id).cloned().unwrap_or_default(),
     }).collect()
 }
 
@@ -699,6 +703,11 @@ async fn main() -> Result<()> {
     let mut pending_auth: HashMap<String, (String, String)> = HashMap::new();
     // machine_id → the commit-then-reveal exchange producing its pairing code (ADR 0041).
     let mut pair_exchanges: HashMap<String, security::pairing::Exchange> = HashMap::new();
+    // Each machine's monitors within its screen, ours included (ADR 0043).
+    let mut monitors_of: HashMap<String, Vec<screen::monitors::MonitorRect>> = HashMap::new();
+    let own_monitors = platform.monitors();
+    info!("This machine has {} monitor(s): {:?}", own_monitors.len(), own_monitors);
+    monitors_of.insert(config.machine_id.clone(), own_monitors);
     // Pairing runs that revealed our nonce but never reached a code (ADR 0041).
     let mut pair_budget = security::pairing::Budget::default();
 
@@ -958,16 +967,7 @@ async fn main() -> Result<()> {
                         }
 
                         // Also send current arrangement so UI reflects saved positions.
-                        let ui_screens: Vec<ScreenRect> = arrangement.screens.values().map(|s| {
-                            ScreenRect {
-                                machine_id: s.machine_id.clone(),
-                                x: s.x,
-                                y: s.y,
-                                width: s.width,
-                                height: s.height,
-                            }
-                        }).collect();
-                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens }).await;
+                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement, &monitors_of) }).await;
                     }
                     UiRequest::GetDiagnostics => {
                         let uptime = daemon_start.elapsed().as_secs();
@@ -1085,7 +1085,7 @@ async fn main() -> Result<()> {
                         if let Err(e) = config.save() {
                             warn!("Failed to save arrangement to config: {}", e);
                         }
-                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement) }).await;
+                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement, &monitors_of) }).await;
                         for handle in connections.values() {
                             let _ = handle.send(WireMessage::Layout(layout.clone())).await;
                         }
@@ -1341,13 +1341,15 @@ async fn main() -> Result<()> {
                             framed,
                             peer_event_tx.clone(),
                         );
-                        // Tell the peer our display and cursor (ADR 0023).
+                        // Tell the peer our display and cursor (ADR 0023), and our
+                        // monitors (ADR 0043; dropped by it until we are paired).
                         let (points_per_mm, cursor_points) = own_display.to_wire();
                         let _ = handle.send(WireMessage::DisplayInfo {
                             points_per_mm,
                             cursor_points,
                             match_cursor_size: config.match_cursor_size,
                         }).await;
+                        let _ = handle.send(WireMessage::Monitors(platform.monitors())).await;
                         if start_pairing {
                             // Step 1 of pairing: commit to a fresh nonce (ADR 0041).
                             let exchange = security::pairing::Exchange::random();
@@ -1394,7 +1396,7 @@ async fn main() -> Result<()> {
                         peers.lock().await.insert(machine_id.clone(), peer_info.clone());
                         let _ = broadcast_tx.send(DaemonEvent::PeerConnected(peer_info)).await;
 
-                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement) }).await;
+                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement, &monitors_of) }).await;
 
                         // Send our layout to the new peer; the newer one wins on both
                         // sides.
@@ -1545,6 +1547,19 @@ async fn main() -> Result<()> {
                                     &known_peers, &pair_exchanges, &mut pending_auth, false,
                                 ) {
                                     let _ = broadcast_tx.send(event).await;
+                                }
+                                continue;
+                            }
+                            WireMessage::Monitors(monitors) => {
+                                // Drawn only; still bounded (screen::monitors::accept_from_peer).
+                                let screen = connections.get(&machine_id).map(|h| (h.screen_width, h.screen_height)).unwrap_or((0, 0));
+                                match screen::monitors::accept_from_peer(monitors, screen) {
+                                    Some(m) => {
+                                        info!("{} has {} monitor(s)", machine_id, m.len());
+                                        monitors_of.insert(machine_id.clone(), m);
+                                        let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement, &monitors_of) }).await;
+                                    }
+                                    None => warn!("Ignoring implausible monitor list from {}", machine_id),
                                 }
                                 continue;
                             }
@@ -1837,7 +1852,7 @@ async fn main() -> Result<()> {
                                     if let Err(e) = config.save() {
                                         warn!("Failed to save arrangement to config: {}", e);
                                     }
-                                    let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement) }).await;
+                                    let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement, &monitors_of) }).await;
                                     // Pass it on, so a peer this one cannot reach directly
                                     // still converges.
                                     for (id, handle) in &connections {

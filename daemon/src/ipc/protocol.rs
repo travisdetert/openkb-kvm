@@ -230,6 +230,10 @@ pub struct ScreenRect {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    /// Its monitors, relative to this rect (ADR 0043). One covering it all
+    /// when unknown.
+    #[serde(default)]
+    pub monitors: Vec<crate::screen::monitors::MonitorRect>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -267,7 +271,7 @@ mod tests {
         let req = UiRequest::UpdateArrangement {
             screens: vec![ScreenRect {
                 machine_id: "m1".to_string(),
-                x: 100, y: 200, width: 1920, height: 1080,
+                x: 100, y: 200, width: 1920, height: 1080, monitors: vec![],
             }],
         };
         let rt = roundtrip_request(&req);
@@ -376,7 +380,7 @@ mod tests {
         let evt = DaemonEvent::ArrangementUpdated {
             screens: vec![ScreenRect {
                 machine_id: "s1".to_string(),
-                x: 0, y: 0, width: 1920, height: 1080,
+                x: 0, y: 0, width: 1920, height: 1080, monitors: vec![],
             }],
         };
         let rt = roundtrip_event(&evt);
