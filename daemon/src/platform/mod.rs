@@ -32,6 +32,13 @@ pub trait PlatformAdapter: Send {
     /// Get the current screen size in points (not pixels).
     fn screen_size(&self) -> (u32, u32);
 
+    /// This machine's key-repeat settings (delay, interval), when its OS does
+    /// NOT repeat software-injected keys on its own — the coordinator repeats
+    /// held keys itself then (ADR 0047). `None`: the OS repeats them (Linux).
+    fn key_repeat(&self) -> Option<(std::time::Duration, std::time::Duration)> {
+        None
+    }
+
     /// This machine's monitors within its screen (ADR 0043): one covering the
     /// whole screen unless the platform knows better.
     fn monitors(&self) -> Vec<crate::screen::monitors::MonitorRect> {

@@ -186,6 +186,32 @@ impl PlatformAdapter for MacOSAdapter {
             .spawn();
     }
 
+    /// The user's "Delay until repeat" and "Key repeat" settings
+    /// (`NSEvent.keyRepeatDelay` / `keyRepeatInterval`). macOS repeats only
+    /// hardware keys, never injected ones.
+    fn key_repeat(&self) -> Option<(std::time::Duration, std::time::Duration)> {
+        use std::ffi::c_void;
+        extern "C" {
+            fn objc_getClass(name: *const u8) -> *mut c_void;
+            fn sel_registerName(name: *const u8) -> *mut c_void;
+            // Declared as everywhere else in the crate; only its address is used.
+            fn objc_msgSend(receiver: *mut c_void, sel: *mut c_void, ...) -> isize;
+        }
+        // A double-returning class method: called through its exact signature.
+        type SendF64 = unsafe extern "C" fn(*mut c_void, *mut c_void) -> f64;
+        let seconds = |selector: &std::ffi::CStr| unsafe {
+            let send: SendF64 = std::mem::transmute(objc_msgSend as *const ());
+            send(objc_getClass(c"NSEvent".as_ptr().cast()), sel_registerName(selector.as_ptr().cast()))
+        };
+        let (delay, interval) = (seconds(c"keyRepeatDelay"), seconds(c"keyRepeatInterval"));
+        let ok = |s: f64| s.is_finite() && s > 0.0 && s < 10.0;
+        Some(if ok(delay) && ok(interval) {
+            (std::time::Duration::from_secs_f64(delay), std::time::Duration::from_secs_f64(interval))
+        } else {
+            (std::time::Duration::from_millis(500), std::time::Duration::from_millis(83))
+        })
+    }
+
     fn monitors(&self) -> Vec<crate::screen::monitors::MonitorRect> {
         let rects: Vec<(i32, i32, u32, u32)> = crate::input::macos::display_rects()
             .into_iter()

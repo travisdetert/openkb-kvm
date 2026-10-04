@@ -737,6 +737,11 @@ fn run_event_tap(
         }
 
         let input_event = convert_event(event_type, &event);
+        // macOS's own auto-repeat of a held key. Never forwarded: the driven
+        // machine repeats held keys at its own settings (ADR 0047). Still
+        // swallowed below while grabbing, so it does not type here either.
+        let autorepeat = matches!(event_type, CGEventType::KeyDown)
+            && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0;
 
         // Don't drop the CGEvent - we don't own it.
         std::mem::forget(event);
@@ -766,7 +771,7 @@ fn run_event_tap(
             // every click and keystroke on the machine, then disables the tap
             // for timing out (seen on an older MacBook: input frozen for seconds).
             // Dropping an event when that far behind is the lesser harm.
-            if state.tx.try_send(input_event).is_err() {
+            if !autorepeat && state.tx.try_send(input_event).is_err() {
                 TAP_DROPPED.fetch_add(1, Ordering::Relaxed);
             }
 

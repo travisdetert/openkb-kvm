@@ -528,6 +528,24 @@ still arrives as Ctrl+⌫, deleting a word — the smaller mistake. Scroll
 direction ("natural" scrolling) is each OS's own setting and is unverified
 across machines.
 
+## Key Repeat (ADR 0047)
+
+A held key repeats at the **driven machine's own** repeat settings, whoever is
+driving — as a keyboard plugged into it would.
+
+| Side | What it does |
+|---|---|
+| Sender (any OS) | never forwards auto-repeat: macOS's `KEYBOARD_EVENT_AUTOREPEAT` events, Windows' repeated key-downs and evdev value-2 events are swallowed while driving but not sent; Wayland capture never sees repeats |
+| Receiver: Linux | nothing to do — the compositor (Wayland) or X server repeats any held key, injected ones included |
+| Receiver: macOS, Windows | these repeat only hardware keys, so the coordinator repeats held keys itself (`input::repeat::Repeater`, on the 16 ms tick) at this machine's settings — `NSEvent.keyRepeatDelay`/`keyRepeatInterval`; the Keyboard control panel's delay and speed (`PlatformAdapter::key_repeat`) |
+
+Only the newest non-modifier key repeats; Shift pressed mid-hold carries into
+the repeats; release, another key, or control ending stops it; after a stall
+the next repeat is one interval away (no burst); a lost key-up stops after 60 s.
+Until 2026-10-04 holding Backspace on a Linux machine driving a Mac deleted one
+character — Linux dropped repeats expecting the target to repeat, and macOS
+does not repeat injected keys.
+
 ## Media Keys
 
 Play/pause, next/previous track, volume up/down, mute and brightness follow

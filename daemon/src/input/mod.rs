@@ -3,6 +3,7 @@ pub mod capture;
 pub mod inject;
 pub mod keymap;
 pub mod held;
+pub mod repeat;
 pub mod media;
 pub mod scroll;
 pub mod shake;

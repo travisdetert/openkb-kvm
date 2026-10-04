@@ -178,6 +178,9 @@ unsafe fn maybe_reclaim(g: &HookGlobals) {
     }
 }
 
+/// Which virtual keys are down, to tell Windows' auto-repeat from a press.
+static KEY_IS_DOWN: [std::sync::atomic::AtomicBool; 256] = [const { std::sync::atomic::AtomicBool::new(false) }; 256];
+
 unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         if let Some(g) = HOOK_GLOBALS.get() {
@@ -211,7 +214,14 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
                     }
                 } else if let Some(keycode) = windows_vk_to_macos(vk) {
                     let modifiers = current_modifiers();
-                    let event = if is_down {
+                    // A key-down for a key already down is Windows' auto-repeat:
+                    // never forwarded — the driven machine repeats held keys at
+                    // its own settings (ADR 0047). Still swallowed below.
+                    let slot = &KEY_IS_DOWN[(vk as usize) & 0xFF];
+                    let repeat = if is_down { slot.swap(true, Ordering::Relaxed) } else { slot.store(false, Ordering::Relaxed); false };
+                    let event = if is_down && repeat {
+                        None
+                    } else if is_down {
                         Some(InputEvent::KeyDown { keycode, modifiers })
                     } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
                         Some(InputEvent::KeyUp { keycode, modifiers })

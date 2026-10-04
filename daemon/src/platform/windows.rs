@@ -96,6 +96,29 @@ impl PlatformAdapter for WindowsAdapter {
         (self.screen_width, self.screen_height)
     }
 
+    /// The Keyboard control panel's repeat delay (0–3: 250–1000 ms) and speed
+    /// (0–31: about 2.5–30 repeats a second). Windows repeats only hardware
+    /// keys, never SendInput ones (ADR 0047).
+    fn key_repeat(&self) -> Option<(std::time::Duration, std::time::Duration)> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETKEYBOARDDELAY, SPI_GETKEYBOARDSPEED, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        };
+        let read = |action| {
+            let mut value: u32 = 0;
+            let ok = unsafe {
+                SystemParametersInfoW(action, 0, Some(&mut value as *mut u32 as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))
+            };
+            ok.is_ok().then_some(value)
+        };
+        let delay = read(SPI_GETKEYBOARDDELAY).unwrap_or(1).min(3);
+        let speed = read(SPI_GETKEYBOARDSPEED).unwrap_or(31).min(31);
+        let per_second = 2.5 + speed as f64 * (27.5 / 31.0);
+        Some((
+            std::time::Duration::from_millis(250 * (delay as u64 + 1)),
+            std::time::Duration::from_secs_f64(1.0 / per_second),
+        ))
+    }
+
     fn grab(&mut self) -> Result<()> {
         self.capture.grab()
     }

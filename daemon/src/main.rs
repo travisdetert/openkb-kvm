@@ -642,6 +642,12 @@ async fn main() -> Result<()> {
     // Keys and buttons injected for the peer driving us, released when it
     // stops driving — however that happens (M3).
     let mut held = input::held::HeldInput::default();
+    // Held keys repeat at THIS machine's settings while a peer drives it, where
+    // the OS does not repeat injected keys itself (macOS, Windows — ADR 0047).
+    let mut repeater = platform.key_repeat().map(|(delay, interval)| {
+        info!("Repeating held keys for peers here: delay {:?}, every {:?}", delay, interval);
+        input::repeat::Repeater::new(delay, interval)
+    });
     // Who the local user last took control back from, and when (M2).
     let mut last_reclaim: Option<(String, Instant)> = None;
     // Normalization (ADR 0023): our display, each peer's (and whether it asks
@@ -761,8 +767,16 @@ async fn main() -> Result<()> {
         // Let go of anything a peer held down once it is no longer driving us
         // (disconnect, local reclaim, FocusLeave, forgotten…): every path that
         // ends control lands here.
+        if controlled_by.is_none() {
+            if let Some(r) = repeater.as_mut() {
+                r.stop();
+            }
+        }
         if let Some(owner) = held.owner() {
             if controlled_by.as_deref() != Some(owner) {
+                if let Some(r) = repeater.as_mut() {
+                    r.stop();
+                }
                 let ups = held.release_all();
                 info!("Released {} key(s)/button(s) still held when control ended", ups.len());
                 for up in &ups {
@@ -1615,6 +1629,13 @@ async fn main() -> Result<()> {
                                     warn!("Failed to inject input: {}", e);
                                 } else {
                                     held.note(&machine_id, &translated);
+                                    if let Some(r) = repeater.as_mut() {
+                                        match &translated {
+                                            InputEvent::KeyDown { keycode, modifiers } => r.key_down(*keycode, *modifiers, Instant::now()),
+                                            InputEvent::KeyUp { keycode, modifiers } => r.key_up(*keycode, *modifiers),
+                                            _ => {}
+                                        }
+                                    }
                                 }
                                 if first_move_pending && matches!(translated, InputEvent::MouseMove { .. }) {
                                     first_move_pending = false;
@@ -2439,6 +2460,12 @@ async fn main() -> Result<()> {
 
             // Edge detection polling + cursor keep-hidden.
             _ = edge_check_interval.tick() => {
+                // A peer is holding a key down here: repeat it (ADR 0047).
+                if controlled_by.is_some() {
+                    if let Some((keycode, modifiers)) = repeater.as_mut().and_then(|r| r.due(Instant::now())) {
+                        let _ = platform.inject(&InputEvent::KeyDown { keycode, modifiers });
+                    }
+                }
                 // The portal answers on its own task; tell the UI when it does.
                 let access = platform.capture_access();
                 if access != capture_access {
