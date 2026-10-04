@@ -363,7 +363,9 @@ mod tests {
     #[test]
     fn normalization_settings_round_trip_through_toml() {
         let mut config = make_config("local");
+        // Different values, set explicitly: each must survive on its own.
         config.match_physical_size = true;
+        config.match_cursor_size = false;
         config.pointer_speed.insert("peer-a".into(), 1.5);
         let text = toml::to_string(&config).unwrap();
         let back: Config = toml::from_str(&text).unwrap();
