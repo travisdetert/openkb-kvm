@@ -34,10 +34,12 @@ pub struct Config {
     #[serde(default = "default_source_model")]
     pub source_model: String,
     /// Scale motion to every peer by its density relative to ours (ADR 0023).
-    #[serde(default)]
+    /// On by default: normalizing the machines is the point (ADR 0044).
+    #[serde(default = "on")]
     pub match_physical_size: bool,
     /// Ask peers we drive to show their cursor at our physical cursor size.
-    #[serde(default)]
+    /// On by default (ADR 0044).
+    #[serde(default = "on")]
     pub match_cursor_size: bool,
     /// Pointer speed per peer machine id, 0.5–2.0; absent means 1.
     #[serde(default)]
@@ -46,6 +48,10 @@ pub struct Config {
     /// which is read once to migrate and no longer written.
     #[serde(default)]
     pub layout: Option<crate::screen::layout::Layout>,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -59,8 +65,8 @@ impl Default for Config {
             saved_screens: Vec::new(),
             download_dir: default_download_dir(),
             source_model: default_source_model(),
-            match_physical_size: false,
-            match_cursor_size: false,
+            match_physical_size: true,
+            match_cursor_size: true,
             pointer_speed: Default::default(),
             layout: None,
         }
@@ -277,6 +283,21 @@ fn default_socket_path() -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// ADR 0044: normalization is on unless the user turned it off.
+    #[test]
+    fn normalization_is_on_by_default_and_respects_an_explicit_off() {
+        let fresh = Config::default();
+        assert!(fresh.match_cursor_size && fresh.match_physical_size);
+        // A saved config from before the keys existed: the same file without them.
+        let saved = toml::to_string_pretty(&fresh).unwrap();
+        let without: String = saved.lines().filter(|l| !l.starts_with("match_")).map(|l| format!("{l}\n")).collect();
+        let unset: Config = toml::from_str(&without).unwrap();
+        assert!(unset.match_cursor_size && unset.match_physical_size, "absent keys mean on");
+        let off: Config = toml::from_str(&format!("match_cursor_size = false\n{without}")).unwrap();
+        assert!(!off.match_cursor_size, "an explicit off stays off");
+    }
+
 
     #[cfg(unix)]
     fn mode(path: &std::path::Path) -> u32 {
