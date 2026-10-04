@@ -113,12 +113,14 @@ sequenceDiagram
     A->>A: Check known_peers.toml for B's machine_id
 
     alt First connection (unknown peer)
-        A->>UI: PeerAuthRequest { machine_id, hostname, fingerprint }
-        UI->>UI: Show fingerprint verification dialog
-        alt User accepts
+        A->>B: PairCommit H(nA) · B->>A: PairCommit H(nB)
+        A->>B: PairReveal nA (only after H(nB)) · B->>A: PairReveal nB
+        A->>UI: PeerAuthRequest { fingerprint, pairing_code(fpA,nA,fpB,nB) }
+        Note over UI: Shows a 6-digit code from BOTH keys.<br/>B's screen shows the same code — or a<br/>different one if someone is in between.
+        alt Codes match — user pairs
             UI->>A: AcceptPeer { machine_id, fingerprint }
+            A->>A: fingerprint == the LIVE connection's? (else refuse, re-ask)
             A->>A: Store in known_peers.toml (trusted: true)
-            A->>A: Proceed with connection
         else User rejects
             UI->>A: RejectPeer { machine_id }
             A->>A: Drop connection
@@ -128,10 +130,33 @@ sequenceDiagram
         A->>A: Auto-trust, proceed with connection
 
     else Known peer, fingerprint changed
-        A->>UI: PeerAuthRequest (same dialog as a new device)
-        Note over UI: User must re-verify — no distinct "key changed"<br/>warning yet (plan H3)
+        A->>UI: PeerAuthRequest { key_changed: true, pairing_code }
+        Note over UI: Red "identity changed" dialog
     end
 ```
+
+**Pairing rules (ADR 0041, `security::pairing`):**
+- **Pairing code, by commit-then-reveal.** Each side commits to a random
+  nonce (`PairCommit`, a hash) and reveals it (`PairReveal`) only after
+  receiving the other side's commitment. The six digits come from both
+  fingerprints *and* both nonces. An interceptor must fix its nonce before it
+  sees the honest one, so it cannot search for a match. (Fingerprints alone
+  are public, so a code made only from them could be ground offline.)
+- **Abandoned runs are budgeted.** An interceptor sees each code before
+  revealing, so it could abandon mismatches and retry. After 3 runs that
+  revealed our nonce without reaching a code, pairing pauses until restart,
+  and the user is told.
+- **Bound to the live connection.** An Accept counts only if its fingerprint
+  is the one the live connection proved. A second connection claiming a
+  paired machine's id with a different key never replaces the trusted
+  connection, and never takes over a pending one.
+- **A new key is a new question.** A different key for a machine that is
+  already pending is asked about again.
+- **Pending questions are re-asked to a window that opens later** (on
+  `GetStatus`). The tray app starts hidden, and a missed question used to
+  leave the peer connected with nobody asked.
+- **Forget device** (`ForgetPeer`, the device panel) removes trust and drops
+  the connection at once. If the device connects again, you are asked again.
 
 ### Known Peers Storage
 

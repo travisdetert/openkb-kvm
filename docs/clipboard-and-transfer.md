@@ -236,7 +236,19 @@ offer comes from the network:
   was joined as given — any peer could write anywhere in the account;
 - an existing file is never replaced (`a (1).txt`, …);
 - at most `MAX_FILE_BYTES` (4 GiB), and never more than the declared size;
-- a transfer that fails its hash or size check, or a write, leaves no file.
+- a transfer that fails its hash or size check, or a write, leaves no file;
+- **bounded per peer** (`check_offer`, ADR 0042): at most
+  `MAX_ACTIVE_PER_PEER` (4) at once, no reused transfer id, and only if the
+  disk keeps `FREE_SPACE_MARGIN` (1 GiB) free after everything in flight;
+- names with invisible formatting characters are refused — a right-to-left
+  override makes `photo‮gpj.command` look like a `.jpg`;
+- **quarantined on macOS** (`com.apple.quarantine`), so Gatekeeper checks a
+  received file before it can run, like a download;
+- the accept is sent only once the receiving file exists (it used to precede
+  it, so a failure meant accept-then-reject).
+
+Still automatic: a paired peer's offer is accepted without a prompt (plan
+1.7, open).
 
 Files can be sent between peers using an offer/accept/reject flow over the existing TLS connection. Transfers are chunked and integrity-verified.
 

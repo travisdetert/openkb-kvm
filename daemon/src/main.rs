@@ -131,6 +131,41 @@ fn remove_pid_file() {
 
 /// Whether a peer is currently trusted: we have its reported fingerprint and the
 /// user has accepted that exact fingerprint for this machine_id (TOFU).
+/// The pairing question for `machine_id`, if one should be asked now: the peer
+/// is not trusted, its commit-then-reveal exchange has produced a code, and
+/// this exact question is not already open (ADR 0041). Records it as open.
+#[allow(clippy::too_many_arguments)]
+fn pairing_prompt(
+    machine_id: &str,
+    hostname: &str,
+    fingerprint: &str,
+    local_fingerprint: &str,
+    known_peers: &security::auth::KnownPeers,
+    exchanges: &HashMap<String, security::pairing::Exchange>,
+    pending_auth: &mut HashMap<String, (String, String)>,
+    force: bool,
+) -> Option<DaemonEvent> {
+    if known_peers.is_trusted(machine_id, fingerprint) {
+        return None;
+    }
+    let code = exchanges.get(machine_id)?.code(local_fingerprint, fingerprint)?;
+    let open = pending_auth.get(machine_id).map(|(f, c)| (f.as_str(), c.as_str()));
+    if !force && !security::pairing::should_prompt(open, fingerprint, &code) {
+        return None;
+    }
+    pending_auth.insert(machine_id.to_string(), (fingerprint.to_string(), code.clone()));
+    Some(DaemonEvent::PeerAuthRequest {
+        machine_id: machine_id.to_string(),
+        hostname: hostname.to_string(),
+        fingerprint: fingerprint.to_string(),
+        pairing_code: code,
+        key_changed: security::pairing::key_changed(
+            known_peers.peers.get(machine_id).map(|p| (p.fingerprint.as_str(), p.trusted)),
+            fingerprint,
+        ),
+    })
+}
+
 fn peer_trusted(
     known_peers: &security::auth::KnownPeers,
     peer_fingerprints: &HashMap<String, String>,
@@ -499,6 +534,7 @@ async fn main() -> Result<()> {
     // Initialize TLS certificates.
     let cert_manager = security::cert::CertManager::new()?;
     let (cert_pem, key_pem, fingerprint) = cert_manager.ensure_cert()?;
+    let local_fingerprint = fingerprint.clone();
     info!("TLS certificate fingerprint: {}", fingerprint);
     recorder.record_once(kinds::TLS_CERT_READY, Some(fingerprint.clone()));
 
@@ -605,6 +641,11 @@ async fn main() -> Result<()> {
     }
     // Which peer is currently forwarding input to us (if any).
     let mut controlled_by: Option<String> = None;
+    // Keys and buttons injected for the peer driving us, released when it
+    // stops driving — however that happens (M3).
+    let mut held = input::held::HeldInput::default();
+    // Who the local user last took control back from, and when (M2).
+    let mut last_reclaim: Option<(String, Instant)> = None;
     // Normalization (ADR 0023): our display, each peer's (and whether it asks
     // for cursor-size matching while it drives us), and the cursor scale now
     // applied here.
@@ -654,7 +695,12 @@ async fn main() -> Result<()> {
     let mut known_peers = security::auth::KnownPeers::load()
         .unwrap_or_else(|_| security::auth::KnownPeers { peers: HashMap::new() });
     let mut peer_fingerprints: HashMap<String, String> = HashMap::new(); // machine_id → reported fingerprint
-    let mut pending_auth: HashSet<String> = HashSet::new(); // machine_ids awaiting user accept/reject
+    // machine_id → the (fingerprint, pairing code) the user is being asked about (H2, H3).
+    let mut pending_auth: HashMap<String, (String, String)> = HashMap::new();
+    // machine_id → the commit-then-reveal exchange producing its pairing code (ADR 0041).
+    let mut pair_exchanges: HashMap<String, security::pairing::Exchange> = HashMap::new();
+    // Pairing runs that revealed our nonce but never reached a code (ADR 0041).
+    let mut pair_budget = security::pairing::Budget::default();
 
     // File transfer state.
     let mut active_sends: HashMap<String, (String, PathBuf, TransferProgress)> = HashMap::new(); // transfer_id → (peer_id, file_path, progress)
@@ -709,6 +755,19 @@ async fn main() -> Result<()> {
             crossing_for = now_described;
         }
 
+        // Let go of anything a peer held down once it is no longer driving us
+        // (disconnect, local reclaim, FocusLeave, forgotten…): every path that
+        // ends control lands here.
+        if let Some(owner) = held.owner() {
+            if controlled_by.as_deref() != Some(owner) {
+                let ups = held.release_all();
+                info!("Released {} key(s)/button(s) still held when control ended", ups.len());
+                for up in &ups {
+                    let _ = platform.inject(up);
+                }
+            }
+        }
+
         // Tell a machine we stopped driving it.
         let driving = match &focus {
             FocusState::Remote(id) => Some(id.clone()),
@@ -749,8 +808,12 @@ async fn main() -> Result<()> {
                 use ipc::protocol::UiRequest;
                 match &request {
                     UiRequest::ConnectPeer { address } => {
-                        info!("Manual connect to {}", address);
-                        dialer.dial(None, vec![address.clone()], Duration::ZERO);
+                        if connections.values().any(|h| &h.address == address) {
+                            debug!("Already connected to {}; not dialling again", address);
+                        } else {
+                            info!("Manual connect to {}", address);
+                            dialer.dial(None, vec![address.clone()], Duration::ZERO);
+                        }
                     }
                     UiRequest::DisconnectPeer { machine_id } => {
                         let machine_id = machine_id.clone();
@@ -876,6 +939,23 @@ async fn main() -> Result<()> {
                             uptime_secs: daemon_start.elapsed().as_secs(),
                         };
                         let _ = broadcast_tx.send(DaemonEvent::Status(status)).await;
+
+                        // Pairing questions still waiting for an answer. Each is
+                        // broadcast once, when the peer connects — a window that was
+                        // not up yet (the tray app starts hidden) never saw it, and
+                        // the peer sat connected with nobody asked (found while
+                        // capturing the pairing screenshots, 2026-10-03).
+                        let open: Vec<(String, String)> =
+                            pending_auth.iter().map(|(id, (fp, _))| (id.clone(), fp.clone())).collect();
+                        for (id, fp) in open {
+                            let Some(hostname) = connections.get(&id).map(|h| h.hostname.clone()) else { continue };
+                            if let Some(event) = pairing_prompt(
+                                &id, &hostname, &fp, &local_fingerprint,
+                                &known_peers, &pair_exchanges, &mut pending_auth, true,
+                            ) {
+                                let _ = broadcast_tx.send(event).await;
+                            }
+                        }
 
                         // Also send current arrangement so UI reflects saved positions.
                         let ui_screens: Vec<ScreenRect> = arrangement.screens.values().map(|s| {
@@ -1069,6 +1149,30 @@ async fn main() -> Result<()> {
                     UiRequest::AcceptPeer { machine_id, fingerprint } => {
                         let machine_id = machine_id.clone();
                         let fingerprint = fingerprint.clone();
+                        // Trust only what the live connection proved (H2): the
+                        // dialog may be stale, or another connection may have
+                        // taken its place since it was shown.
+                        let live = connections.contains_key(&machine_id).then(|| peer_fingerprints.get(&machine_id)).flatten();
+                        if !security::pairing::accept_matches_live(live.map(String::as_str), &fingerprint) {
+                            warn!(
+                                "Refusing to trust {}: accepted fingerprint {} is not the live connection's ({})",
+                                machine_id, fingerprint, live.map(String::as_str).unwrap_or("none")
+                            );
+                            let _ = broadcast_tx.send(DaemonEvent::Error {
+                                message: "That device's identity changed before you accepted it. Check the new fingerprint.".into(),
+                            }).await;
+                            if let (Some(live_fp), Some(hostname)) =
+                                (live.cloned(), connections.get(&machine_id).map(|h| h.hostname.clone()))
+                            {
+                                if let Some(event) = pairing_prompt(
+                                    &machine_id, &hostname, &live_fp, &local_fingerprint,
+                                    &known_peers, &pair_exchanges, &mut pending_auth, true,
+                                ) {
+                                    let _ = broadcast_tx.send(event).await;
+                                }
+                            }
+                            continue;
+                        }
                         let hostname = known_peers
                             .peers
                             .get(&machine_id)
@@ -1085,6 +1189,7 @@ async fn main() -> Result<()> {
                         }
                         peer_fingerprints.insert(machine_id.clone(), fingerprint);
                         pending_auth.remove(&machine_id);
+                        if pair_exchanges.remove(&machine_id).is_some() { pair_budget.abandoned(&machine_id); }
                         // Now trusted: bring it up to date with our clipboard, which
                         // it was not sent while unpaired.
                         if let (Some(content), Some(hash), Some(handle)) =
@@ -1097,12 +1202,17 @@ async fn main() -> Result<()> {
                         }
                         recorder.record_once(kinds::FINGERPRINT_ACCEPTED, Some(machine_id));
                     }
-                    UiRequest::RejectPeer { machine_id } => {
+                    UiRequest::RejectPeer { machine_id } | UiRequest::ForgetPeer { machine_id } => {
                         let machine_id = machine_id.clone();
-                        info!("User rejected peer {} — dropping connection", machine_id);
-                        recorder.record_failure(failures::FINGERPRINT_REJECTED, machine_id.clone());
+                        if matches!(request, UiRequest::ForgetPeer { .. }) {
+                            info!("User forgot peer {} — removing its trust and dropping the connection", machine_id);
+                        } else {
+                            info!("User rejected peer {} — dropping connection", machine_id);
+                            recorder.record_failure(failures::FINGERPRINT_REJECTED, machine_id.clone());
+                        }
                         let _ = known_peers.remove_peer(&machine_id);
                         pending_auth.remove(&machine_id);
+                        if pair_exchanges.remove(&machine_id).is_some() { pair_budget.abandoned(&machine_id); }
                         peer_fingerprints.remove(&machine_id);
                         if let Some(handle) = connections.remove(&machine_id) {
                             drop(handle);
@@ -1155,11 +1265,28 @@ async fn main() -> Result<()> {
                         // agree on which connection to keep.
                         if connections.contains_key(&machine_id) {
                             let we_are_lower = config.machine_id < machine_id;
-                            let keep_new = if we_are_lower {
+                            let tiebreak_keeps_new = if we_are_lower {
                                 is_initiator // we're lower, keep our outgoing
                             } else {
                                 !is_initiator // we're higher, keep incoming (peer's outgoing)
                             };
+                            // The tie-break is for two connections of the SAME
+                            // identity; a different key never displaces a trusted
+                            // connection (H2, security::pairing).
+                            let existing_fp = peer_fingerprints.get(&machine_id).cloned().unwrap_or_default();
+                            let keep_new = security::pairing::on_duplicate(
+                                &existing_fp,
+                                known_peers.is_trusted(&machine_id, &existing_fp),
+                                &cert_fingerprint,
+                                known_peers.is_trusted(&machine_id, &cert_fingerprint),
+                                tiebreak_keeps_new,
+                            ) == security::pairing::Duplicate::KeepNew;
+                            if existing_fp != cert_fingerprint && !keep_new {
+                                warn!(
+                                    "Refusing a second connection claiming {} with a different key ({}); keeping the existing one",
+                                    machine_id, cert_fingerprint
+                                );
+                            }
                             if keep_new {
                                 info!("Replacing existing connection with {} (initiator={}, we_are_lower={})",
                                     machine_id, is_initiator, we_are_lower);
@@ -1183,7 +1310,14 @@ async fn main() -> Result<()> {
                         // (so heartbeats/layout work) but input is gated until accepted —
                         // see the trust checks on input forward/inject below.
                         peer_fingerprints.insert(machine_id.clone(), cert_fingerprint.clone());
-                        if !known_peers.is_trusted(&machine_id, &cert_fingerprint) {
+                        // Each connection pairs afresh: an exchange from an earlier
+                        // connection has already revealed its nonce. If it never
+                        // reached a code, that run was abandoned.
+                        if pair_exchanges.remove(&machine_id).is_some() {
+                            pair_budget.abandoned(&machine_id);
+                        }
+                        let start_pairing = !known_peers.is_trusted(&machine_id, &cert_fingerprint);
+                        if start_pairing {
                             if !known_peers.is_known(&machine_id) {
                                 let _ = known_peers.trust_peer(security::auth::KnownPeer {
                                     machine_id: machine_id.clone(),
@@ -1192,14 +1326,7 @@ async fn main() -> Result<()> {
                                     trusted: false,
                                 });
                             }
-                            if pending_auth.insert(machine_id.clone()) {
-                                warn!("Peer {} ({}) is not trusted — requesting user authorization", peer_hostname, machine_id);
-                                let _ = broadcast_tx.send(DaemonEvent::PeerAuthRequest {
-                                    machine_id: machine_id.clone(),
-                                    hostname: peer_hostname.clone(),
-                                    fingerprint: cert_fingerprint.clone(),
-                                }).await;
-                            }
+                            warn!("Peer {} ({}) is not trusted — pairing (commit-then-reveal), then asking the user", peer_hostname, machine_id);
                         } else {
                             pending_auth.remove(&machine_id);
                         }
@@ -1221,6 +1348,12 @@ async fn main() -> Result<()> {
                             cursor_points,
                             match_cursor_size: config.match_cursor_size,
                         }).await;
+                        if start_pairing {
+                            // Step 1 of pairing: commit to a fresh nonce (ADR 0041).
+                            let exchange = security::pairing::Exchange::random();
+                            let _ = handle.send(WireMessage::PairCommit { commitment: exchange.commitment() }).await;
+                            pair_exchanges.insert(machine_id.clone(), exchange);
+                        }
                         connections.insert(machine_id.clone(), handle);
                         connecting.remove(&machine_id);
                         // A stream from a previous session for this peer is stale.
@@ -1295,6 +1428,13 @@ async fn main() -> Result<()> {
                     PeerEvent::Disconnected { machine_id } => {
                         // Drop any half-received clipboard payload; it can never complete.
                         clipboard_streams.remove(&machine_id);
+                        // Its pairing exchange and open question died with the
+                        // connection: a reconnect pairs afresh, with a new code. A run
+                        // cut off after we revealed counts as abandoned.
+                        if pair_exchanges.remove(&machine_id).is_some() {
+                            pair_budget.abandoned(&machine_id);
+                        }
+                        pending_auth.remove(&machine_id);
                         if let Some(handle) = connections.remove(&machine_id) {
                             warn!("Peer disconnected: {} ({})", handle.hostname, machine_id);
                             apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &connections);
@@ -1338,13 +1478,76 @@ async fn main() -> Result<()> {
                         // layout, restart, locate — needs a trusted fingerprint.
                         // Checking each message separately missed some: an unpaired
                         // peer could restart this daemon or write files.
-                        if !matches!(message, WireMessage::Ping(_) | WireMessage::Pong(_))
-                            && !peer_trusted(&known_peers, &peer_fingerprints, &machine_id)
+                        if !matches!(
+                            message,
+                            WireMessage::Ping(_) | WireMessage::Pong(_) | WireMessage::PairCommit { .. } | WireMessage::PairReveal { .. }
+                        ) && !peer_trusted(&known_peers, &peer_fingerprints, &machine_id)
                         {
                             debug!("Dropping {} from unpaired peer {}", message_kind(&message), machine_id);
                             continue;
                         }
                         match message {
+                            // Pairing (ADR 0041). Its own messages are the only ones an
+                            // unpaired peer may send besides heartbeats.
+                            WireMessage::PairCommit { commitment } => {
+                                let Some(handle) = connections.get(&machine_id) else { continue };
+                                if !pair_exchanges.contains_key(&machine_id) {
+                                    // The peer started pairing (we already trust it, or it
+                                    // got there first): commit before revealing anything.
+                                    let exchange = security::pairing::Exchange::random();
+                                    let _ = handle.send(WireMessage::PairCommit { commitment: exchange.commitment() }).await;
+                                    pair_exchanges.insert(machine_id.clone(), exchange);
+                                }
+                                if let Some(nonce) = pair_exchanges.get_mut(&machine_id).and_then(|e| e.on_commitment(commitment)) {
+                                    // Revealing hands the peer this run's code before it
+                                    // reveals its own; bounded so an interceptor cannot
+                                    // abandon runs until one matches (ADR 0041).
+                                    match pair_budget.try_reveal(&machine_id) {
+                                        security::pairing::Reveal::Allowed => {
+                                            let _ = handle.send(WireMessage::PairReveal { nonce }).await;
+                                        }
+                                        security::pairing::Reveal::JustTripped => {
+                                            warn!("Pairing paused: {} pairing runs were abandoned after we revealed", security::pairing::MAX_UNFINISHED_RUNS);
+                                            let _ = broadcast_tx.send(DaemonEvent::Error {
+                                                message: "Several pairing attempts were abandoned partway — someone may be trying to impersonate a device. Pairing is paused until OpenKB-KVM restarts.".into(),
+                                            }).await;
+                                        }
+                                        security::pairing::Reveal::Refused => {
+                                            debug!("Pairing paused; not revealing to {}", machine_id);
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            WireMessage::PairReveal { nonce } => {
+                                let Some(exchange) = pair_exchanges.get_mut(&machine_id) else { continue };
+                                if let Err(why) = exchange.on_reveal(nonce) {
+                                    // A run abandoned after we revealed: counted, and the
+                                    // connection dropped — a retry needs a new connection.
+                                    warn!("Pairing with {} failed: {} — dropping the connection", machine_id, why);
+                                    pair_exchanges.remove(&machine_id);
+                                    pair_budget.abandoned(&machine_id);
+                                    if connections.remove(&machine_id).is_some() {
+                                        apply_layout(&mut arrangement, &layout, &config.machine_id, local_size, &connections);
+                                        peers.lock().await.entry(machine_id.clone()).and_modify(|p| p.connected = false);
+                                        let _ = broadcast_tx.send(DaemonEvent::PeerDisconnected { machine_id: machine_id.clone() }).await;
+                                    }
+                                    continue;
+                                }
+                                // A code exists: this run finished.
+                                pair_budget.finished(&machine_id);
+                                let (Some(fp), Some(hostname)) = (
+                                    peer_fingerprints.get(&machine_id).cloned(),
+                                    connections.get(&machine_id).map(|h| h.hostname.clone()),
+                                ) else { continue };
+                                if let Some(event) = pairing_prompt(
+                                    &machine_id, &hostname, &fp, &local_fingerprint,
+                                    &known_peers, &pair_exchanges, &mut pending_auth, false,
+                                ) {
+                                    let _ = broadcast_tx.send(event).await;
+                                }
+                                continue;
+                            }
                             WireMessage::Ping(ts) => {
                                 clocks.entry(machine_id.clone()).or_default().on_ping(ts);
                                 if let Some(handle) = connections.get_mut(&machine_id) {
@@ -1399,6 +1602,8 @@ async fn main() -> Result<()> {
                                 );
                                 if let Err(e) = platform.inject(&translated) {
                                     warn!("Failed to inject input: {}", e);
+                                } else {
+                                    held.note(&machine_id, &translated);
                                 }
                                 if first_move_pending && matches!(translated, InputEvent::MouseMove { .. }) {
                                     first_move_pending = false;
@@ -1409,6 +1614,21 @@ async fn main() -> Result<()> {
                                 // Security gate: ignore focus hand-off from untrusted peers.
                                 if !peer_trusted(&known_peers, &peer_fingerprints, &machine_id) {
                                     warn!("Ignoring FocusEnter from untrusted peer {}", machine_id);
+                                    continue;
+                                }
+                                // The person at this machine just took control back from
+                                // this peer: refuse it for a moment (M2). Answer with a
+                                // reclaim so it releases its own input instead of
+                                // forwarding into nothing.
+                                if !security::control::may_take_control(
+                                    last_reclaim.as_ref().map(|(id, at)| (id.as_str(), *at)),
+                                    &machine_id,
+                                    Instant::now(),
+                                ) {
+                                    warn!("Refusing control from {}: the local user took it back moments ago", machine_id);
+                                    if let Some(handle) = connections.get(&machine_id) {
+                                        let _ = handle.send(WireMessage::FocusReclaim).await;
+                                    }
                                     continue;
                                 }
                                 timing::mark("enter_handled", format_args!(
@@ -1640,13 +1860,27 @@ async fn main() -> Result<()> {
                                     if let Some(handle) = connections.get(&machine_id) {
                                         let _ = handle.send(WireMessage::FileReject { transfer_id }).await;
                                     }
-                                } else {
-                                    // Auto-accept: send FileAccept back.
+                                } else if let Err(why) = transfer::receiver::check_offer(
+                                    active_receives.contains_key(&transfer_id),
+                                    active_receives.values().filter(|(peer, _, _)| peer == &machine_id).count(),
+                                    active_receives.values().filter(|(peer, _, _)| peer == &machine_id).map(|(_, _, p)| p.bytes_total).sum(),
+                                    size,
+                                    transfer::receiver::free_bytes(&download_dir),
+                                ) {
+                                    // Bounded per peer (plan M4).
+                                    warn!("Refusing file offer from {}: {}", machine_id, why);
                                     if let Some(handle) = connections.get(&machine_id) {
-                                        let _ = handle.send(WireMessage::FileAccept { transfer_id: transfer_id.clone() }).await;
+                                        let _ = handle.send(WireMessage::FileReject { transfer_id }).await;
                                     }
+                                } else {
+                                    // Accept only once the receiver exists — an accept
+                                    // followed by a reject used to start the sender
+                                    // streaming into nothing.
                                     match FileReceiver::new(&download_dir, &filename, size, sha256).await {
                                         Ok(receiver) => {
+                                            if let Some(handle) = connections.get(&machine_id) {
+                                                let _ = handle.send(WireMessage::FileAccept { transfer_id: transfer_id.clone() }).await;
+                                            }
                                             let progress = TransferProgress::new(transfer_id.clone(), filename.clone(), size);
                                             let _ = broadcast_tx.send(DaemonEvent::FileTransferProgress {
                                                 transfer_id: transfer_id.clone(),
@@ -1843,11 +2077,17 @@ async fn main() -> Result<()> {
                         };
 
                         // Remove stale entries for the same hostname with a different machine_id
-                        // (happens when a peer regenerates its config/UUID).
+                        // (happens when a peer regenerates its config/UUID) — never one
+                        // with a live connection. Adverts are unauthenticated: one
+                        // reusing a connected peer's hostname used to drop that
+                        // connection (plan M6). A live connection ends on its own
+                        // terms (heartbeat, disconnect), not on hearsay.
                         {
                             let mut peers_guard = peers.lock().await;
                             let stale_ids: Vec<String> = peers_guard.iter()
-                                .filter(|(id, p)| p.hostname == peer.hostname && *id != &peer.machine_id)
+                                .filter(|(id, p)| {
+                                    p.hostname == peer.hostname && *id != &peer.machine_id && !connections.contains_key(*id)
+                                })
                                 .map(|(id, _)| id.clone())
                                 .collect();
                             for stale_id in &stale_ids {
@@ -1860,7 +2100,17 @@ async fn main() -> Result<()> {
                             }
                             peers_guard.insert(peer.machine_id.clone(), peer_info.clone());
                         }
-                        discovered_addresses.insert(peer.machine_id.clone(), peer.addresses.clone());
+                        // Where to reach it. While connected, keep the addresses that
+                        // work; offline, try the known ones first and the advertised
+                        // ones after — an unauthenticated advert must not redirect
+                        // reconnects (plan M6; a wrong address now only reaches an
+                        // untrusted impostor, ADR 0038, but it cost the connection).
+                        let merged = net::discovery_addresses::merge(
+                            discovered_addresses.get(&peer.machine_id).map(Vec::as_slice),
+                            &peer.addresses,
+                            connections.contains_key(&peer.machine_id),
+                        );
+                        discovered_addresses.insert(peer.machine_id.clone(), merged);
                         let _ = broadcast_tx.send(DaemonEvent::PeerDiscovered(peer_info)).await;
 
                         // Auto-connect to discovered peers.
@@ -2131,6 +2381,7 @@ async fn main() -> Result<()> {
                             if let Some(handle) = connections.get(controller_id) {
                                 let _ = handle.send(WireMessage::FocusReclaim).await;
                             }
+                            last_reclaim = Some((controller_id.clone(), Instant::now()));
                             controlled_by = None;
                             platform.set_receiving_remote(false);
                             arm_reclaim_at = None;

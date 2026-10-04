@@ -8,6 +8,9 @@ use super::protocol::WireMessage;
 /// hitting this limit means something is malformed rather than merely large.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
+/// Most a decoder reserves ahead of bytes it has actually received.
+const RESERVE_STEP: usize = 64 * 1024;
+
 /// Length-prefixed bincode codec for wire protocol messages.
 /// Format: [4-byte big-endian length][bincode payload]
 #[derive(Debug)]
@@ -32,7 +35,10 @@ impl Decoder for MessageCodec {
         }
 
         if src.len() < 4 + length {
-            src.reserve(4 + length - src.len());
+            // Grow toward the frame in bounded steps as bytes actually arrive:
+            // reserving the declared length up front let any connection — even
+            // one that never sends the rest — pin 16 MB (plan M5).
+            src.reserve((4 + length - src.len()).min(RESERVE_STEP));
             return Ok(None);
         }
 
@@ -74,6 +80,19 @@ impl Encoder<WireMessage> for MessageCodec {
 
 #[cfg(test)]
 mod tests {
+
+    /// Attack (M5): a 16 MB length prefix followed by nothing must not make
+    /// the decoder reserve 16 MB.
+    #[test]
+    fn a_giant_length_prefix_reserves_only_a_bounded_step() {
+        let mut codec = MessageCodec;
+        let mut buf = BytesMut::new();
+        buf.extend_from_slice(&((MAX_FRAME_BYTES as u32).to_be_bytes()));
+        buf.extend_from_slice(&[0u8; 8]);
+        assert!(codec.decode(&mut buf).unwrap().is_none());
+        assert!(buf.capacity() <= 2 * RESERVE_STEP, "reserved {} bytes ahead of data", buf.capacity());
+    }
+
     use super::*;
 
     fn roundtrip(msg: WireMessage) -> WireMessage {

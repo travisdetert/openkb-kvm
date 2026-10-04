@@ -1,6 +1,6 @@
 # Pre-production security plan
 
-Date: 2026-10-03 · Status: **Phase 0 done (v0.2.2); Phases 1–3 open** · Reviewed v0.2.1 / `main` at `3fab49d`
+Date: 2026-10-03 · Status: **Phase 0 done (v0.2.2); Phase 1 mostly done; Phases 2–3 open** · Reviewed v0.2.1 / `main` at `3fab49d`
 
 | Phase 0 item | Finding | Status | How we know |
 |---|---|---|---|
@@ -10,6 +10,18 @@ Date: 2026-10-03 · Status: **Phase 0 done (v0.2.2); Phases 1–3 open** · Revi
 | 0.4 | H4 | **fixed** (ADR 0040) | tested: `clipboard::tests::concealed_*`, `emptied_*`; live on a macOS pasteboard (`live_marker`); Windows/X11 compile-checked only |
 | 0.5 | M13, L (logs) | **fixed** | tested: `tests/no_keystroke_logs.rs` (shown to fail when a keystroke log is reintroduced) |
 | 0.6 | docs | **done** | docs/security.md, SECURITY.md corrected; reporting channel pending a public repo |
+
+| Phase 1 item | Finding | Status | How we know |
+|---|---|---|---|
+| 1.1 | H2 | **fixed** (ADR 0041) | tested: `security::pairing::tests::untrusted_cannot_*`, `accept_does_not_transfer_*` (decision functions; the coordinator wiring is reviewed, not end-to-end tested) |
+| 1.2 | H3 | **fixed** (ADR 0041, commit-then-reveal) | tested: `nothing_is_revealed_before_the_peer_commits`, `a_reveal_that_does_not_open_the_commitment_is_refused`, `the_code_depends_on_both_nonces`, `a_changed_key_is_*`, `abandoned_runs_cannot_be_retried_indefinitely`; attack against the real binary: `tests/attack_pairing_retry.rs` (8/8 reveals without the budget, 3 with it); live: two daemons show the same code, and a new one on reconnect. A first fingerprint-only design was grindable and was caught by review before commit. **Not yet** checked by a person comparing codes across two real machines |
+| 1.3 | M7 | **fixed** (ADR 0041) | live: two local daemons — accept → trusted → Forget → removed from the trust store |
+| 1.4 | M2 | **partly**: cooldown done (ADR 0042) | tested: `a_peer_cannot_reseize_control_*`. **Open:** refuse while the screen is locked; persistent "being controlled by X" indicator |
+| 1.5 | M3 | **fixed** (ADR 0042) | tested: `input::held::tests::*`. Per-OS release of a held modifier not exercised on hardware |
+| 1.6 | M5, M6 | **fixed** (ADR 0042) | tested: `attack_slowloris`, `a_giant_length_prefix_*`, `handshake_slots_*`, `a_spoofed_advert_cannot_redirect_*` |
+| 1.7 | M4 | **partly** (ADR 0042) | tested: `offers_are_bounded_*`, `invisible_format_characters_are_refused`, `received_files_are_quarantined_on_macos`. **Open:** accept prompt |
+| 1.9 | review | **open** | peer events keyed by machine id, not connection: a replaced connection's queued messages / late Disconnected land on its successor. Tag events with a connection id |
+| 1.8 | L | **partly** | done: duplicate `ConnectPeer` skipped. **Open:** no `DisplayInfo`/`Layout` to unpaired peers, pairing-prompt rate limit, `RestartRequest` confirmation, escape-hotkey order |
 
 > People treat tools like this as vulnerability vectors, and they are not wrong.
 > A software KVM is, by construction, a **keylogger plus remote control**. It sees

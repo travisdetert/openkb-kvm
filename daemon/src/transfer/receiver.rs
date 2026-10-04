@@ -32,10 +32,90 @@ pub fn safe_file_name(name: &str) -> Option<String> {
     if last.is_empty() || last == "." || last == ".." || last.len() > 255 {
         return None;
     }
-    if last.chars().any(|c| c.is_control() || c == ':') {
+    if last.chars().any(|c| c.is_control() || c == ':' || is_invisible_format(c)) {
         return None;
     }
     Some(last.to_string())
+}
+
+/// Invisible formatting characters — bidirectional overrides and zero-width
+/// marks. `photo\u{202E}gpj.command` displays as "photocommand.jpg" but is a
+/// `.command` file that runs when opened (plan M4).
+fn is_invisible_format(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Concurrent incoming transfers allowed from one peer.
+pub const MAX_ACTIVE_PER_PEER: usize = 4;
+/// Disk space a transfer must leave free.
+pub const FREE_SPACE_MARGIN: u64 = 1024 * 1024 * 1024;
+
+/// Whether to accept an offer, given what this peer already has in flight
+/// (plan M4: a paired peer could open unlimited parallel 4 GB transfers and
+/// fill the disk). Pure; tested.
+pub fn check_offer(
+    duplicate_id: bool,
+    active_from_peer: usize,
+    bytes_in_flight: u64,
+    size: u64,
+    free_bytes: Option<u64>,
+) -> std::result::Result<(), &'static str> {
+    if duplicate_id {
+        return Err("a transfer with that id is already in progress");
+    }
+    if active_from_peer >= MAX_ACTIVE_PER_PEER {
+        return Err("too many transfers from this peer at once");
+    }
+    if size > MAX_FILE_BYTES {
+        return Err("file too large");
+    }
+    if let Some(free) = free_bytes {
+        if bytes_in_flight.saturating_add(size).saturating_add(FREE_SPACE_MARGIN) > free {
+            return Err("not enough free disk space");
+        }
+    }
+    Ok(())
+}
+
+/// Free space on the volume holding `dir`, when the OS says.
+pub fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+            return None;
+        }
+        #[allow(clippy::unnecessary_cast)]
+        Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// macOS: mark a received file as downloaded, so Gatekeeper checks it before
+/// it can run — a file from a peer is as untrusted as one from the web (M4).
+#[cfg(target_os = "macos")]
+fn quarantine(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // flags;timestamp;agent; — 0083: quarantined, user-approved-on-open unset.
+    let value = format!("0083;{:x};OpenKB-KVM;", secs);
+    let name = c"com.apple.quarantine";
+    let rc = unsafe {
+        libc::setxattr(c_path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0)
+    };
+    if rc != 0 {
+        tracing::warn!("Could not quarantine {}: {}", path.display(), std::io::Error::last_os_error());
+    }
 }
 
 /// Open a new file for `name` in `dir` without ever replacing one: `a.txt`,
@@ -129,6 +209,8 @@ impl FileReceiver {
                 self.bytes_written
             );
         }
+        #[cfg(target_os = "macos")]
+        quarantine(&self.path);
         info!("File received: {} ({} bytes)", self.path.display(), self.bytes_written);
         Ok(self.path)
     }
@@ -136,6 +218,41 @@ impl FileReceiver {
 
 #[cfg(test)]
 mod tests {
+
+    /// Attack (M4): a right-to-left override disguises an executable's extension.
+    #[test]
+    fn invisible_format_characters_are_refused() {
+        assert_eq!(safe_file_name("photo\u{202E}gpj.command"), None);
+        assert_eq!(safe_file_name("a\u{200B}b.txt"), None);
+        assert_eq!(safe_file_name("résumé.pdf").as_deref(), Some("résumé.pdf"));
+    }
+
+    /// Attack (M4): fill the disk with parallel offers.
+    #[test]
+    fn offers_are_bounded_per_peer_and_by_free_space() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        assert!(check_offer(false, 0, 0, GB, Some(10 * GB)).is_ok());
+        assert!(check_offer(true, 0, 0, 1, None).is_err(), "duplicate id");
+        assert!(check_offer(false, MAX_ACTIVE_PER_PEER, 0, 1, None).is_err(), "too many at once");
+        assert!(check_offer(false, 1, 8 * GB, 2 * GB, Some(10 * GB)).is_err(), "would leave under the margin");
+        assert!(check_offer(false, 0, 0, MAX_FILE_BYTES + 1, None).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn received_files_are_quarantined_on_macos() {
+        use sha2::Digest;
+        let dir = tempfile::tempdir().unwrap();
+        let data = b"#!/bin/sh\necho hi\n";
+        let hash = format!("{:x}", sha2::Sha256::digest(data));
+        let mut r = FileReceiver::new(dir.path(), "run.command", data.len() as u64, hash).await.unwrap();
+        r.write_chunk(data).await.unwrap();
+        let path = r.finalize().await.unwrap();
+        let out = std::process::Command::new("xattr").arg("-p").arg("com.apple.quarantine").arg(&path).output().unwrap();
+        assert!(out.status.success(), "no quarantine attribute on a received file");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("OpenKB-KVM"));
+    }
+
     use super::*;
 
     fn sha256_hex(data: &[u8]) -> String {

@@ -67,6 +67,48 @@ impl ClientCertVerifier for AcceptAnyClientCert {
     }
 }
 
+/// How long an inbound connection has for TLS plus Hello (the client side
+/// bounds its own the same way).
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Unfinished handshakes allowed from one address, and in total.
+pub const MAX_PENDING_PER_IP: usize = 4;
+pub const MAX_PENDING_TOTAL: usize = 32;
+
+/// Counts unfinished inbound handshakes (plan M5). A claimed slot is released
+/// when its `Slot` drops — at the end of the handshake task, however it ends.
+#[derive(Clone, Default)]
+pub struct HandshakeSlots(Arc<std::sync::Mutex<std::collections::HashMap<IpAddr, usize>>>);
+
+pub struct Slot {
+    slots: HandshakeSlots,
+    ip: IpAddr,
+}
+
+impl HandshakeSlots {
+    pub fn try_claim(&self, ip: IpAddr) -> Option<Slot> {
+        let mut map = self.0.lock().unwrap();
+        let total: usize = map.values().sum();
+        let mine = map.get(&ip).copied().unwrap_or(0);
+        if mine >= MAX_PENDING_PER_IP || total >= MAX_PENDING_TOTAL {
+            return None;
+        }
+        map.insert(ip, mine + 1);
+        Some(Slot { slots: self.clone(), ip })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut map = self.slots.0.lock().unwrap();
+        if let Some(n) = map.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.ip);
+            }
+        }
+    }
+}
+
 /// P2P server that listens for incoming peer connections.
 pub struct PeerServer {
     port: u16,
@@ -114,6 +156,7 @@ impl PeerServer {
     /// then Hello/HelloAck, then send a HandshakeComplete event to the coordinator.
     pub async fn run(self, coordinator_tx: mpsc::Sender<PeerEvent>) -> Result<()> {
         let listener = TcpListener::from_std(bind_peer_listener(self.port)?)?;
+        let slots = HandshakeSlots::default();
 
         loop {
             let (stream, addr) = listener.accept().await?;
@@ -124,13 +167,24 @@ impl PeerServer {
 
             let acceptor = self.tls_acceptor.clone();
             let coord_tx = coordinator_tx.clone();
+            let coord_tx_timeout = coordinator_tx.clone();
             let local_machine_id = self.local_machine_id.clone();
             let local_hostname = self.local_hostname.clone();
             let local_sw = self.local_screen_width;
             let local_sh = self.local_screen_height;
             let local_fp = self.local_fingerprint.clone();
 
+            // Bound unfinished handshakes (plan M5): per address and in total,
+            // and each must finish within HANDSHAKE_TIMEOUT. An established
+            // connection no longer holds a slot.
+            let Some(slot) = slots.try_claim(addr.ip()) else {
+                warn!("Refusing connection from {}: too many unfinished handshakes", addr);
+                continue;
+            };
+
             tokio::spawn(async move {
+                let _slot = slot;
+                let handshake = async move {
                 // TLS handshake.
                 let tls_stream = match acceptor.accept(stream).await {
                     Ok(s) => s,
@@ -179,6 +233,11 @@ impl PeerServer {
                     let _ = coord_tx
                         .send(PeerEvent::HandshakeFailed { address: addr.to_string() })
                         .await;
+                }
+                };
+                if tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await.is_err() {
+                    warn!("Handshake from {} did not finish within {}s; dropped", addr, HANDSHAKE_TIMEOUT.as_secs());
+                    let _ = coord_tx_timeout.send(PeerEvent::HandshakeFailed { address: addr.to_string() }).await;
                 }
             });
         }
@@ -290,6 +349,29 @@ pub fn parse_key(pem: &str) -> Result<PrivateKeyDer<'static>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn handshake_slots_cap_per_address_and_release_on_drop() {
+        let slots = HandshakeSlots::default();
+        let a: IpAddr = "192.0.2.1".parse().unwrap();
+        let b: IpAddr = "192.0.2.2".parse().unwrap();
+        let held: Vec<Slot> = (0..MAX_PENDING_PER_IP).map(|_| slots.try_claim(a).unwrap()).collect();
+        assert!(slots.try_claim(a).is_none(), "one address is capped");
+        assert!(slots.try_claim(b).is_some(), "others are not");
+        drop(held);
+        assert!(slots.try_claim(a).is_some(), "slots come back when handshakes end");
+    }
+
+    #[test]
+    fn handshake_slots_cap_the_total() {
+        let slots = HandshakeSlots::default();
+        let held: Vec<Slot> = (0..MAX_PENDING_TOTAL)
+            .map(|i| slots.try_claim(IpAddr::from([10, 0, (i / 250) as u8, (i % 250) as u8])).unwrap())
+            .collect();
+        assert!(slots.try_claim("10.9.9.9".parse().unwrap()).is_none());
+        drop(held);
+    }
+
     use super::*;
 
     fn generate_test_cert_and_key() -> (String, String) {

@@ -91,9 +91,12 @@ Use **M-mac** and **L-lin** for the first pass; repeat for each new pair.
       cursor does NOT cross and nothing is injected on the peer.** Log shows
       `not trusted` / `Ignoring … from untrusted peer`. **Expid:** TOFU is
       actually enforced (WS4) — the whole point.
-- [ ] Compare the fingerprint strings on both machines — they should reference
-      each peer's cert. Click **Accept & Trust** on both.
+- [ ] Both machines show **the same six-digit pairing code** (ADR 0041).
+      Click **Codes match — Pair** on both. (Different codes = someone in
+      between: Reject.)
 - [ ] After accepting, the peer shows **connected** and edge-crossing now works.
+- [ ] **Forget test:** open a paired peer's panel → **Forget device…** →
+      confirm. It drops at once and, when it reconnects, asks to pair again.
 - [ ] **Reject test:** on a third pairing (or after "forgetting" a peer), click
       **Reject** → connection drops, peer not controllable, log records the
       rejection.

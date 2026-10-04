@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { useAppStore } from '../store';
 import { LocalNormalization, PeerPointer } from './Normalize';
 
@@ -9,6 +9,7 @@ export function DeviceDetail() {
   const peers = useAppStore((s) => s.peers);
   const transfers = useAppStore((s) => s.transfers);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [confirmForget, setConfirmForget] = useState<string | null>(null);
 
   if (!selectedDevice) return null;
 
@@ -59,6 +60,37 @@ export function DeviceDetail() {
             <dd>{screenWidth} &times; {screenHeight}</dd>
           </dl>
         </section>
+
+        {!isLocal && peer && (
+          <section className="detail-section">
+            <h3>Trust</h3>
+            <p className="detail-hint">
+              A paired device can control this machine and share its clipboard. Forgetting it takes
+              that away now; if it connects again, you will be asked to accept it again.
+            </p>
+            {confirmForget === selectedDevice ? (
+              <div className="btn-row">
+                <button
+                  className="btn btn-sm btn-danger"
+                  onClick={() => {
+                    window.daemon.sendRequest({ type: 'ForgetPeer', payload: { machine_id: selectedDevice } });
+                    setConfirmForget(null);
+                    setSelectedDevice(null);
+                  }}
+                >
+                  Forget {hostname}
+                </button>
+                <button className="btn btn-sm" onClick={() => setConfirmForget(null)}>
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button className="btn btn-sm" onClick={() => setConfirmForget(selectedDevice)}>
+                Forget device…
+              </button>
+            )}
+          </section>
+        )}
 
         {isLocal && <LocalNormalization />}
         {!isLocal && peer && <PeerPointer machineId={selectedDevice} />}

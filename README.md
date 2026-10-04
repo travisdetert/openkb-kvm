@@ -6,13 +6,17 @@ Software KVM switch that lets you share a keyboard and mouse across multiple com
 |---|---|
 | ![OpenKB-KVM on first run, dark theme](docs/screenshots/main-no-peers-dark.png) | ![OpenKB-KVM on first run, light theme](docs/screenshots/main-no-peers-light.png) |
 
-*Regenerate with `npm run screenshots` (see [docs/scripts.md](docs/scripts.md#screenshots)).*
+| Pairing: both machines show the same code | A paired device, with Forget device |
+|---|---|
+| ![Pairing dialog with a six-digit code](docs/screenshots/pairing-dark.png) | ![A paired device's panel](docs/screenshots/paired-device-panel-light.png) |
+
+*Regenerate with `npm run screenshots` and `npm run screenshots:pairing` (see [docs/scripts.md](docs/scripts.md#screenshots)).*
 
 ## How It Works
 
 Push your cursor through the edge of one screen and it appears on the next machine — a deliberate push, so reaching for a menu bar never sends your keyboard away. Keyboard and mouse input follow, a soft glow and a ring close in on the cursor where it lands, and the machine you left hides its cursor. Clipboard text and images sync silently in the background, so a paste never waits. Files can be sent between machines with drag-and-drop.
 
-All traffic is encrypted over TLS with Trust-On-First-Use (TOFU) authentication: the first time a peer connects you're prompted to verify and accept its fingerprint, and **input is never forwarded to or injected from an unaccepted peer**. Peers discover each other automatically via mDNS — no configuration needed for basic LAN use.
+All traffic is encrypted over TLS 1.3, and every peer proves it holds its key. The first time two machines meet, both show the same six-digit pairing code — if the codes differ, someone is in between — and **input is never forwarded to or injected from an unpaired peer**. Security posture and open work: [SECURITY.md](SECURITY.md). Peers discover each other automatically via mDNS — no configuration needed for basic LAN use.
 
 ## Platform Support
 

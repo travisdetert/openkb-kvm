@@ -225,7 +225,7 @@ Single store with all application state. Components read via selectors — no pr
 | `peers` | `Map<string, PeerInfo>` | `PeerDiscovered`, `PeerConnected`, `PeerDisconnected`, `PeerLost`, `DeviceList` |
 | `screens` | `ScreenRect[]` | `ArrangementUpdated` |
 | `transfers` | `Map<string, FileTransferProgress>` | `FileTransferProgress`, `FileTransferComplete` |
-| `authRequests` | `Array<{ machine_id, hostname, fingerprint }>` | `PeerAuthRequest` |
+| `authRequests` | `AuthRequest[]` (`machine_id, hostname, fingerprint, pairing_code?, key_changed?`) | `PeerAuthRequest` |
 | `focusState` | `string` | `FocusChanged` |
 | `selectedDevice` | `string \| null` | Click on screen, `ShowDebugPanel` |
 | `lastError` | `string \| null` | `Error` event |

@@ -43,7 +43,7 @@ export type DaemonEvent =
   | { type: 'PeerLost'; payload: { machine_id: string } }
   | { type: 'PeerConnected'; payload: PeerInfo }
   | { type: 'PeerDisconnected'; payload: { machine_id: string } }
-  | { type: 'PeerAuthRequest'; payload: { machine_id: string; hostname: string; fingerprint: string } }
+  | { type: 'PeerAuthRequest'; payload: AuthRequest }
   | { type: 'FileTransferProgress'; payload: FileTransferProgress }
   | { type: 'FileTransferComplete'; payload: { transfer_id: string; filename: string } }
   | { type: 'Error'; payload: { message: string } }
@@ -86,6 +86,7 @@ export type UiRequest =
   | { type: 'DisconnectPeer'; payload: { machine_id: string } }
   | { type: 'AcceptPeer'; payload: { machine_id: string; fingerprint: string } }
   | { type: 'RejectPeer'; payload: { machine_id: string } }
+  | { type: 'ForgetPeer'; payload: { machine_id: string } }
   | { type: 'UpdateArrangement'; payload: { screens: ScreenRect[] } }
   | { type: 'SendFile'; payload: { peer_id: string; path: string } }
   | { type: 'BroadcastShowDebugPanel' }
@@ -94,3 +95,14 @@ export type UiRequest =
   | { type: 'SetNormalization'; payload: { match_physical_size: boolean; match_cursor_size: boolean } }
   | { type: 'GetCaptureAccess' }
   | { type: 'RequestCaptureAccess' };
+
+/** A pairing question from the daemon (security plan H3). */
+export interface AuthRequest {
+  machine_id: string;
+  hostname: string;
+  fingerprint: string;
+  /** Six digits both machines show; they must match. */
+  pairing_code?: string;
+  /** A machine trusted before presented a different key. */
+  key_changed?: boolean;
+}

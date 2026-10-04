@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { DaemonStatus, PeerInfo, ScreenRect, FileTransferProgress, NormalizationInfo, CaptureAccess } from '../types';
+import type { DaemonStatus, PeerInfo, ScreenRect, FileTransferProgress, NormalizationInfo, CaptureAccess, AuthRequest } from '../types';
 
 export interface LogEntry {
   id: number;
@@ -44,8 +44,8 @@ interface AppState {
   removeTransfer: (transferId: string) => void;
 
   // Auth requests.
-  authRequests: Array<{ machine_id: string; hostname: string; fingerprint: string }>;
-  addAuthRequest: (req: { machine_id: string; hostname: string; fingerprint: string }) => void;
+  authRequests: AuthRequest[];
+  addAuthRequest: (req: AuthRequest) => void;
   removeAuthRequest: (machineId: string) => void;
 
   // Focus state from daemon.

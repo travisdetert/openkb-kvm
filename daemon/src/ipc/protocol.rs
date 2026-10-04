@@ -16,6 +16,9 @@ pub enum UiRequest {
     AcceptPeer { machine_id: String, fingerprint: String },
     /// Reject a TOFU peer fingerprint.
     RejectPeer { machine_id: String },
+    /// Forget a paired device: remove its trust and drop it now. If it
+    /// connects again it has to be accepted again (plan M7).
+    ForgetPeer { machine_id: String },
     /// Start file transfer to a peer.
     SendFile { peer_id: String, path: String },
     /// Get discovered devices.
@@ -80,6 +83,12 @@ pub enum DaemonEvent {
         machine_id: String,
         hostname: String,
         fingerprint: String,
+        /// Six digits both machines show while pairing (plan H3).
+        #[serde(default)]
+        pairing_code: String,
+        /// A machine we trusted presented a different key.
+        #[serde(default)]
+        key_changed: bool,
     },
     /// File transfer progress.
     FileTransferProgress {
@@ -427,6 +436,8 @@ mod tests {
             machine_id: "p1".to_string(),
             hostname: "peer-host".to_string(),
             fingerprint: "AA:BB:CC".to_string(),
+            pairing_code: "123 456".to_string(),
+            key_changed: true,
         };
         let rt = roundtrip_event(&evt);
         match rt {

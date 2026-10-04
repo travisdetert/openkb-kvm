@@ -222,6 +222,13 @@ pub enum WireMessage {
     /// The whole screen layout, verbatim (ADR 0028). Replaces
     /// `ScreenLayoutUpdate`, which is now ignored.
     Layout(crate::screen::layout::Layout),
+    /// Pairing, step 1: the hash of a fresh random nonce (ADR 0041,
+    /// `security::pairing::Exchange`). Allowed before trust — it is how trust
+    /// is established.
+    PairCommit { commitment: [u8; 32] },
+    /// Pairing, step 2: the nonce itself, sent only after the peer's
+    /// commitment has arrived.
+    PairReveal { nonce: [u8; 32] },
 }
 
 impl WireMessage {

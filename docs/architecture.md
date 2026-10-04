@@ -246,7 +246,7 @@ enum DaemonEvent {
     PeerLost { machine_id },
     PeerConnected(PeerInfo),
     PeerDisconnected { machine_id },
-    PeerAuthRequest { machine_id, hostname, fingerprint },
+    PeerAuthRequest { machine_id, hostname, fingerprint, pairing_code, key_changed },
     FileTransferProgress { transfer_id, filename, bytes_sent, bytes_total },
     FileTransferComplete { transfer_id, filename },
     Diagnostics(DiagnosticInfo),
@@ -497,7 +497,7 @@ App
 ├── <div.main-content>
 │   ├── ScreenArrangement — SVG canvas, drag-and-drop screens
 │   └── DeviceDetail — slide-out right panel (device info, file transfer, debug)
-└── AuthDialog — modal for TOFU fingerprint verification (conditional)
+└── AuthDialog — pairing modal: the six-digit code both machines show; red when a known device's key changed (conditional)
 ```
 
 Also mounted: `FileTransfer`, `EventLog`, `AuthDialog`, `ThemeToggle`, `NoPeersHint`.
@@ -759,7 +759,7 @@ ui/src/
     └── components/
         ├── ScreenArrangement.tsx   # SVG drag-and-drop layout canvas
         ├── DeviceDetail.tsx        # Slide-out device info panel
-        ├── AuthDialog.tsx          # TOFU fingerprint verification modal
+        ├── AuthDialog.tsx          # pairing modal (code both machines show)
         ├── DeviceList.tsx          # Peer list (unused in current layout)
         ├── FileTransfer.tsx        # Transfer progress (unused in current layout)
         └── Settings.tsx            # Local device info (unused in current layout)

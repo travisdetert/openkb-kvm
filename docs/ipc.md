@@ -60,6 +60,7 @@ Source: `daemon/src/ipc/protocol.rs`
 | `DisconnectPeer` | `{ machine_id }` | Coordinator | Drops connection, cleans up focus/arrangement |
 | `AcceptPeer` | `{ machine_id, fingerprint }` | Coordinator | TOFU accept: trusts the peer (it can then drive input and receive the clipboard) — why only the app may use this socket |
 | `RejectPeer` | `{ machine_id }` | Coordinator | TOFU reject |
+| `ForgetPeer` | `{ machine_id }` | Coordinator | Forget a paired device: remove its trust, drop it now (ADR 0041) |
 | `SendFile` | `{ peer_id, path }` | Coordinator | Offer a file to a paired peer |
 | `BroadcastRestart` | none | Coordinator | Sends `RestartRequest` to all peers, re-execs self |
 | `BroadcastShowDebugPanel` | none | Coordinator | Sends `ShowDebugPanel` to all peers |
@@ -82,7 +83,7 @@ Requests not explicitly matched in the coordinator's `tokio::select!` loop fall 
 | `PeerLost` | `{ machine_id }` | Peer disappeared from mDNS |
 | `PeerConnected` | `PeerInfo` | TLS connection established |
 | `PeerDisconnected` | `{ machine_id }` | Peer connection dropped |
-| `PeerAuthRequest` | `{ machine_id, hostname, fingerprint }` | TOFU: prompt user to verify fingerprint |
+| `PeerAuthRequest` | `{ machine_id, hostname, fingerprint, pairing_code, key_changed }` | Pairing: ask the user, with the six-digit code both machines show (ADR 0041); re-sent on `GetStatus` while unanswered |
 | `FileTransferProgress` | `{ transfer_id, filename, bytes_sent, bytes_total }` | Transfer progress update |
 | `FileTransferComplete` | `{ transfer_id, filename }` | Transfer finished |
 | `Diagnostics` | `DiagnosticInfo` | Health report response |

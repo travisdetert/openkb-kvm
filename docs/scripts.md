@@ -250,3 +250,11 @@ capture is the honest first-run state: this machine's screens, no peers.
 A populated arrangement is not captured: it needs other machines, and a staged
 one would be a fake.
 
+`npm run screenshots:pairing` (`screenshots.pairing.config.mjs`) captures the
+pairing dialog and a paired device's panel from a **real** pairing. While it
+runs, a second dev daemon starts with its own temporary config, TLS identity,
+socket and port 29898, and dials the isolated app. The dialog shows the
+genuine code computed from the two real certificates. Both temporary config
+directories are wiped first, so each run starts unpaired, and the second
+daemon is stopped when the capture exits.
+
