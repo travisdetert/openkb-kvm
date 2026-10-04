@@ -470,7 +470,7 @@ impl WatchState {
     /// should stop.
     fn poll_once(&mut self, emit: bool) -> bool {
         let clipboard = &mut self.clipboard;
-        let content = match to_share(marker(), || read_current(clipboard)) {
+        let content = match to_share(settled_marker(marker, std::thread::sleep), || read_current(clipboard)) {
             Some(c) => c,
             None => return true,
         };
@@ -576,6 +576,28 @@ pub(crate) enum Marker {
     /// Windows `ExcludeClipboardContentFromMonitorProcessing`, X11
     /// `x-kde-passwordManagerHint`).
     Concealed,
+}
+
+/// How long an empty clipboard must stay empty before it counts as cleared.
+///
+/// Every write empties the clipboard and then fills it — macOS's screenshot
+/// tool, any app's copy, and our own write of a peer's content — so a watcher
+/// can catch it empty for a moment. Propagating that as a clear wiped the copy
+/// that was just being made: a screenshot on studio was sent to macbook2019,
+/// whose write of it looked empty for an instant, so it sent studio a clear
+/// and the screenshot vanished before it could be pasted (2026-10-03). A
+/// password manager's timed clear stays empty, so it still propagates.
+pub(crate) const EMPTY_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The marker, with an empty reading confirmed after `EMPTY_SETTLE` (the
+/// clock and the probe are parameters so this is testable).
+pub(crate) fn settled_marker(probe: impl Fn() -> Marker, sleep: impl Fn(std::time::Duration)) -> Marker {
+    let first = probe();
+    if first != Marker::Empty {
+        return first;
+    }
+    sleep(EMPTY_SETTLE);
+    probe()
 }
 
 /// What to send peers for the clipboard's current state, or None to send
@@ -907,6 +929,31 @@ mod tests {
     #[ignore]
     fn live_marker() {
         println!("LIVE_MARKER={:?}", marker());
+    }
+
+    /// The bug: a write empties the clipboard for an instant before filling
+    /// it. That moment must not become a clear sent to peers.
+    #[test]
+    fn a_momentary_empty_during_a_write_is_not_a_clear() {
+        let readings = std::cell::RefCell::new(vec![Marker::Normal, Marker::Empty]); // popped from the end
+        let slept = std::cell::Cell::new(std::time::Duration::ZERO);
+        let m = settled_marker(|| readings.borrow_mut().pop().unwrap(), |d| slept.set(d));
+        assert_eq!(m, Marker::Normal, "refilled by the time we look again");
+        assert_eq!(slept.get(), EMPTY_SETTLE);
+    }
+
+    #[test]
+    fn a_clipboard_that_stays_empty_is_a_clear() {
+        let m = settled_marker(|| Marker::Empty, |_| {});
+        assert_eq!(m, Marker::Empty);
+        assert!(to_share(m, || None).unwrap().is_clear());
+    }
+
+    #[test]
+    fn non_empty_readings_are_not_delayed() {
+        let slept = std::cell::Cell::new(false);
+        assert_eq!(settled_marker(|| Marker::Concealed, |_| slept.set(true)), Marker::Concealed);
+        assert!(!slept.get());
     }
 
     #[test]
