@@ -561,9 +561,16 @@ Caps Lock is a **toggle**, not a held key. On the wire a `KeyDown` of keycode
 It is never "held" (`input::held`), so control ending does not release — and
 undo — it. Until 2026-10-04 a Mac's Caps Lock crossed as down-then-up a press
 later: the driven machine treated it as held, released it when the cursor left,
-and an injected Caps Lock never turned a Mac's Caps Lock on at all. Pressing
-Caps Lock while driving also toggles the driving machine's own Caps Lock — the
-HID system handles the lock before any app sees the key.
+and an injected Caps Lock never turned a Mac's Caps Lock on at all.
+
+**The driving Mac keeps its own Caps Lock** (ADR 0049). macOS's HID system
+toggles the local lock before any event tap sees the key, so while driving the
+press is forwarded and this Mac's lock is put back ~30 ms later (off the tap
+thread). That restore reaches taps as a modifier event with keycode 255
+(measured), which capture discards — so it is never forwarded as a second
+press, and on a driven Mac the same is true of its own toggle (it does not
+read as the local user reclaiming). Linux and Windows drivers never flip
+locally: capture keeps the key from their system.
 
 ## Media Keys
 

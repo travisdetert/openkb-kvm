@@ -743,6 +743,24 @@ fn run_event_tap(
         let autorepeat = matches!(event_type, CGEventType::KeyDown)
             && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0;
 
+        // Caps Lock while driving another machine (ADR 0049). The HID system
+        // toggles this Mac's own Caps Lock before any tap sees the key, so the
+        // keyboard in your hands flipped as well as the machine you were typing
+        // on. The press is forwarded and this Mac's lock put back. The restore
+        // reaches taps as a modifier event with keycode 255 (measured), which
+        // convert_event discards — it is never forwarded as a second press.
+        let forward = !autorepeat;
+        let caps_press = matches!(input_event, Some(InputEvent::KeyDown { keycode, .. }) if keycode == crate::input::types::CAPS_LOCK);
+        if caps_press && state.grabbing.load(Ordering::SeqCst) {
+            // Off the tap thread: never make macOS wait on the callback.
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(30));
+                if let Err(e) = caps_lock::toggle() {
+                    warn!("Could not restore this machine's Caps Lock: {}", e);
+                }
+            });
+        }
+
         // Don't drop the CGEvent - we don't own it.
         std::mem::forget(event);
 
@@ -771,7 +789,7 @@ fn run_event_tap(
             // every click and keystroke on the machine, then disables the tap
             // for timing out (seen on an older MacBook: input frozen for seconds).
             // Dropping an event when that far behind is the lesser harm.
-            if !autorepeat && state.tx.try_send(input_event).is_err() {
+            if forward && state.tx.try_send(input_event).is_err() {
                 TAP_DROPPED.fetch_add(1, Ordering::Relaxed);
             }
 
