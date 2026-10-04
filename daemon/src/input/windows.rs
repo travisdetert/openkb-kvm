@@ -641,6 +641,7 @@ pub fn windows_vk_to_macos(vk: u16) -> Option<u16> {
         _ if vk == VK_F10.0 => Some(109),      // F10
         _ if vk == VK_F11.0 => Some(103),      // F11
         _ if vk == VK_F12.0 => Some(111),      // F12
+        _ if vk == VK_SNAPSHOT.0 => Some(105), // Print Screen ↔ F13 (ADR 0046)
         
         // Modifiers
         _ if vk == VK_SHIFT.0 => Some(56),     // Left Shift
@@ -742,6 +743,7 @@ pub fn macos_to_windows_vk(macos: u16) -> Option<u16> {
         109 => Some(VK_F10.0 as u16),     // F10
         103 => Some(VK_F11.0 as u16),     // F11
         111 => Some(VK_F12.0 as u16),     // F12
+        105 => Some(VK_SNAPSHOT.0 as u16), // F13 ↔ Print Screen (ADR 0046)
         
         // Navigation
         115 => Some(VK_HOME.0 as u16),    // Home

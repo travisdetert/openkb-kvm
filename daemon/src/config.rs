@@ -31,8 +31,6 @@ pub struct Config {
     pub saved_screens: Vec<SavedScreen>,
     #[serde(default = "default_download_dir")]
     pub download_dir: String,
-    #[serde(default = "default_source_model")]
-    pub source_model: String,
     /// Scale motion to every peer by its density relative to ours (ADR 0023).
     /// On by default: normalizing the machines is the point (ADR 0044).
     #[serde(default = "on")]
@@ -64,7 +62,6 @@ impl Default for Config {
             screen_height: 1080,
             saved_screens: Vec::new(),
             download_dir: default_download_dir(),
-            source_model: default_source_model(),
             match_physical_size: true,
             match_cursor_size: true,
             pointer_speed: Default::default(),
@@ -260,9 +257,6 @@ fn default_download_dir() -> String {
         .to_string()
 }
 
-fn default_source_model() -> String {
-    "macos".to_string()
-}
 
 #[cfg(windows)]
 fn default_socket_path() -> String {
@@ -355,7 +349,6 @@ mod tests {
             screen_height: 1080,
             saved_screens: Vec::new(),
             download_dir: "/tmp/downloads".to_string(),
-            source_model: "macos".to_string(),
             ..Config::default()
         }
     }

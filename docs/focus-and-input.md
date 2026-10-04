@@ -394,7 +394,7 @@ fn evdev_to_macos(evdev: u16) -> Option<u16>
 - Numbers 0-9
 - Punctuation and symbols
 - Modifiers: Shift, Control, Alt/Option, Meta/Command (left and right variants)
-- Function keys: F1-F12
+- Function keys: F1-F12, and F13 ↔ Print Screen (where a Mac keyboard puts a PC's Print key; ADR 0046)
 - Arrow keys, Home, End, Page Up, Page Down
 - Whitespace: Return, Tab, Space, Delete, Escape
 
@@ -427,9 +427,14 @@ modifiers per platform.
 | macOS `Cmd+Tab` | meta+Tab | Windows `Win+Tab` — Task View |
 | Windows `Alt+Tab` | alt+Tab | macOS `Option+Tab` — nothing |
 
-Translation happens on the **controller**, per target, using the peer's OS from
-the handshake (`Hello`/`HelloAck` carry an `os` field; an unknown value disables
-translation rather than guessing).
+Translation happens **once, on the controller**, per target, using the peer's
+OS from the handshake (`Hello`/`HelloAck` carry an `os` field; an unknown value
+disables translation rather than guessing). The receiver injects what arrives
+as is. Until 2026-10-04 a second, receiver-side pass (`input::compat`, through
+the `openkb-core` table) re-translated it as if it were still a Mac's keys, so
+**Cmd+C from a Mac arrived on Linux as Super+C** — copy, paste, undo and every
+other accelerator in that table, whenever a Mac drove a Linux machine (ADR 0046;
+`tests/shortcut_pipeline.rs`).
 
 ### Layer 1 — the accelerator swap
 
@@ -484,6 +489,44 @@ simulated in `tests/cross_platform_input.rs`.
 This replaced a broadcast to every machine as a self-contained burst, which
 opened and closed the switcher on each tap (it looked suppressed; only the most
 recent app was reachable) and switched apps on machines nobody was using.
+
+### Layer 3 — text navigation and system actions (ADR 0046)
+
+The accelerator swap gets editing keys wrong: they follow neither the
+accelerator nor Alt. These are recognised by meaning (`recognize_action`) and
+sent as the target's own keystroke (`action_keystroke`). Shift passes through
+for selection.
+
+| Action | macOS | Windows / Linux |
+|---|---|---|
+| Word left / right | ⌥← / ⌥→ | Ctrl+← / Ctrl+→ |
+| Line start / end | ⌘← / ⌘→ | Home / End |
+| Document start / end | ⌘↑ / ⌘↓ | Ctrl+Home / Ctrl+End |
+| Delete word back / forward | ⌥⌫ / ⌥⌦ | Ctrl+⌫ / Ctrl+Del |
+| Search | ⌘Space (Spotlight) | a bare Super / Win press |
+| Minimize | ⌘M | Windows: Win+↓ · Linux: — (desktops disagree; never Ctrl+M, Enter in a terminal) |
+| Close window | ⌘W | Alt+F4 |
+| Screenshot (screen / area) | ⌘⇧3 / ⌘⇧4 | Print / Shift+Print (Windows area: Win+Shift+S) |
+
+They are **taps** (`route_tap`): the driven machine is already holding the
+translated modifiers — each modifier key is forwarded as it goes down — so the
+tap releases the ones the native keystroke does not want, presses the ones it
+does, taps the key, and puts the held ones back (the user is still holding
+them). The key's release is swallowed. Autorepeat sends a tap per repeat.
+`tests/shortcut_pipeline.rs` replays real key sequences into a model of the
+target's keyboard and checks the chord actually held when the key lands — so a
+modifier left held (Ctrl turning Home into Ctrl+Home) fails as surely as a
+wrong key.
+
+**Known limit — terminals on Linux.** A Linux terminal copies with
+Ctrl+**Shift**+C; Cmd+C from a Mac arrives as Ctrl+C, which interrupts the
+running program instead. Doing better needs to know the focused application on
+the target — possible on X11, not exposed on Wayland — and is not done.
+
+**Not changed:** ⌘⌫ (delete to line start) has no single PC keystroke; it
+still arrives as Ctrl+⌫, deleting a word — the smaller mistake. Scroll
+direction ("natural" scrolling) is each OS's own setting and is unverified
+across machines.
 
 ## Media Keys
 

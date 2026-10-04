@@ -1,6 +1,5 @@
 pub mod types;
 pub mod capture;
-pub mod compat;
 pub mod inject;
 pub mod keymap;
 pub mod held;

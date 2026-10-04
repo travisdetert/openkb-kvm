@@ -489,15 +489,6 @@ async fn main() -> Result<()> {
     let mut platform = platform::create_adapter();
     let (screen_width, screen_height) = platform.screen_size();
 
-    // Initialize input translator for cross-platform shortcut mapping.
-    let source_model = match config.source_model.as_str() {
-        "windows" => openkb_core::SourceModel::Windows,
-        _ => openkb_core::SourceModel::MacOS,
-    };
-    let mappings = openkb_core::mapping::embedded_mappings();
-    let translator_config = openkb_core::Config::default_for_model(source_model);
-    let target_platform = translator_config.target_platform;
-    let translator = openkb_core::Translator::for_current_platform(translator_config, mappings);
 
     info!(
         "OpenKB-KVM daemon starting (machine_id={}, hostname={}, port={}, screen={}x{})",
@@ -631,6 +622,9 @@ async fn main() -> Result<()> {
     // and never re-broadcast or forwarded as a stray key.
     // A switcher held open on the machine being driven: (target, gesture).
     let mut held_gesture: Option<(String, translate::HeldGesture)> = None;
+    // Keys sent to the driven machine as a native tap (ADR 0046): their release is
+    // swallowed, since the tap already pressed and released the native keys.
+    let mut tapped_keys: HashSet<u16> = HashSet::new();
 
     // Macro to set focus and broadcast the change to the UI.
     macro_rules! set_focus {
@@ -1611,10 +1605,12 @@ async fn main() -> Result<()> {
                                     }
                                     _ => {}
                                 }
-                                // Translate input for cross-platform compatibility, then inject.
-                                let translated = input::compat::translate_input_event(
-                                    input_event, &translator, source_model, target_platform,
-                                );
+                                // Already in this machine's conventions: the sender translates
+                                // once, knowing both operating systems (input::translate). A
+                                // second, receiver-side pass used to read that result as if it
+                                // were still a Mac's, so Cmd+C from a Mac arrived on Linux as
+                                // Super+C (ADR 0046).
+                                let translated = input_event.clone();
                                 if let Err(e) = platform.inject(&translated) {
                                     warn!("Failed to inject input: {}", e);
                                 } else {
@@ -2238,8 +2234,26 @@ async fn main() -> Result<()> {
                                             }
                                             _ => {}
                                         }
+                                        // Text navigation and system actions, in the target's
+                                        // own keys (word/line/document moves, delete word,
+                                        // search, close, screenshot — ADR 0046).
+                                        match translate::route_tap(*keycode, *modifiers, PeerOs::local(), target_os) {
+                                            Some(translate::TapRoute::Send(events)) => {
+                                                send_all(events).await;
+                                                tapped_keys.insert(*keycode);
+                                                continue;
+                                            }
+                                            Some(translate::TapRoute::Drop) => {
+                                                tapped_keys.insert(*keycode);
+                                                continue;
+                                            }
+                                            _ => {}
+                                        }
                                     }
                                     InputEvent::KeyUp { keycode, .. } => {
+                                        if tapped_keys.remove(keycode) {
+                                            continue;
+                                        }
                                         if let Some(h) = held.as_ref() {
                                             if h.source_key == *keycode {
                                                 continue;

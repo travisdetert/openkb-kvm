@@ -108,6 +108,9 @@ const MACOS_TO_EVDEV: [u16; 128] = {
     t[109] = 68;  // F10
     t[103] = 87;  // F11
     t[111] = 88;  // F12
+    // F13 is where a Mac keyboard puts a PC's Print Screen; Print ↔ F13 lets the
+    // screenshot key cross (ADR 0046).
+    t[105] = 99;  // F13 ↔ KEY_SYSRQ (Print)
     // Arrow keys
     t[123] = 105; // Left
     t[124] = 106; // Right

@@ -301,6 +301,7 @@ const KEY_OPTION_LEFT: u16 = 58;
 const KEY_SHIFT_LEFT: u16 = 56;
 
 const KEY_OPTION_RIGHT: u16 = 61;
+const KEY_SHIFT_RIGHT: u16 = 60;
 
 /// Every keycode that carries a modifier we may need to release, both sides.
 fn modifier_keys_both_sides(mods: Modifiers) -> Vec<u16> {
@@ -418,6 +419,189 @@ pub fn route_gesture(keycode: u16, mods: Modifiers, source: PeerOs, target: Peer
         release_first: modifier_keys_both_sides(not(held, native)),
         hold: modifier_keycodes(not(native, held)),
     }))
+}
+
+// -- Text navigation and system actions (ADR 0046) --------------------------
+
+const KEY_LEFT: u16 = 123;
+const KEY_RIGHT: u16 = 124;
+const KEY_DOWN: u16 = 125;
+const KEY_HOME: u16 = 115;
+const KEY_END: u16 = 119;
+const KEY_BACKSPACE: u16 = 51;
+const KEY_FORWARD_DELETE: u16 = 117;
+const KEY_SPACE: u16 = 49;
+const KEY_M: u16 = 46;
+const KEY_W: u16 = 13;
+const KEY_F4: u16 = 118;
+const KEY_3: u16 = 20;
+const KEY_4: u16 = 21;
+/// F13 on a Mac keyboard; Print Screen on a PC (input::keymap).
+const KEY_PRINT: u16 = 105;
+const KEY_S: u16 = 1;
+
+/// Editing and system actions whose keys differ by platform. The accelerator
+/// swap gets them wrong: Cmd+Left (line start on a Mac) became Ctrl+Left (word
+/// left on Linux); Ctrl+Backspace (delete a word on Linux) became Cmd+Backspace
+/// (delete the whole line on a Mac).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    WordLeft,
+    WordRight,
+    LineStart,
+    LineEnd,
+    DocStart,
+    DocEnd,
+    DeleteWordBack,
+    DeleteWordForward,
+    /// Spotlight; the GNOME/Windows search on a bare Super/Win press.
+    Search,
+    Minimize,
+    CloseWindow,
+    Screenshot { area: bool },
+}
+
+impl Action {
+    /// Whether Shift extends a selection (and so passes through).
+    fn selects(self) -> bool {
+        !matches!(self, Action::Search | Action::Minimize | Action::CloseWindow | Action::Screenshot { .. })
+    }
+}
+
+/// Which action, if any, a keystroke on `source` means. Shift is ignored for
+/// selection actions (it passes through) and part of the gesture otherwise.
+pub fn recognize_action(keycode: u16, mods: Modifiers, source: PeerOs) -> Option<Action> {
+    let (c, a, m, s) = (mods.control, mods.alt, mods.meta, mods.shift);
+    let only = |ctrl: bool, alt: bool, meta: bool| c == ctrl && a == alt && m == meta;
+    match source {
+        PeerOs::MacOs => match keycode {
+            KEY_LEFT if only(false, true, false) => Some(Action::WordLeft),
+            KEY_RIGHT if only(false, true, false) => Some(Action::WordRight),
+            KEY_LEFT if only(false, false, true) => Some(Action::LineStart),
+            KEY_RIGHT if only(false, false, true) => Some(Action::LineEnd),
+            KEY_UP if only(false, false, true) => Some(Action::DocStart),
+            KEY_DOWN if only(false, false, true) => Some(Action::DocEnd),
+            KEY_BACKSPACE if only(false, true, false) => Some(Action::DeleteWordBack),
+            KEY_FORWARD_DELETE if only(false, true, false) => Some(Action::DeleteWordForward),
+            KEY_SPACE if only(false, false, true) && !s => Some(Action::Search),
+            KEY_M if only(false, false, true) && !s => Some(Action::Minimize),
+            KEY_3 if only(false, false, true) && s => Some(Action::Screenshot { area: false }),
+            KEY_4 if only(false, false, true) && s => Some(Action::Screenshot { area: true }),
+            _ => None,
+        },
+        PeerOs::Linux | PeerOs::Windows => match keycode {
+            KEY_LEFT if only(true, false, false) => Some(Action::WordLeft),
+            KEY_RIGHT if only(true, false, false) => Some(Action::WordRight),
+            KEY_HOME if only(false, false, false) => Some(Action::LineStart),
+            KEY_END if only(false, false, false) => Some(Action::LineEnd),
+            KEY_HOME if only(true, false, false) => Some(Action::DocStart),
+            KEY_END if only(true, false, false) => Some(Action::DocEnd),
+            KEY_BACKSPACE if only(true, false, false) => Some(Action::DeleteWordBack),
+            KEY_FORWARD_DELETE if only(true, false, false) => Some(Action::DeleteWordForward),
+            KEY_F4 if only(false, true, false) && !s => Some(Action::CloseWindow),
+            KEY_PRINT if only(false, false, false) => Some(Action::Screenshot { area: s }),
+            _ => None,
+        },
+        PeerOs::Unknown => None,
+    }
+}
+
+/// The native keystroke for `action` on `target`; `None` when the target has
+/// no desktop-agnostic equivalent (then nothing is sent rather than a near miss).
+pub fn action_keystroke(action: Action, shift: bool, target: PeerOs) -> Option<(u16, Modifiers)> {
+    let sel = if action.selects() { shift } else { false };
+    let m = |control: bool, alt: bool, meta: bool, shift: bool| Modifiers { control, alt, meta, shift };
+    use Action::*;
+    match target {
+        PeerOs::MacOs => Some(match action {
+            WordLeft => (KEY_LEFT, m(false, true, false, sel)),
+            WordRight => (KEY_RIGHT, m(false, true, false, sel)),
+            LineStart => (KEY_LEFT, m(false, false, true, sel)),
+            LineEnd => (KEY_RIGHT, m(false, false, true, sel)),
+            DocStart => (KEY_UP, m(false, false, true, sel)),
+            DocEnd => (KEY_DOWN, m(false, false, true, sel)),
+            DeleteWordBack => (KEY_BACKSPACE, m(false, true, false, false)),
+            DeleteWordForward => (KEY_FORWARD_DELETE, m(false, true, false, false)),
+            Search => (KEY_SPACE, m(false, false, true, false)),
+            Minimize => (KEY_M, m(false, false, true, false)),
+            CloseWindow => (KEY_W, m(false, false, true, false)),
+            Screenshot { area } => (if area { KEY_4 } else { KEY_3 }, m(false, false, true, true)),
+        }),
+        PeerOs::Linux | PeerOs::Windows => {
+            let windows = target == PeerOs::Windows;
+            match action {
+                WordLeft => Some((KEY_LEFT, m(true, false, false, sel))),
+                WordRight => Some((KEY_RIGHT, m(true, false, false, sel))),
+                LineStart => Some((KEY_HOME, m(false, false, false, sel))),
+                LineEnd => Some((KEY_END, m(false, false, false, sel))),
+                DocStart => Some((KEY_HOME, m(true, false, false, sel))),
+                DocEnd => Some((KEY_END, m(true, false, false, sel))),
+                DeleteWordBack => Some((KEY_BACKSPACE, m(true, false, false, false))),
+                DeleteWordForward => Some((KEY_FORWARD_DELETE, m(true, false, false, false))),
+                // A bare Super/Win press opens search on GNOME and Windows.
+                Search => Some((KEY_COMMAND_LEFT, m(false, false, false, false))),
+                // Win+Down on Windows; Linux desktops disagree (GNOME Super+H, KDE
+                // Meta+PgDn) — nothing, rather than Ctrl+M, which is Enter in a terminal.
+                Minimize if windows => Some((KEY_DOWN, m(false, false, true, false))),
+                Minimize => None,
+                CloseWindow => Some((KEY_F4, m(false, true, false, false))),
+                Screenshot { area: true } if windows => Some((KEY_S, m(false, false, true, true))),
+                Screenshot { area } => Some((KEY_PRINT, m(false, false, false, area))),
+            }
+        }
+        PeerOs::Unknown => None,
+    }
+}
+
+/// How to send an action to the machine being driven.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TapRoute {
+    /// The keys the target receives anyway already mean this action.
+    Forward,
+    /// Send these events instead (and swallow the key's release).
+    Send(Vec<super::types::InputEvent>),
+    /// The target has no equivalent: send nothing.
+    Drop,
+}
+
+/// Route a key press that may be a navigation or system action. `None` when it
+/// is not one. The target is already holding the *translated* modifiers (each
+/// modifier key is forwarded as it goes down), so the tap releases the ones the
+/// native combination does not want, presses the ones it does, taps the key,
+/// and puts the held modifiers back — the user is still holding them.
+pub fn route_tap(keycode: u16, mods: Modifiers, source: PeerOs, target: PeerOs) -> Option<TapRoute> {
+    use super::types::InputEvent;
+    let action = recognize_action(keycode, mods, source)?;
+    let Some((native_key, native)) = action_keystroke(action, mods.shift, target) else {
+        return Some(TapRoute::Drop);
+    };
+    let held = translate_modifiers(mods, source, target);
+    if native_key == translate_keycode(keycode, source, target) && held == native {
+        return Some(TapRoute::Forward);
+    }
+    let not = |a: Modifiers, b: Modifiers| Modifiers {
+        control: a.control && !b.control,
+        alt: a.alt && !b.alt,
+        meta: a.meta && !b.meta,
+        shift: a.shift && !b.shift,
+    };
+    let none = Modifiers::default();
+    // Shift too (unlike a switcher): Cmd+Shift+3 is plain Print on Linux, and
+    // Shift+Print there means "area".
+    let unwanted = not(held, native);
+    let mut release = modifier_keys_both_sides(unwanted);
+    if unwanted.shift {
+        release.extend([KEY_SHIFT_LEFT, KEY_SHIFT_RIGHT]);
+    }
+    let restore = modifier_keycodes(unwanted);
+    let press = modifier_keycodes(not(native, held));
+    let mut events: Vec<InputEvent> = release.iter().map(|&k| InputEvent::KeyUp { keycode: k, modifiers: none }).collect();
+    events.extend(press.iter().map(|&k| InputEvent::KeyDown { keycode: k, modifiers: native }));
+    events.push(InputEvent::KeyDown { keycode: native_key, modifiers: native });
+    events.push(InputEvent::KeyUp { keycode: native_key, modifiers: native });
+    events.extend(press.iter().rev().map(|&k| InputEvent::KeyUp { keycode: k, modifiers: none }));
+    events.extend(restore.iter().map(|&k| InputEvent::KeyDown { keycode: k, modifiers: held }));
+    Some(TapRoute::Send(events))
 }
 
 /// Rewrite a forwarded key event so it means on `target` what it meant under

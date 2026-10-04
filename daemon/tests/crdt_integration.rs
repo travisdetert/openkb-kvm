@@ -147,7 +147,6 @@ fn test_overlap_detection_on_restore() {
         screen_width: 1920,
         screen_height: 1080,
         download_dir: "/tmp/downloads".into(),
-        source_model: "macos".into(),
         saved_screens: vec![SavedScreen {
             machine_id: "peer".into(),
             x: 0, // Overlaps with local at (0,0)!

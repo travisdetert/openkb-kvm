@@ -273,7 +273,6 @@ async fn test_saved_position_restored_on_connect() {
         screen_width: 1920,
         screen_height: 1080,
         download_dir: "/tmp/downloads".into(),
-        source_model: "macos".into(),
         saved_screens: vec![SavedScreen {
             machine_id: "peer-a".into(),
             x: -2560,

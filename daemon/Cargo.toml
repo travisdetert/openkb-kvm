@@ -33,7 +33,6 @@ futures = "0.3"
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 foreign-types-shared = "0.3"
-openkb-core = { path = "../openkb-os-compatibility-layer/crates/openkb-core" }
 libc = "0.2"
 # Explicit IPV6_V6ONLY control for the dual-stack peer listener; already in the
 # tree via tokio, so this is not new supply-chain surface.
