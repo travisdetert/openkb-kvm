@@ -894,6 +894,13 @@ fn convert_event(
             }
             let flags = event.get_flags();
             let modifiers = extract_modifiers(flags);
+            // Caps Lock reports "on" on one press and "off" on the next, with no
+            // release: each change is one press of a toggle (ADR 0048). Read as
+            // down-then-up a press later, it looked held, and leaving the driven
+            // machine "released" it — undoing it (2026-10-04).
+            if keycode == crate::input::types::CAPS_LOCK {
+                return Some(InputEvent::KeyDown { keycode, modifiers });
+            }
             let pressed = is_modifier_pressed(keycode, flags);
             if pressed {
                 debug!(target: "openkb_keys", "Captured FlagsChanged as KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
@@ -1080,6 +1087,12 @@ impl InputInjector for MacOSInjector {
                 // SAFETY: Objective-C runtime calls with the exact signatures of the NSEvent methods.
                 unsafe { media_macos::post(*key, *down)? };
             }
+            // Caps Lock: a synthetic key event cannot change the lock state on
+            // macOS; the HID system can (ADR 0048). KeyDown = toggle; KeyUp = nothing.
+            InputEvent::KeyDown { keycode, .. } if *keycode == crate::input::types::CAPS_LOCK => {
+                caps_lock::toggle()?;
+            }
+            InputEvent::KeyUp { keycode, .. } if *keycode == crate::input::types::CAPS_LOCK => {}
             InputEvent::KeyDown { keycode, modifiers } => {
                 debug!(target: "openkb_keys", "Injecting KeyDown: keycode={} modifiers={:?}", keycode, modifiers);
                 let cg_event = CGEvent::new_keyboard_event(source, *keycode, true)
@@ -1381,3 +1394,58 @@ mod injected_key_tests {
         }
     }
 }
+
+/// The real Caps Lock state, through the HID system (ADR 0048).
+mod caps_lock {
+    use std::ffi::{c_char, c_void};
+
+    type IoObject = u32;
+    type IoConnect = u32;
+    const KIO_HID_PARAM_CONNECT_TYPE: u32 = 1;
+    const KIO_HID_CAPS_LOCK_STATE: i32 = 1;
+
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+        fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> IoObject;
+        fn IOServiceOpen(service: IoObject, owning_task: u32, kind: u32, connect: *mut IoConnect) -> i32;
+        fn IOServiceClose(connect: IoConnect) -> i32;
+        fn IOObjectRelease(object: IoObject) -> i32;
+        fn IOHIDGetModifierLockState(connect: IoConnect, selector: i32, state: *mut bool) -> i32;
+        fn IOHIDSetModifierLockState(connect: IoConnect, selector: i32, state: bool) -> i32;
+    }
+    extern "C" {
+        static mach_task_self_: u32;
+    }
+
+    /// Flip Caps Lock.
+    pub fn toggle() -> anyhow::Result<()> {
+        // SAFETY: IOKit calls with their documented signatures; the service and
+        // connection are released on every path.
+        unsafe {
+            let service = IOServiceGetMatchingService(0, IOServiceMatching(c"IOHIDSystem".as_ptr()));
+            if service == 0 {
+                anyhow::bail!("IOHIDSystem not found");
+            }
+            let mut connect: IoConnect = 0;
+            let opened = IOServiceOpen(service, mach_task_self_, KIO_HID_PARAM_CONNECT_TYPE, &mut connect);
+            IOObjectRelease(service);
+            if opened != 0 {
+                anyhow::bail!("IOServiceOpen(IOHIDSystem) failed: {opened:#x}");
+            }
+            let mut on = false;
+            let result = if IOHIDGetModifierLockState(connect, KIO_HID_CAPS_LOCK_STATE, &mut on) == 0 {
+                IOHIDSetModifierLockState(connect, KIO_HID_CAPS_LOCK_STATE, !on)
+            } else {
+                -1
+            };
+            IOServiceClose(connect);
+            if result != 0 {
+                anyhow::bail!("could not toggle Caps Lock: {result:#x}");
+            }
+            tracing::debug!("Caps Lock toggled {}", if on { "off" } else { "on" });
+            Ok(())
+        }
+    }
+}
+

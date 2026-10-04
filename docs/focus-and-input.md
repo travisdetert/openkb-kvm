@@ -546,6 +546,25 @@ Until 2026-10-04 holding Backspace on a Linux machine driving a Mac deleted one
 character — Linux dropped repeats expecting the target to repeat, and macOS
 does not repeat injected keys.
 
+## Caps Lock (ADR 0048)
+
+Caps Lock is a **toggle**, not a held key. On the wire a `KeyDown` of keycode
+57 means one press — toggle — and a `KeyUp` means nothing.
+
+| Side | What it does |
+|---|---|
+| Sender: macOS | every Caps Lock change is one press (macOS reports "on" on one press and "off" on the next, with no release) |
+| Sender: Linux / Windows | a real press and release — the release is ignored downstream |
+| Receiver: Linux / Windows | injects a full press and release, which toggles natively |
+| Receiver: macOS | flips the real lock state through the HID system (`IOHIDSetModifierLockState`) — a synthetic key event cannot change it on macOS |
+
+It is never "held" (`input::held`), so control ending does not release — and
+undo — it. Until 2026-10-04 a Mac's Caps Lock crossed as down-then-up a press
+later: the driven machine treated it as held, released it when the cursor left,
+and an injected Caps Lock never turned a Mac's Caps Lock on at all. Pressing
+Caps Lock while driving also toggles the driving machine's own Caps Lock — the
+HID system handles the lock before any app sees the key.
+
 ## Media Keys
 
 Play/pause, next/previous track, volume up/down, mute and brightness follow

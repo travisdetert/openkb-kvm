@@ -20,6 +20,11 @@ pub struct HeldInput {
 impl HeldInput {
     /// Record an event injected on behalf of `peer`.
     pub fn note(&mut self, peer: &str, event: &InputEvent) {
+        // Caps Lock is a toggle, never held: releasing it at the end of control
+        // would undo the user's Caps Lock (ADR 0048).
+        if matches!(event, InputEvent::KeyDown { keycode, .. } | InputEvent::KeyUp { keycode, .. } if *keycode == super::types::CAPS_LOCK) {
+            return;
+        }
         if self.owner.as_deref() != Some(peer) {
             self.owner = Some(peer.to_string());
         }
@@ -80,6 +85,16 @@ mod tests {
         );
         assert_eq!(held.owner(), None);
         assert!(held.release_all().is_empty());
+    }
+
+    /// The bug (ADR 0048): Caps Lock looked held, and leaving the machine
+    /// "released" it — undoing the user's Caps Lock.
+    #[test]
+    fn caps_lock_is_never_held() {
+        let mut held = HeldInput::default();
+        held.note("peer", &down(crate::input::types::CAPS_LOCK));
+        assert_eq!(held.owner(), None);
+        assert!(held.release_all().is_empty(), "nothing to release when control ends");
     }
 
     #[test]

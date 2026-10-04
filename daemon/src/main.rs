@@ -1625,6 +1625,19 @@ async fn main() -> Result<()> {
                                 // were still a Mac's, so Cmd+C from a Mac arrived on Linux as
                                 // Super+C (ADR 0046).
                                 let translated = input_event.clone();
+                                // Caps Lock is a toggle (ADR 0048): a KeyDown is one
+                                // press — injected as a full press, which toggles on
+                                // Linux/Windows (macOS toggles the HID state) — and a
+                                // KeyUp means nothing.
+                                match &translated {
+                                    InputEvent::KeyUp { keycode, .. } if *keycode == input::types::CAPS_LOCK => continue,
+                                    InputEvent::KeyDown { keycode, modifiers } if *keycode == input::types::CAPS_LOCK => {
+                                        let _ = platform.inject(&translated);
+                                        let _ = platform.inject(&InputEvent::KeyUp { keycode: *keycode, modifiers: *modifiers });
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
                                 if let Err(e) = platform.inject(&translated) {
                                     warn!("Failed to inject input: {}", e);
                                 } else {

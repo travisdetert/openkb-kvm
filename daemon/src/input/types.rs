@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+/// Caps Lock (macOS keycode 57). A toggle, not a held key (ADR 0048): on the
+/// wire a KeyDown means one press — toggle — and a KeyUp means nothing.
+pub const CAPS_LOCK: u16 = 57;
+
 /// Platform-agnostic input event using USB HID keycodes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum InputEvent {
