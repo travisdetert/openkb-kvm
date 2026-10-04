@@ -130,8 +130,8 @@ mod media_macos {
 /// coordinates, where the main display's top-left is (0, 0) and a display to its
 /// left or above has negative coordinates.
 ///
-/// The KVM used to see only the main display. studio has a second monitor to the
-/// right of its main one, so its "right edge" was the seam between its own two
+/// The KVM used to see only the main display. A Mac with a second monitor to the
+/// right of its main one had its "right edge" at the seam between its own two
 /// displays: a slow push crossed to the next machine there, a fast one slid onto
 /// the second monitor, and the real outer edge never crossed at all.
 pub fn desktop_bounds() -> (i32, i32, u32, u32) {
@@ -164,7 +164,7 @@ const OUTER_EDGE_PX: i32 = 5;
 ///
 /// The desktop is the bounding box of every display, and edge detection looks at
 /// that box's edges. When displays differ in size the box has corners no display
-/// covers: studio's 1080-tall monitor beside its 1152-tall main one can never put
+/// covers: a 1080-tall monitor beside a 1152-tall main display can never put
 /// the cursor on the box's bottom edge, so a machine placed below that monitor was
 /// unreachable. An edge is outer when no other display continues past it at that
 /// point; an edge shared with another local display is left alone, so it still
@@ -242,7 +242,7 @@ fn tap_health(running: Arc<AtomicBool>, period: Duration) {
 
 /// How long after control arrives pointer movement is not taken as the local user
 /// returning. Placing the arriving cursor is a warp, and macOS reports the jump as
-/// an untagged mouse move — on macbook2019 about 250 ms later, after the 100 ms the
+/// an untagged mouse move — on an older MacBook about 250 ms later, after the 100 ms the
 /// coordinator already waits — so control bounced straight back to the sender.
 /// Clicks and keys still reclaim at once, and a person taking over moves for
 /// longer than this.
@@ -764,7 +764,7 @@ fn run_event_tap(
             // Never wait here. `blocking_send` did, whenever the coordinator fell
             // 1024 events behind — and while this callback waits, macOS holds
             // every click and keystroke on the machine, then disables the tap
-            // for timing out (seen on macbook2019: input frozen for seconds).
+            // for timing out (seen on an older MacBook: input frozen for seconds).
             // Dropping an event when that far behind is the lesser harm.
             if state.tx.try_send(input_event).is_err() {
                 TAP_DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -883,7 +883,7 @@ fn convert_event(
             // re-announcing the modifier state — it does so, untagged, after an
             // injected modifier — not a key: read as one it became "A released",
             // which on a driven machine reclaimed focus mid-shortcut
-            // (macbook2019, 2026-10-01).
+            // (an older MacBook, 2026-10-01).
             if !is_modifier_keycode(keycode) {
                 return None;
             }
@@ -994,7 +994,7 @@ fn is_modifier_pressed(keycode: u16, flags: CGEventFlags) -> bool {
 /// real keyboard — not a key-down. Injected as a key-down, macOS never saw
 /// Command held: the app switcher opened and committed on every Tab, so holding
 /// Command and tapping Tab to walk the list only ever flipped between the two
-/// most recent apps (macbook2019, 2026-10-01). Caps Lock toggles rather than
+/// most recent apps (an older MacBook, 2026-10-01). Caps Lock toggles rather than
 /// being held and keeps its key events.
 fn injected_key_type(keycode: u16, down: bool) -> CGEventType {
     match keycode {
@@ -1272,31 +1272,31 @@ mod reclaim_tests {
 mod desktop_tests {
     use super::{project_to_desktop_edge, union_bounds};
 
-    /// studio: 2048x1152 main, 1920x1080 monitor to its right.
-    const STUDIO: [(i32, i32, i32, i32); 2] = [(0, 0, 2048, 1152), (2048, 0, 1920, 1080)];
+    /// A 2048x1152 main display with a 1920x1080 monitor to its right.
+    const MAIN_PLUS_SIDE: [(i32, i32, i32, i32); 2] = [(0, 0, 2048, 1152), (2048, 0, 1920, 1080)];
     const BOX: (i32, i32) = (3968, 1152);
 
     #[test]
     fn bottom_of_the_shorter_monitor_reaches_the_desktop_bottom() {
         // The cursor can never go below y=1079 there; it must still read as the bottom edge.
-        assert_eq!(project_to_desktop_edge(&STUDIO, (2180, 1079), BOX), (2180, 1151));
+        assert_eq!(project_to_desktop_edge(&MAIN_PLUS_SIDE, (2180, 1079), BOX), (2180, 1151));
     }
 
     #[test]
     fn the_seam_between_local_displays_stays_interior() {
         // Right edge of the main display, where the monitor continues: not an edge.
-        assert_eq!(project_to_desktop_edge(&STUDIO, (2046, 500), BOX), (2046, 500));
+        assert_eq!(project_to_desktop_edge(&MAIN_PLUS_SIDE, (2046, 500), BOX), (2046, 500));
     }
 
     #[test]
     fn middle_of_a_display_is_untouched() {
-        assert_eq!(project_to_desktop_edge(&STUDIO, (3000, 500), BOX), (3000, 500));
+        assert_eq!(project_to_desktop_edge(&MAIN_PLUS_SIDE, (3000, 500), BOX), (3000, 500));
     }
 
     #[test]
     fn a_true_outer_edge_is_already_the_box_edge() {
-        assert_eq!(project_to_desktop_edge(&STUDIO, (3966, 500), BOX), (3967, 500));
-        assert_eq!(project_to_desktop_edge(&STUDIO, (900, 1150), BOX), (900, 1151));
+        assert_eq!(project_to_desktop_edge(&MAIN_PLUS_SIDE, (3966, 500), BOX), (3967, 500));
+        assert_eq!(project_to_desktop_edge(&MAIN_PLUS_SIDE, (900, 1150), BOX), (900, 1151));
     }
 
     #[test]

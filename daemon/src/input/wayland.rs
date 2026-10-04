@@ -44,7 +44,7 @@ const TICK: Duration = Duration::from_millis(10);
 /// Every portal call in the session loop gets this long. The loop is also what
 /// releases the pointer: one call that never answered would leave a capture in
 /// place, and while a capture is active GNOME sends this machine's keyboard and
-/// mouse to us instead of the desktop (framework locked up, 2026-10-02).
+/// mouse to us instead of the desktop (a laptop locked up this way, 2026-10-02).
 const PORTAL_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A capture nobody claimed that is still active this long after it began has
@@ -413,7 +413,7 @@ async fn run_session(
         );
         session
     } else {
-        // Version 1 (GNOME 50 / xdg-desktop-portal 1.21 on framework, 2026-10):
+        // Version 1 (GNOME 50 / xdg-desktop-portal 1.21, 2026-10):
         // no persistence — the user is asked at every start.
         let (session, caps) = portal
             .create_session(None, CreateSessionOptions::default().set_capabilities(wanted))

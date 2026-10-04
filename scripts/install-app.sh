@@ -80,7 +80,7 @@ fi
 # Wait for every process of the installed copy — the app, not just its daemon.
 # The app holds the single-instance lock: launched while the old one was still
 # quitting, the new copy deferred to it and exited, and once the old one was
-# gone nothing was running (framework, 2026-10-01).
+# gone nothing was running (seen on a Linux laptop, 2026-10-01).
 installed_running() {
     if [[ "$OS" == "Darwin" ]]; then
         pgrep -f "/Applications/OpenKB-KVM.app/" >/dev/null

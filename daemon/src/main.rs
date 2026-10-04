@@ -2707,7 +2707,7 @@ async fn main() -> Result<()> {
 
     // Exit now that cleanup is done. Returning from main waits for the runtime's
     // threads, and the input readers sit in blocking reads: the daemon lingered
-    // ~30 s after "Shutting down…" (framework, 2026-10-02), still holding the
+    // ~30 s after "Shutting down…" (seen on a GNOME/Wayland laptop, 2026-10-02), still holding the
     // input-capture session — the machine's own keyboard and mouse — meanwhile.
     // Exiting drops every connection, the portal's included, at once.
     info!("Daemon stopped");

@@ -1,7 +1,7 @@
 // The arrival and locate flashes, drawn by this app (ADR 0020).
 //
 // The daemon used to draw them itself, per OS — CGDisplayFade on macOS (which
-// macOS 26 rejects with error 1006, so studio never flashed), an X11 window on
+// macOS 26 rejects with error 1006, so a Mac never flashed), an X11 window on
 // Linux (nothing on Wayland), a layered window on Windows — plus a private
 // macOS call to enlarge the cursor. Each broke differently, and one attempt
 // (gamma tables) left a display black. Now the daemon only sends
@@ -34,7 +34,7 @@ const PATTERNS: Record<FlashKind, { pulses: Pulse[]; gap: number }> = {
  */
 const RINGS: Record<FlashKind, { count: number; duration: number; start: number }> = {
   // 650 ms: at 420 it was over before it registered — "it flashes pretty fast
-  // and hard to see" (framework, 2026-10-02).
+  // and hard to see" (GNOME/Wayland laptop, 2026-10-02).
   arrive: { count: 1, duration: 650, start: 4 },
   locate: { count: 2, duration: 650, start: 7 },
 };
@@ -146,7 +146,7 @@ function pointerUnknown(): boolean {
  * Show an overlay and play `script` once it is actually on screen: two
  * animation frames after showing, since a frame is only produced for a visible
  * window. Played at once, the start of the cue ran before the window appeared —
- * on framework's X11 helper the first frames of a 480 ms cue were never seen.
+ * on a GNOME laptop's X11 helper the first frames of a 480 ms cue were never seen.
  */
 function show(win: BrowserWindow, script: string): void {
   if (win.isDestroyed()) return;

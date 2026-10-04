@@ -45,7 +45,7 @@ const FAKE_PEERS = [
   { hostname: 'macbook-pro.local', address: '192.168.1.101', screen_width: 2560, screen_height: 1600 },
   { hostname: 'linux-desktop.local', address: '192.168.1.102', screen_width: 3840, screen_height: 2160 },
   { hostname: 'windows-pc.local', address: '192.168.1.103', screen_width: 1920, screen_height: 1080 },
-  { hostname: 'imac-studio.local', address: '192.168.1.104', screen_width: 5120, screen_height: 2880 },
+  { hostname: 'desktop-5k.local', address: '192.168.1.104', screen_width: 5120, screen_height: 2880 },
   { hostname: 'dev-server.local', address: '192.168.1.105', screen_width: 1920, screen_height: 1200 },
 ];
 

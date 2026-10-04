@@ -139,32 +139,32 @@ mod tests {
         (p.x, p.y)
     }
 
-    /// The desk on 2026-10-02, as studio laid it out.
+    /// A three-machine desk (2026-10-02), as the desktop laid it out.
     fn desk() -> Layout {
         Layout {
-            version: LayoutVersion { epoch: 452, timestamp: 1, writer: "studio".into() },
+            version: LayoutVersion { epoch: 452, timestamp: 1, writer: "desktop".into() },
             positions: [
-                ("studio".to_string(), (0, 0)),
-                ("mb".to_string(), (-1680, 0)),
-                ("fw".to_string(), (1600, 1440)),
+                ("desktop".to_string(), (0, 0)),
+                ("laptop".to_string(), (-1680, 0)),
+                ("linux".to_string(), (1600, 1440)),
             ]
             .into(),
         }
     }
 
     fn everyone() -> BTreeMap<String, (u32, u32)> {
-        present(&[("studio", 4480, 1440), ("mb", 1680, 1050), ("fw", 1440, 900)])
+        present(&[("desktop", 4480, 1440), ("laptop", 1680, 1050), ("linux", 1440, 900)])
     }
 
     #[test]
     fn every_machine_derives_the_same_layout() {
         let doc = desk();
-        // Relative position of fw to mb must be the same from every seat.
-        for seat in ["studio", "mb", "fw"] {
+        // Relative position of linux to laptop must be the same from every seat.
+        for seat in ["desktop", "laptop", "linux"] {
             let v = doc.view(seat, &everyone());
             assert_eq!(at(&v, seat), (0, 0));
-            let (mx, my) = at(&v, "mb");
-            let (fx, fy) = at(&v, "fw");
+            let (mx, my) = at(&v, "laptop");
+            let (fx, fy) = at(&v, "linux");
             assert_eq!((fx - mx, fy - my), (1600 + 1680, 1440), "seen from {seat}");
         }
     }
@@ -185,49 +185,49 @@ mod tests {
         let doc = desk();
         let mut with_new = everyone();
         with_new.insert("new".into(), (1920, 1080));
-        let from_studio = doc.view("studio", &with_new);
-        let from_fw = doc.view("fw", &with_new);
-        // To the right of the rightmost placed screen (studio ends at 4480).
-        assert_eq!(at(&from_studio, "new"), (4480, 0));
-        let (nx, ny) = at(&from_fw, "new");
-        assert_eq!((nx + 1600, ny + 1440), (4480, 0), "same place in studio's coordinates");
+        let from_desktop = doc.view("desktop", &with_new);
+        let from_linux = doc.view("linux", &with_new);
+        // To the right of the rightmost placed screen (the desktop ends at 4480).
+        assert_eq!(at(&from_desktop, "new"), (4480, 0));
+        let (nx, ny) = at(&from_linux, "new");
+        assert_eq!((nx + 1600, ny + 1440), (4480, 0), "same place in the desktop's coordinates");
     }
 
     #[test]
     fn an_edit_keeps_offline_machines_where_they_were() {
         let doc = desk();
-        // Editing on mb while fw is offline: mb's view coordinates have mb at
-        // (0,0), studio at (1680,0). Move studio down 100.
-        let edited = doc.edited("mb", &[("mb".into(), 0, 0), ("studio".into(), 1680, 100)], 99);
-        assert_eq!(edited.version, LayoutVersion { epoch: 453, timestamp: 99, writer: "mb".into() });
-        // fw kept its place relative to mb: (1600+1680, 1440).
-        assert_eq!(edited.positions["fw"], (3280, 1440));
-        assert_eq!(edited.positions["studio"], (1680, 100));
+        // Editing on the laptop while linux is offline: the laptop's view has it at
+        // (0,0), the desktop at (1680,0). Move the desktop down 100.
+        let edited = doc.edited("laptop", &[("laptop".into(), 0, 0), ("desktop".into(), 1680, 100)], 99);
+        assert_eq!(edited.version, LayoutVersion { epoch: 453, timestamp: 99, writer: "laptop".into() });
+        // linux kept its place relative to the laptop: (1600+1680, 1440).
+        assert_eq!(edited.positions["linux"], (3280, 1440));
+        assert_eq!(edited.positions["desktop"], (1680, 100));
         // And every seat agrees again.
-        let v = edited.view("fw", &everyone());
-        assert_eq!(at(&v, "fw"), (0, 0));
-        assert_eq!(at(&v, "mb"), (-3280, -1440));
+        let v = edited.view("linux", &everyone());
+        assert_eq!(at(&v, "linux"), (0, 0));
+        assert_eq!(at(&v, "laptop"), (-3280, -1440));
     }
 
     #[test]
     fn migration_from_the_diverged_desk_converges_on_the_highest_writer() {
         // What the three machines held on 2026-10-02 (each in its own view).
-        let studio = Layout::migrated(
+        let desktop = Layout::migrated(
             "b2fc6273",
             &[("b2fc6273".into(), 0, 0, 452, 488), ("8bcd02f3".into(), -1680, 0, 452, 488), ("89836dfa".into(), 1600, 1440, 452, 488)],
         )
         .unwrap();
-        let mb = Layout::migrated(
+        let laptop = Layout::migrated(
             "8bcd02f3",
             &[("89836dfa".into(), 1680, 0, 452, 488), ("8bcd02f3".into(), 0, 0, 452, 488), ("b2fc6273".into(), 1680, 0, 452, 488)],
         )
         .unwrap();
-        let fw = Layout::migrated(
+        let linux = Layout::migrated(
             "89836dfa",
             &[("b2fc6273".into(), -1600, -1440, 452, 488), ("8bcd02f3".into(), -1680, 0, 452, 488), ("89836dfa".into(), 0, 0, 452, 488)],
         )
         .unwrap();
-        assert!(studio.is_newer_than(&mb) && studio.is_newer_than(&fw));
+        assert!(desktop.is_newer_than(&laptop) && desktop.is_newer_than(&linux));
         assert!(Layout::migrated("x", &[]).is_none());
     }
 }

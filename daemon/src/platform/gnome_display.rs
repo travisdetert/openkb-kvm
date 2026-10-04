@@ -1,7 +1,7 @@
 //! The desktop as GNOME lays it out, in logical points (ADR 0023).
 //!
 //! Under Wayland with fractional scaling, XWayland's root window is the
-//! logical desktop scaled up (framework: 1440×900 at 133 % reported as
+//! logical desktop scaled up (e.g. 1440×900 at 133 % reported as
 //! 2880×1800). Peers and the absolute pointer both need the logical size —
 //! the unit windows and the pointer move in — which Mutter publishes on
 //! `org.gnome.Mutter.DisplayConfig`.
@@ -163,8 +163,8 @@ mod tests {
     }
 
     #[test]
-    fn framework_at_133_percent_is_1440_by_900() {
-        // framework, 2026-10-01: a 1920×1200 panel at scale 4/3.
+    fn a_1920_by_1200_panel_at_133_percent_is_1440_by_900() {
+        // 2026-10-01: a 1920×1200 laptop panel at scale 4/3.
         let state: State = (
             1,
             vec![(spec("eDP-1"), vec![mode(1920, 1080, false), mode(1920, 1200, true)], props(&[]))],
@@ -206,8 +206,8 @@ mod tests {
     }
 
     #[test]
-    fn edid_size_from_framework_panel() {
-        // framework's eDP-1, bytes 54..72 of its EDID.
+    fn edid_size_from_a_laptop_panel() {
+        // A laptop panel's (eDP-1) EDID, bytes 54..72.
         let mut edid = vec![0u8; 128];
         edid[54..72].copy_from_slice(&[51, 63, 128, 220, 112, 176, 60, 64, 48, 32, 54, 0, 7, 164, 16, 0, 0, 26]);
         assert_eq!(parse_edid_size_mm(&edid), Some((263, 164)));

@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn physical_ratio_from_measured_displays() {
-        // studio's main display (4.25 pt/mm) driving framework (5.47 pt/mm):
+        // A desktop display (4.25 pt/mm) driving a laptop panel (5.47 pt/mm):
         // the same hand movement needs about 29 % more points there.
         let r = physical_ratio(Some(4.25), Some(5.47));
         assert!((r - 1.287).abs() < 0.01, "{r}");
@@ -158,12 +158,12 @@ mod tests {
 
     #[test]
     fn cursor_scale_matches_physical_size() {
-        let studio = DisplayInfo { points_per_mm: Some(4.25), cursor_points: Some(24.0) };
-        let framework = DisplayInfo { points_per_mm: Some(5.47), cursor_points: Some(24.0) };
-        // studio's cursor is 5.6 mm; at framework's density that is 30.9 points.
-        let s = cursor_scale_for(framework, studio).unwrap();
+        let dense_driver = DisplayInfo { points_per_mm: Some(4.25), cursor_points: Some(24.0) };
+        let laptop = DisplayInfo { points_per_mm: Some(5.47), cursor_points: Some(24.0) };
+        // The driver's cursor is 5.6 mm; at the laptop's density that is 30.9 points.
+        let s = cursor_scale_for(laptop, dense_driver).unwrap();
         assert!((s - 1.287).abs() < 0.01, "{s}");
-        assert_eq!(cursor_scale_for(framework, DisplayInfo::default()), None);
+        assert_eq!(cursor_scale_for(laptop, DisplayInfo::default()), None);
     }
 
     #[test]

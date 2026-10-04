@@ -2,7 +2,7 @@
 // Merge timing marks (`stage=` lines) from several machines' logs into one timeline
 // per screen crossing, in milliseconds from the moment the edge was hit.
 //
-//   node scripts/handoff-timeline.mjs studio=/path/studio.log macbook2019=/path/mb.log
+//   node scripts/handoff-timeline.mjs desktop=/path/desktop.log laptop=/path/laptop.log
 //
 // Each log is the app's unified log (or the daemon's). Marks are written by
 // daemon/src/timing.rs. A target's times are moved onto the controller's clock

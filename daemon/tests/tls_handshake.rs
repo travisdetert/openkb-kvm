@@ -142,7 +142,7 @@ async fn test_handshake_machine_id_exchange() {
         .send(WireMessage::Hello {
             os: PeerOs::local(),
             machine_id: "peer-xyz".into(),
-            hostname: "my-macbook.local".into(),
+            hostname: "my-laptop.local".into(),
             screen_width: 3840,
             screen_height: 2160,
             cert_fingerprint: "AA:BB:CC".into(),

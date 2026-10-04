@@ -16,7 +16,7 @@
 #     node_modules — the repository root's or ui/'s (Electron, electron-vite,
 #     vite). Vite and Electron actually resolve from the ROOT one; matching only
 #     ui/node_modules missed them, so every restart left the old UI running —
-#     framework reached five app instances, each stopping and restarting the
+#     a Linux laptop reached five app instances, each stopping and restarting the
 #     daemon under the others.
 # Match is on the program path, never on arguments, so an editor or shell that
 # merely mentions a project path is not selected. The calling shell and its

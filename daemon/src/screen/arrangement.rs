@@ -627,43 +627,43 @@ mod tests {
         let mut arr = ScreenArrangement::new();
         // The UI moved the whole connected row by (+11148, +34571).
         arr.set_screens_from_ui(&[
-            ("fw".into(), 9228, 34571, 1920, 1200),
-            ("st".into(), 11148, 34571, 2048, 1152),
-            ("mb".into(), 13196, 34571, 1680, 1050),
-        ], "st");
-        arr.pin_local("st");
+            ("left".into(), 9228, 34571, 1920, 1200),
+            ("middle".into(), 11148, 34571, 2048, 1152),
+            ("right".into(), 13196, 34571, 1680, 1050),
+        ], "middle");
+        arr.pin_local("middle");
         let at = |id: &str| (arr.screens[id].x, arr.screens[id].y);
-        assert_eq!(at("st"), (0, 0));
-        assert_eq!(at("fw"), (-1920, 0));
-        assert_eq!(at("mb"), (2048, 0));
+        assert_eq!(at("middle"), (0, 0));
+        assert_eq!(at("left"), (-1920, 0));
+        assert_eq!(at("right"), (2048, 0));
     }
 
     #[test]
     fn ui_edit_moves_a_screen_but_keeps_its_measured_size() {
         let mut arr = ScreenArrangement::new();
-        arr.set_screen("mb".into(), 2048, 0, 1680, 1050, "studio");
-        arr.set_screens_from_ui(&[("mb".into(), 0, 1152, 1920, 1080)], "studio");
-        let mb = &arr.screens["mb"];
-        assert_eq!((mb.x, mb.y), (0, 1152), "the UI's placement is taken");
-        assert_eq!((mb.width, mb.height), (1680, 1050), "the UI's placeholder size is not");
+        arr.set_screen("laptop".into(), 2048, 0, 1680, 1050, "desktop");
+        arr.set_screens_from_ui(&[("laptop".into(), 0, 1152, 1920, 1080)], "desktop");
+        let laptop = &arr.screens["laptop"];
+        assert_eq!((laptop.x, laptop.y), (0, 1152), "the UI's placement is taken");
+        assert_eq!((laptop.width, laptop.height), (1680, 1050), "the UI's placeholder size is not");
     }
 
     #[test]
     fn merge_takes_winning_position_but_keeps_measured_size() {
         let mut arr = ScreenArrangement::new();
         arr.set_screen_from_saved(ScreenPosition {
-            machine_id: "fw".into(), x: 0, y: 0, width: 1920, height: 1200,
-            edit_epoch: 5, writer_id: "fw".into(), timestamp: 100,
+            machine_id: "peer".into(), x: 0, y: 0, width: 1920, height: 1200,
+            edit_epoch: 5, writer_id: "peer".into(), timestamp: 100,
         });
         // A peer relays a newer placement carrying a stale size.
         let changed = arr.merge(&[ScreenPosition {
-            machine_id: "fw".into(), x: -1920, y: 40, width: 1920, height: 1080,
-            edit_epoch: 5, writer_id: "studio".into(), timestamp: 200,
+            machine_id: "peer".into(), x: -1920, y: 40, width: 1920, height: 1080,
+            edit_epoch: 5, writer_id: "desktop".into(), timestamp: 200,
         }]);
         assert!(changed);
-        let fw = &arr.screens["fw"];
-        assert_eq!((fw.x, fw.y), (-1920, 40), "placement merges");
-        assert_eq!((fw.width, fw.height), (1920, 1200), "size is not overridden");
+        let peer = &arr.screens["peer"];
+        assert_eq!((peer.x, peer.y), (-1920, 40), "placement merges");
+        assert_eq!((peer.width, peer.height), (1920, 1200), "size is not overridden");
     }
 
     #[test]

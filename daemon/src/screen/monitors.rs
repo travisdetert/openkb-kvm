@@ -1,7 +1,7 @@
 //! The monitors inside one machine's screen (ADR 0043).
 //!
 //! A machine is one rectangle in the arrangement — the bounding box of its
-//! displays. studio's two monitors showed as a single 4480×1440 screen, which
+//! displays. A Mac's two monitors showed as a single 4480×1440 screen, which
 //! hid that it has two, and hid the corner no monitor covers (below its shorter
 //! second display). Each machine now reports its monitors, relative to that
 //! bounding box, so every UI can draw them.
@@ -60,9 +60,9 @@ pub fn accept_from_peer(monitors: Vec<MonitorRect>, screen: (u32, u32)) -> Optio
 mod tests {
     use super::*;
 
-    /// studio: a 2560×1440 main display and a 1920×1080 one to its right.
+    /// A 2560×1440 main display and a 1920×1080 one to its right.
     #[test]
-    fn studio_has_two_monitors_side_by_side() {
+    fn a_main_display_and_a_monitor_beside_it_are_two_monitors() {
         let m = normalize(&[(2560, 0, 1920, 1080), (0, 0, 2560, 1440)]);
         assert_eq!(
             m,

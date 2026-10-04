@@ -6,7 +6,7 @@
 # macOS arm64 + x64 are built here (on a Mac), signed with the Developer ID
 # identity in the login keychain and notarised by Apple, then verified the way
 # release.yml verifies them. Linux .deb + .AppImage are built natively on a
-# Linux machine over SSH (RELEASE_LINUX_HOST, default framework), in a git
+# Linux machine over SSH (RELEASE_LINUX_HOST — required), in a git
 # worktree at the same commit, and copied back. Windows is not built
 # (backlogged: no machine to test on).
 #
@@ -21,7 +21,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-LINUX_HOST="${RELEASE_LINUX_HOST:-framework.openkb.cloud}"
+LINUX_HOST="${RELEASE_LINUX_HOST:-}"
+[[ -n "$LINUX_HOST" ]] || { echo "set RELEASE_LINUX_HOST to a Linux machine you can reach over SSH (it builds the .deb and AppImage)" >&2; exit 1; }
 PROFILE="${NOTARY_PROFILE:-okb-notary}"
 step() { echo; echo "==> [$1/7] $2"; }
 

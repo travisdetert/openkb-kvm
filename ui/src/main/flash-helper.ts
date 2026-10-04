@@ -2,7 +2,7 @@
 //
 // A native Wayland client cannot keep a window above others: there is no
 // always-on-top, and a window shown without focus is stacked *below* the
-// focused one. So on framework the overlay played every arrival — the log said
+// focused one. So on a GNOME laptop the overlay played every arrival — the log said
 // so — underneath whatever window the user was in, and nothing was seen.
 // GNOME does honour "keep above" (and placement) for X11 windows. The helper is
 // this same app binary, started a second time with `--okb-flash-helper

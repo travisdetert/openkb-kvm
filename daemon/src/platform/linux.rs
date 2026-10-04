@@ -219,7 +219,7 @@ impl PlatformAdapter for LinuxAdapter {
     fn set_receiving_remote(&self, receiving: bool) {
         // Control ending: a driven pointer left on an edge — where the
         // controller's cursor exited — sits on a barrier once they are re-armed,
-        // and the next move captured it (framework's top-left corner,
+        // and the next move captured it (a laptop's top-left corner,
         // 2026-10-02). Move it inside first.
         if !receiving && self.wayland.is_some() {
             if let Some(pos) = self.driven.lock().ok().and_then(|d| *d) {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { cueFor, ordered, pointFor } from './flash-cue';
 
-// framework: 1440x900 logical under Wayland; XWayland sees the same display
+// A laptop at 1440x900 logical under Wayland; XWayland sees the same display
 // scaled by 2 (2880x1800).
 const wayland = [{ x: 0, y: 0, width: 1440, height: 900 }];
 const xwayland = [{ x: 0, y: 0, width: 2880, height: 1800 }];

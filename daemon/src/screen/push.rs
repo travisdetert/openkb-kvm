@@ -5,7 +5,7 @@
 //! to be meant. Touching an edge is not meant: on a Mac the top edge is where
 //! the menu bar lives, and flicking up to it is routine. With a machine
 //! arranged above, every slight overshoot used to send the keyboard away
-//! (macbook2019, 2026-09-30: 23 seconds of "nothing works" until another
+//! (an older MacBook, 2026-09-30: 23 seconds of "nothing works" until another
 //! machine was touched).
 //!
 //! Like Universal Control, the pointer has to be *pushed through*: after it

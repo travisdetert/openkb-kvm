@@ -8,7 +8,7 @@ const DEADZONE_PX: i32 = 5;
 const OVERLAP_TOLERANCE_PX: i32 = 32;
 
 /// Where screens of different sizes meet, part of an edge has nothing across
-/// it: studio is 1440 tall, macbook2019 beside it 1050, so pushing left below
+/// it: a 1440-tall desktop with a 1050-tall laptop beside it, so pushing left below
 /// y=1050 went nowhere and the cursor hung against the edge. A push there now
 /// slides to the nearest point of a neighbour that really shares the edge —
 /// within this gap of it...
@@ -63,8 +63,8 @@ pub fn detect_edge_hit(
 
     // Every edge the cursor is against — two at a corner. Each is tried in turn
     // and the first that leads somewhere wins: trying only the first (left/right
-    // before top/bottom) sent a push into framework's top-left corner to its
-    // left edge, which leads nowhere, though studio is above (2026-10-02).
+    // before top/bottom) sent a push into a laptop's top-left corner to its
+    // left edge, which leads nowhere, though the desktop was above (2026-10-02).
     let mut edges = Vec::with_capacity(2);
     if cursor_x <= local.x + DEADZONE_PX {
         edges.push(ScreenEdge::Left);
@@ -134,9 +134,9 @@ fn hit_through(
         };
 
         // The neighbour must actually be across THIS part of the edge. Without this,
-        // any screen in the edge's direction counted: macbook2019's whole 1050 px
-        // left edge led to framework though they share 48 px, and a crossing there
-        // landed in framework's corner and ping-ponged straight back.
+        // any screen in the edge's direction counted: a laptop's whole 1050 px
+        // left edge led to a second laptop though they shared 48 px, and a crossing there
+        // landed in that laptop's corner and ping-ponged straight back.
         let across = match edge {
             ScreenEdge::Left | ScreenEdge::Right => {
                 cursor_y >= screen.y - OVERLAP_TOLERANCE_PX
@@ -530,109 +530,109 @@ mod tests {
 
     // --- resolve_remote_exit: the controller decides every crossing ---
 
-    /// macbook below studio, framework left of studio (the fleet's layout).
-    fn fleet() -> ScreenArrangement {
+    /// A laptop below the desktop, a Linux laptop left of it.
+    fn stacked() -> ScreenArrangement {
         let mut arr = ScreenArrangement::new();
-        arr.set_screen("studio".into(), 0, 0, 2048, 1152, "studio");
-        arr.set_screen("framework".into(), -1920, 0, 1920, 1200, "studio");
-        arr.set_screen("mb".into(), 0, 1152, 1680, 1050, "studio");
+        arr.set_screen("desktop".into(), 0, 0, 2048, 1152, "desktop");
+        arr.set_screen("linux".into(), -1920, 0, 1920, 1200, "desktop");
+        arr.set_screen("laptop".into(), 0, 1152, 1680, 1050, "desktop");
         arr
     }
 
     #[test]
     fn remote_exit_inside_is_none() {
-        assert_eq!(resolve_remote_exit(&fleet(), "studio", 100, 100), None);
+        assert_eq!(resolve_remote_exit(&stacked(), "desktop", 100, 100), None);
     }
 
     #[test]
     fn remote_exit_back_to_the_controller() {
-        // Driving studio from macbook: leaving studio's bottom lands on macbook's top.
-        match resolve_remote_exit(&fleet(), "studio", 700, 1160) {
+        // Driving the desktop from the laptop: leaving the desktop's bottom lands on the laptop's top.
+        match resolve_remote_exit(&stacked(), "desktop", 700, 1160) {
             Some(RemoteExit::Enter { machine_id, x, y }) => {
-                assert_eq!(machine_id, "mb");
+                assert_eq!(machine_id, "laptop");
                 assert_eq!(x, 700);
                 assert!(y <= DEADZONE_PX + 1);
             }
-            other => panic!("expected Enter mb, got {:?}", other),
+            other => panic!("expected Enter laptop, got {:?}", other),
         }
     }
 
     #[test]
     fn remote_exit_hops_to_a_third_machine() {
-        // Driving studio from macbook: leaving studio's left edge goes to framework,
-        // not back to macbook.
-        match resolve_remote_exit(&fleet(), "studio", -3, 400) {
+        // Driving the desktop from the laptop: leaving its left edge goes to the Linux laptop,
+        // not back to the laptop.
+        match resolve_remote_exit(&stacked(), "desktop", -3, 400) {
             Some(RemoteExit::Enter { machine_id, x, y }) => {
-                assert_eq!(machine_id, "framework");
+                assert_eq!(machine_id, "linux");
                 assert_eq!(y, 400);
                 assert!(x >= 1920 - DEADZONE_PX - 1);
             }
-            other => panic!("expected Enter framework, got {:?}", other),
+            other => panic!("expected Enter linux, got {:?}", other),
         }
     }
 
     #[test]
     fn remote_exit_with_nothing_beyond_is_a_wall() {
-        // Studio's top has no neighbour: the cursor stops there instead of teleporting home.
+        // The desktop's top has no neighbour: the cursor stops there instead of teleporting home.
         assert_eq!(
-            resolve_remote_exit(&fleet(), "studio", 900, -40),
+            resolve_remote_exit(&stacked(), "desktop", 900, -40),
             Some(RemoteExit::Wall { x: 900, y: 0 })
         );
     }
 
     #[test]
     fn remote_exit_near_a_corner_uses_the_edge_it_left() {
-        // Leaving studio's bottom 2 px from its left edge must still go down to macbook,
-        // not left to framework.
-        match resolve_remote_exit(&fleet(), "studio", 2, 1170) {
-            Some(RemoteExit::Enter { machine_id, .. }) => assert_eq!(machine_id, "mb"),
-            other => panic!("expected Enter mb, got {:?}", other),
+        // Leaving the desktop's bottom 2 px from its left edge must still go down to the laptop,
+        // not left to the Linux laptop.
+        match resolve_remote_exit(&stacked(), "desktop", 2, 1170) {
+            Some(RemoteExit::Enter { machine_id, .. }) => assert_eq!(machine_id, "laptop"),
+            other => panic!("expected Enter laptop, got {:?}", other),
         }
     }
 
     #[test]
     fn a_neighbour_counts_only_where_it_is_across_the_edge() {
-        // macbook2019 overlaps framework by 48 px along its left edge.
-        let arr = fleet();
-        // In the shared strip (mb's top), leaving left goes to framework...
+        // The laptop overlaps the Linux laptop by 48 px along its left edge.
+        let arr = stacked();
+        // In the shared strip (the laptop's top), leaving left goes to linux...
         assert!(matches!(
-            resolve_remote_exit(&arr, "mb", -3, 20),
-            Some(RemoteExit::Enter { ref machine_id, .. }) if machine_id == "framework"
+            resolve_remote_exit(&arr, "laptop", -3, 20),
+            Some(RemoteExit::Enter { ref machine_id, .. }) if machine_id == "linux"
         ));
-        // ...but halfway down, framework is not across that edge: a wall.
-        assert!(matches!(resolve_remote_exit(&arr, "mb", -3, 500), Some(RemoteExit::Wall { .. })));
+        // ...but halfway down, linux is not across that edge: a wall.
+        assert!(matches!(resolve_remote_exit(&arr, "laptop", -3, 500), Some(RemoteExit::Wall { .. })));
     }
 
-    /// The desk on 2026-10-02, seen from studio.
+    /// A desktop with two monitors, a laptop left, a Linux laptop below-right (2026-10-02).
     fn desk() -> ScreenArrangement {
         let mut arr = ScreenArrangement::new();
-        arr.set_screen("studio".into(), 0, 0, 4480, 1440, "studio");
-        arr.set_screen("mb".into(), -1680, 0, 1680, 1050, "studio");
-        arr.set_screen("fw".into(), 1600, 1440, 1440, 900, "studio");
+        arr.set_screen("desktop".into(), 0, 0, 4480, 1440, "desktop");
+        arr.set_screen("laptop".into(), -1680, 0, 1680, 1050, "desktop");
+        arr.set_screen("linux".into(), 1600, 1440, 1440, 900, "desktop");
         arr
     }
 
     #[test]
     fn pushing_through_the_dead_part_of_an_edge_slides_onto_the_neighbour() {
-        // Below macbook2019's 1050 px, studio's left edge used to lead nowhere.
-        let hit = detect_edge_hit(&desk(), "studio", 2, 1300).unwrap();
+        // Below the laptop's 1050 px, the desktop's left edge used to lead nowhere.
+        let hit = detect_edge_hit(&desk(), "desktop", 2, 1300).unwrap();
         assert_eq!(hit.edge, ScreenEdge::Left);
-        assert_eq!(hit.target_machine_id, "mb");
-        // Entered at macbook2019's bottom, the nearest point of it.
+        assert_eq!(hit.target_machine_id, "laptop");
+        // Entered at the laptop's bottom, the nearest point of it.
         assert_eq!(hit.entry_y, 1050 - DEADZONE_PX - 1);
         // Where it is directly across, nothing changes.
-        assert_eq!(detect_edge_hit(&desk(), "studio", 2, 500).unwrap().entry_y, 500);
+        assert_eq!(detect_edge_hit(&desk(), "desktop", 2, 500).unwrap().entry_y, 500);
     }
 
     #[test]
-    fn the_bottom_edge_slides_onto_framework_from_either_side() {
-        let hit = detect_edge_hit(&desk(), "studio", 300, 1438).unwrap();
-        assert_eq!((hit.target_machine_id.as_str(), hit.entry_x), ("fw", DEADZONE_PX + 1));
+    fn the_bottom_edge_slides_onto_the_linux_laptop_from_either_side() {
+        let hit = detect_edge_hit(&desk(), "desktop", 300, 1438).unwrap();
+        assert_eq!((hit.target_machine_id.as_str(), hit.entry_x), ("linux", DEADZONE_PX + 1));
     }
 
     #[test]
     fn a_screen_touching_only_a_corner_is_not_slid_to() {
-        // 48 px of shared edge, as macbook2019 and framework once had.
+        // 48 px of shared edge, as two laptops once had.
         let mut arr = ScreenArrangement::new();
         arr.set_screen("a".into(), 0, 0, 1680, 1050, "a");
         arr.set_screen("b".into(), -1440, 1002, 1440, 900, "a");
@@ -649,37 +649,37 @@ mod tests {
 
     #[test]
     fn leaving_the_driven_screen_through_a_dead_part_also_slides() {
-        // Driving framework: its top edge right of studio's main display is
-        // still under studio's desktop, but its far left part has nothing above.
+        // Driving the Linux laptop: its top edge right of the desktop's main display is
+        // still under the desktop's screen, but its far left part has nothing above.
         let arr = desk();
-        match resolve_remote_exit(&arr, "fw", 1000, -1) {
-            Some(RemoteExit::Enter { machine_id, .. }) => assert_eq!(machine_id, "studio"),
+        match resolve_remote_exit(&arr, "linux", 1000, -1) {
+            Some(RemoteExit::Enter { machine_id, .. }) => assert_eq!(machine_id, "desktop"),
             other => panic!("{other:?}"),
         }
     }
 
     #[test]
     fn a_corner_crosses_through_whichever_edge_leads_somewhere() {
-        // framework's top-left corner: nothing to the left, studio above.
+        // The Linux laptop's top-left corner: nothing to the left, the desktop above.
         let mut arr = ScreenArrangement::new();
-        arr.set_screen("fw".into(), 0, 0, 1440, 900, "fw");
-        arr.set_screen("studio".into(), -1600, -1440, 4480, 1440, "fw");
-        let hit = detect_edge_hit(&arr, "fw", 1, 1).unwrap();
-        assert_eq!((hit.edge, hit.target_machine_id.as_str()), (ScreenEdge::Top, "studio"));
+        arr.set_screen("linux".into(), 0, 0, 1440, 900, "linux");
+        arr.set_screen("desktop".into(), -1600, -1440, 4480, 1440, "linux");
+        let hit = detect_edge_hit(&arr, "linux", 1, 1).unwrap();
+        assert_eq!((hit.edge, hit.target_machine_id.as_str()), (ScreenEdge::Top, "desktop"));
     }
 
     #[test]
     fn active_edges_are_the_ones_that_lead_somewhere() {
         let mut arr = ScreenArrangement::new();
-        arr.set_screen("fw".into(), 0, 0, 1440, 900, "fw");
-        arr.set_screen("studio".into(), -1600, -1440, 4480, 1440, "fw");
+        arr.set_screen("linux".into(), 0, 0, 1440, 900, "linux");
+        arr.set_screen("desktop".into(), -1600, -1440, 4480, 1440, "linux");
         // [left, right, top, bottom]
-        assert_eq!(active_edges(&arr, "fw"), [false, false, true, false]);
+        assert_eq!(active_edges(&arr, "linux"), [false, false, true, false]);
         let mut desk = ScreenArrangement::new();
-        desk.set_screen("studio".into(), 0, 0, 4480, 1440, "studio");
-        desk.set_screen("mb".into(), -1680, 0, 1680, 1050, "studio");
-        desk.set_screen("fw".into(), 1600, 1440, 1440, 900, "studio");
-        assert_eq!(active_edges(&desk, "studio"), [true, false, false, true]);
+        desk.set_screen("desktop".into(), 0, 0, 4480, 1440, "desktop");
+        desk.set_screen("laptop".into(), -1680, 0, 1680, 1050, "desktop");
+        desk.set_screen("linux".into(), 1600, 1440, 1440, 900, "desktop");
+        assert_eq!(active_edges(&desk, "desktop"), [true, false, false, true]);
     }
 }
 

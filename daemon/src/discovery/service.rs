@@ -185,11 +185,11 @@ pub enum DiscoveryEvent {
 /// The mDNS host name our service record points at: `openkb-<machine id>.local.`
 ///
 /// It must not be the machine's own name. This used to be the first label of
-/// the hostname — `framework.local.` — which is exactly the name avahi (and
+/// the hostname — e.g. `laptop.local.` — which is exactly the name avahi (and
 /// Bonjour) already publish for the machine. Two responders claiming one name
-/// is a conflict: on framework avahi gave way the moment the app started at
-/// login and renamed the machine `framework-2.local`, so `framework.local`
-/// stopped resolving; on studio it put an invented `studio.local` on the
+/// is a conflict: on a Linux laptop avahi gave way the moment the app started at
+/// login and renamed the machine `laptop-2.local`, so `laptop.local`
+/// stopped resolving; on a Mac it put an invented `<name>.local` on the
 /// network. Peers connect by the record's addresses and show the `hostname`
 /// TXT property, so nothing depends on this name being friendly.
 pub fn service_host_name(machine_id: &str) -> String {
@@ -211,7 +211,7 @@ mod host_name_tests {
         let name = service_host_name("89836dfa-d051-4f8d-97f9-048b26350ec2");
         assert_eq!(name, "openkb-89836dfad051.local.");
         // What avahi/Bonjour publish for the machine itself:
-        assert_ne!(name, "framework.local.");
+        assert_ne!(name, "laptop.local.");
     }
 
     #[test]

@@ -583,8 +583,8 @@ pub(crate) enum Marker {
 /// Every write empties the clipboard and then fills it — macOS's screenshot
 /// tool, any app's copy, and our own write of a peer's content — so a watcher
 /// can catch it empty for a moment. Propagating that as a clear wiped the copy
-/// that was just being made: a screenshot on studio was sent to macbook2019,
-/// whose write of it looked empty for an instant, so it sent studio a clear
+/// that was just being made: a screenshot on one Mac was sent to another,
+/// whose write of it looked empty for an instant, so it sent the first a clear
 /// and the screenshot vanished before it could be pasted (2026-10-03). A
 /// password manager's timed clear stays empty, so it still propagates.
 pub(crate) const EMPTY_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);

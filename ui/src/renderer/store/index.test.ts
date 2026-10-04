@@ -41,9 +41,9 @@ describe('discovery never downgrades a connected peer', () => {
   it('keeps connected, size and name; takes the new address', async () => {
     const { useAppStore } = await import('./index');
     const s = useAppStore.getState();
-    s.addPeer({ machine_id: 'mb', hostname: 'macbook2019', address: '10.0.0.2:24800', connected: true, screen_width: 1680, screen_height: 1050 });
-    s.notePeerDiscovered({ machine_id: 'mb', hostname: '', address: '10.0.0.9:24800', connected: false, screen_width: 0, screen_height: 0 });
-    const p = useAppStore.getState().peers.get('mb')!;
-    expect(p).toEqual({ machine_id: 'mb', hostname: 'macbook2019', address: '10.0.0.9:24800', connected: true, screen_width: 1680, screen_height: 1050 });
+    s.addPeer({ machine_id: 'laptop', hostname: 'laptop-host', address: '10.0.0.2:24800', connected: true, screen_width: 1680, screen_height: 1050 });
+    s.notePeerDiscovered({ machine_id: 'laptop', hostname: '', address: '10.0.0.9:24800', connected: false, screen_width: 0, screen_height: 0 });
+    const p = useAppStore.getState().peers.get('laptop')!;
+    expect(p).toEqual({ machine_id: 'laptop', hostname: 'laptop-host', address: '10.0.0.9:24800', connected: true, screen_width: 1680, screen_height: 1050 });
   });
 });
