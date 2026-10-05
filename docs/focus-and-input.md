@@ -528,6 +528,23 @@ still arrives as Ctrl+⌫, deleting a word — the smaller mistake. Scroll
 direction ("natural" scrolling) is each OS's own setting and is unverified
 across machines.
 
+## Scroll Direction
+
+The scrolling hand's own device setting wins: a device scrolls the way that
+hand expects from it, whatever machine is on the other end.
+
+- **From a Mac:** macOS applies its scroll-direction setting before the tap
+  sees the event, so a Mac sends its own direction.
+- **From Linux:** libinput applies the device's natural-scroll setting
+  (touchpad and mouse separately) before capture.
+- **Into Linux:** scrolling arrives through the virtual *mouse*, so GNOME applies
+  its **mouse** natural-scroll setting — off by default, so the sender's direction
+  passes through unchanged.
+
+**Unverified:** a Mac with natural scrolling *on* (macOS's default) receiving
+scroll from Linux. If macOS also inverts injected scroll events, they would come
+out reversed. The machines this was checked on all have it off (2026-10-04).
+
 ## Key Repeat (ADR 0047)
 
 A held key repeats at the **driven machine's own** repeat settings, whoever is
