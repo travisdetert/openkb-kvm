@@ -343,7 +343,7 @@ async fn test_peer_disconnect_sends_event() {
                     .unwrap()
                     .unwrap();
             match disc_event {
-                PeerEvent::Disconnected { machine_id } => {
+                PeerEvent::Disconnected { machine_id, .. } => {
                     assert_eq!(machine_id, "client-disc");
                 }
                 other => panic!("Expected Disconnected, got {:?}", other),

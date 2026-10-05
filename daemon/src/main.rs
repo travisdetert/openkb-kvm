@@ -1435,7 +1435,13 @@ async fn main() -> Result<()> {
                         }
                     }
 
-                    PeerEvent::Disconnected { machine_id } => {
+                    PeerEvent::Disconnected { machine_id, conn_id } => {
+                        // A replaced connection's late disconnect is not about the
+                        // current one (plan 1.9).
+                        if connections.get(&machine_id).is_some_and(|h| h.conn_id != conn_id) {
+                            debug!("Ignoring the disconnect of a replaced connection to {}", machine_id);
+                            continue;
+                        }
                         // Drop any half-received clipboard payload; it can never complete.
                         clipboard_streams.remove(&machine_id);
                         // Its pairing exchange and open question died with the
@@ -1481,7 +1487,14 @@ async fn main() -> Result<()> {
                         }
                     }
 
-                    PeerEvent::Message { machine_id, message } => {
+                    PeerEvent::Message { machine_id, conn_id, message } => {
+                        // Only the peer's current connection speaks for it: messages
+                        // a replaced connection had already queued are dropped, never
+                        // attributed to its successor (plan 1.9).
+                        if connections.get(&machine_id).map(|h| h.conn_id) != Some(conn_id) {
+                            debug!("Dropping {} from a stale connection to {}", message_kind(&message), machine_id);
+                            continue;
+                        }
                         // Deny by default: an unpaired peer stays connected so the
                         // user can accept it, and for that only heartbeats are
                         // needed. Everything else — input, focus, clipboard, files,

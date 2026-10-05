@@ -20,7 +20,7 @@ Date: 2026-10-03 · Status: **Phase 0 done (v0.2.2); Phase 1 mostly done; Phases
 | 1.5 | M3 | **fixed** (ADR 0042) | tested: `input::held::tests::*`. Per-OS release of a held modifier not exercised on hardware |
 | 1.6 | M5, M6 | **fixed** (ADR 0042) | tested: `attack_slowloris`, `a_giant_length_prefix_*`, `handshake_slots_*`, `a_spoofed_advert_cannot_redirect_*` |
 | 1.7 | M4 | **partly** (ADR 0042) | tested: `offers_are_bounded_*`, `invisible_format_characters_are_refused`, `received_files_are_quarantined_on_macos`. **Open:** accept prompt |
-| 1.9 | review | **open** | peer events keyed by machine id, not connection: a replaced connection's queued messages / late Disconnected land on its successor. Tag events with a connection id |
+| 1.9 | review | **fixed** | each connection has an id (`PeerConnectionHandle::conn_id`) stamped on every `Message`/`Disconnected`; the coordinator drops events from a connection that is not the peer's current one. tested: `focus_state::test_focus_enter_from_peer` asserts the id |
 | 1.8 | L | **partly** | done: duplicate `ConnectPeer` skipped. **Open:** no `DisplayInfo`/`Layout` to unpaired peers, pairing-prompt rate limit, `RestartRequest` confirmation, escape-hotkey order |
 
 > People treat tools like this as vulnerability vectors, and they are not wrong.

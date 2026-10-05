@@ -90,11 +90,16 @@ pub enum PeerEvent {
     /// Distinct from `HandshakeFailed`: an unreachable address is a network
     /// fact, not evidence of a TLS or version problem.
     ConnectFailed { machine_id: String },
-    /// A peer has disconnected.
-    Disconnected { machine_id: String },
+    /// A peer has disconnected. `conn_id`: which connection (see below).
+    Disconnected { machine_id: String, conn_id: u64 },
     /// A message was received from a peer.
     Message {
         machine_id: String,
+        /// The connection it arrived on (`PeerConnectionHandle::conn_id`). The
+        /// coordinator ignores events from a connection that is no longer the
+        /// peer's current one: a replaced connection's queued messages, or its
+        /// late disconnect, used to be attributed to its successor (plan 1.9).
+        conn_id: u64,
         message: WireMessage,
     },
 }
@@ -119,10 +124,10 @@ impl std::fmt::Debug for PeerEvent {
             PeerEvent::ConnectFailed { machine_id } => {
                 f.debug_struct("ConnectFailed").field("machine_id", machine_id).finish()
             }
-            PeerEvent::Disconnected { machine_id } => {
+            PeerEvent::Disconnected { machine_id, .. } => {
                 f.debug_struct("Disconnected").field("machine_id", machine_id).finish()
             }
-            PeerEvent::Message { machine_id, message } => {
+            PeerEvent::Message { machine_id, message, .. } => {
                 f.debug_struct("Message")
                     .field("machine_id", machine_id)
                     .field("message", message)
@@ -135,6 +140,8 @@ impl std::fmt::Debug for PeerEvent {
 /// Handle to a live peer connection. Dropping this will cancel the tasks.
 pub struct PeerConnectionHandle {
     pub machine_id: String,
+    /// Unique per connection for the life of the process (plan 1.9).
+    pub conn_id: u64,
     pub hostname: String,
     pub address: String,
     pub screen_width: u32,
@@ -338,6 +345,8 @@ impl PeerConnectionHandle {
         coordinator_tx: mpsc::Sender<PeerEvent>,
     ) -> Self {
         let (mut sink, mut stream) = framed.split();
+        static NEXT_CONN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let conn_id = NEXT_CONN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         // Two outbound lanes from coordinator → writer task. The bulk lane is
         // deep enough to hold a full chunked clipboard image in flight.
@@ -364,6 +373,7 @@ impl PeerConnectionHandle {
                         if reader_coord_tx
                             .send(PeerEvent::Message {
                                 machine_id: reader_machine_id.clone(),
+                                conn_id,
                                 message: msg,
                             })
                             .await
@@ -382,6 +392,7 @@ impl PeerConnectionHandle {
             let _ = disconnect_tx
                 .send(PeerEvent::Disconnected {
                     machine_id: reader_machine_id,
+                    conn_id,
                 })
                 .await;
         });
@@ -435,6 +446,7 @@ impl PeerConnectionHandle {
         });
 
         Self {
+            conn_id,
             machine_id,
             hostname,
             address,

@@ -128,7 +128,7 @@ enum FocusState {
 
 #[tokio::test]
 async fn test_focus_enter_from_peer() {
-    let (mut client, _handle, mut rx) = setup_connected_pair("local-fe", "peer-fe").await;
+    let (mut client, handle, mut rx) = setup_connected_pair("local-fe", "peer-fe").await;
 
     let mut focus = FocusState::Local;
     assert_eq!(focus, FocusState::Local, "focus starts local");
@@ -146,8 +146,11 @@ async fn test_focus_enter_from_peer() {
     match event {
         PeerEvent::Message {
             machine_id,
+            conn_id,
             message: WireMessage::FocusEnter { x, y, .. },
         } => {
+            // Every event names the connection it came on (plan 1.9).
+            assert_eq!(conn_id, handle.conn_id);
             assert_eq!(x, 100);
             assert_eq!(y, 200);
             // Coordinator would transition focus.
@@ -214,7 +217,7 @@ async fn test_focus_returns_on_disconnect() {
         .unwrap()
         .unwrap();
     match event {
-        PeerEvent::Disconnected { machine_id } => {
+        PeerEvent::Disconnected { machine_id, .. } => {
             assert_eq!(machine_id, "peer-fd");
             // Coordinator would return focus to local.
             if focus == FocusState::Remote(machine_id.clone()) {
