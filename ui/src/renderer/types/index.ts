@@ -61,6 +61,7 @@ export type DaemonEvent =
   | { type: 'Pong' }
   | { type: 'DeviceList'; payload: { devices: PeerInfo[] } }
   | { type: 'ArrangementUpdated'; payload: { screens: ScreenRect[] } }
+  | { type: 'ControlledBy'; payload: { machine_id: string | null; hostname: string | null } }
   | { type: 'FocusChanged'; payload: { focus: string } }
   | { type: 'ShowDebugPanel' }
   | { type: 'Normalization'; payload: NormalizationInfo }

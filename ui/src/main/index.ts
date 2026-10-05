@@ -3,9 +3,10 @@ import fs from 'fs';
 import path from 'path';
 import { IpcBridge } from './ipc-bridge';
 import { isolatedDir, startDaemon, stopDaemon, stopDaemonSync } from './daemon-lifecycle';
-import { createTray, destroyTray, refreshTrayMenu, setTrayStatus, showWindow } from './tray';
+import { createTray, destroyTray, refreshTrayMenu, setTrayControl, setTrayStatus, showWindow } from './tray';
 import { setCaptureAccess, trayLineFor, type CaptureAccess } from './capture-access';
 import { isAppPage, pageToLoad } from './page-trust';
+import { controlIndicator } from './control-indicator';
 import { launchedAtLogin, loginItemSupported, setLoginItemEnabled } from './login-item';
 import { initFileLogging, attachRendererConsole } from './logger';
 import { initFlashOverlay, flash } from './flash-overlay';
@@ -123,6 +124,10 @@ function createWindow() {
       const kind = event.payload?.kind === 'locate' ? 'locate' : 'arrive';
       if (!sendToHelper(kind, point)) flash(kind, point);
       return;
+    }
+    if (event?.type === 'ControlledBy') {
+      const by = event.payload ?? {};
+      setTrayControl(by.machine_id ? controlIndicator({ hostname: by.hostname, machineId: by.machine_id }) : controlIndicator(null));
     }
     if (event?.type === 'CaptureAccess') {
       const state = event.payload?.state as CaptureAccess;

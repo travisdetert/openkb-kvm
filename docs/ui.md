@@ -57,6 +57,13 @@ copy (single-instance lock) instead of starting another daemon. The tray menu's
 on Linux) and is disabled in a dev build. A login launch (`--hidden`, or
 `wasOpenedAtLogin` on macOS) starts in the tray with no window.
 
+**Being controlled is never invisible** (security plan 1.4). While another
+machine drives this one, the tray shows it: "◀ name" beside the icon in the
+macOS menu bar, the tooltip, and a "Being controlled by …" line at the top of
+the menu (`control-indicator.ts`, from the daemon's `ControlledBy` event). It
+clears the moment control ends. No notification per crossing — crossings are
+constant.
+
 The **app icon** (dock, window, installers) is `ui/build/`, generated from the
 `mark-connected` variant of the brand library, installed by
 `scripts/build-icon.mjs` (ADR 0009). Packaged builds take it

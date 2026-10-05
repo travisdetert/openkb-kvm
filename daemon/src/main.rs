@@ -648,6 +648,8 @@ async fn main() -> Result<()> {
         info!("Repeating held keys for peers here: delay {:?}, every {:?}", delay, interval);
         input::repeat::Repeater::new(delay, interval)
     });
+    // The controller the app was last told about (plan 1.4).
+    let mut announced_controller: Option<String> = None;
     // Who the local user last took control back from, and when (M2).
     let mut last_reclaim: Option<(String, Instant)> = None;
     // Normalization (ADR 0023): our display, each peer's (and whether it asks
@@ -783,6 +785,13 @@ async fn main() -> Result<()> {
                     let _ = platform.inject(up);
                 }
             }
+        }
+
+        // Who is driving this machine, for the app's persistent indicator.
+        if controlled_by != announced_controller {
+            announced_controller = controlled_by.clone();
+            let hostname = controlled_by.as_ref().and_then(|id| connections.get(id).map(|h| h.hostname.clone()));
+            let _ = broadcast_tx.send(DaemonEvent::ControlledBy { machine_id: controlled_by.clone(), hostname }).await;
         }
 
         // Tell a machine we stopped driving it.
@@ -973,6 +982,11 @@ async fn main() -> Result<()> {
                                 let _ = broadcast_tx.send(event).await;
                             }
                         }
+
+                        // Who is driving this machine (plan 1.4), for a window that
+                        // opened after it started.
+                        let hostname = controlled_by.as_ref().and_then(|id| connections.get(id).map(|h| h.hostname.clone()));
+                        let _ = broadcast_tx.send(DaemonEvent::ControlledBy { machine_id: controlled_by.clone(), hostname }).await;
 
                         // Also send current arrangement so UI reflects saved positions.
                         let _ = broadcast_tx.send(DaemonEvent::ArrangementUpdated { screens: ui_screens(&arrangement, &monitors_of) }).await;

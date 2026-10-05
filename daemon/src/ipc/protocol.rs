@@ -130,6 +130,13 @@ pub enum DaemonEvent {
     Normalization(NormalizationInfo),
     /// Input-capture access changed, or the UI asked (ADR 0027).
     CaptureAccess { state: CaptureAccess },
+    /// Who is driving this machine now — `None` once nobody is (plan 1.4). The
+    /// app shows it persistently: in the macOS menu bar, the tray tooltip and
+    /// menu, so being controlled is never invisible.
+    ControlledBy {
+        machine_id: Option<String>,
+        hostname: Option<String>,
+    },
 }
 
 /// Whether this machine may capture its own keyboard and mouse — which it needs

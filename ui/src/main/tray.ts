@@ -1,5 +1,6 @@
 import { Tray, Menu, nativeImage, app, BrowserWindow } from 'electron';
 import { isLoginItemEnabled, loginItemSupported, setLoginItemEnabled } from './login-item';
+import { controlIndicator, type ControlIndicator } from './control-indicator';
 
 let tray: Tray | null = null;
 
@@ -91,6 +92,21 @@ export function showWindow(mainWindow: BrowserWindow): void {
  * state back from the OS each time (ADR 0012) so it cannot drift.
  */
 let statusItem: Electron.MenuItemConstructorOptions | null = null;
+let control: ControlIndicator = controlIndicator(null);
+
+/** Show who is driving this machine (security plan 1.4): menu-bar text on
+ *  macOS, the tooltip, and the top line of the menu. */
+export function setTrayControl(indicator: ControlIndicator): void {
+  if (indicator.menuLabel !== control.menuLabel) {
+    console.log(`[main] control indicator: ${indicator.menuLabel ?? 'nobody is driving this machine'}`);
+  }
+  control = indicator;
+  if (tray) {
+    tray.setToolTip(control.tooltip);
+    if (process.platform === 'darwin') tray.setTitle(control.title);
+  }
+  refreshTrayMenu();
+}
 
 /** A status line at the top of the menu (input-capture access, ADR 0027), or none. */
 export function setTrayStatus(item: Electron.MenuItemConstructorOptions | null): void {
@@ -101,7 +117,11 @@ export function setTrayStatus(item: Electron.MenuItemConstructorOptions | null):
 function buildMenu(mainWindow: BrowserWindow): Menu {
   const supported = loginItemSupported();
   const status: Electron.MenuItemConstructorOptions[] = statusItem ? [statusItem, { type: 'separator' }] : [];
+  const controlled: Electron.MenuItemConstructorOptions[] = control.menuLabel
+    ? [{ label: control.menuLabel, enabled: false }, { type: 'separator' }]
+    : [];
   return Menu.buildFromTemplate([
+    ...controlled,
     ...status,
     { label: 'Show Config', click: () => showWindow(mainWindow) },
     { type: 'separator' },
