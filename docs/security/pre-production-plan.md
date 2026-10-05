@@ -16,7 +16,7 @@ Date: 2026-10-03 · Status: **Phase 0 done (v0.2.2); Phase 1 mostly done; Phases
 | 1.1 | H2 | **fixed** (ADR 0041) | tested: `security::pairing::tests::untrusted_cannot_*`, `accept_does_not_transfer_*` (decision functions; the coordinator wiring is reviewed, not end-to-end tested) |
 | 1.2 | H3 | **fixed** (ADR 0041, commit-then-reveal) | tested: `nothing_is_revealed_before_the_peer_commits`, `a_reveal_that_does_not_open_the_commitment_is_refused`, `the_code_depends_on_both_nonces`, `a_changed_key_is_*`, `abandoned_runs_cannot_be_retried_indefinitely`; attack against the real binary: `tests/attack_pairing_retry.rs` (8/8 reveals without the budget, 3 with it); live: two daemons show the same code, and a new one on reconnect. A first fingerprint-only design was grindable and was caught by review before commit. **Not yet** checked by a person comparing codes across two real machines |
 | 1.3 | M7 | **fixed** (ADR 0041) | live: two local daemons — accept → trusted → Forget → removed from the trust store |
-| 1.4 | M2 | **partly**: cooldown (ADR 0042) and the persistent indicator done | tested: `a_peer_cannot_reseize_control_*`, `control-indicator.test.ts`. While a peer drives this machine: "◀ name" in the macOS menu bar, the tray tooltip and a top menu line (`ControlledBy`). **Open, needs a decision:** refusing control while the screen is locked also stops a user unlocking a machine through the KVM |
+| 1.4 | M2 | **partly**: cooldown (ADR 0042) and the persistent indicator done | tested: `a_peer_cannot_reseize_control_*`, `control-indicator.test.ts`. While a peer drives this machine: "◀ name" in the macOS menu bar, the tray tooltip and a top menu line (`ControlledBy`). Lock screen: **control allowed** (ADR 0050) — unlocking through the KVM is wanted; listed under accepted risks |
 | 1.5 | M3 | **fixed** (ADR 0042) | tested: `input::held::tests::*`. Per-OS release of a held modifier not exercised on hardware |
 | 1.6 | M5, M6 | **fixed** (ADR 0042) | tested: `attack_slowloris`, `a_giant_length_prefix_*`, `handshake_slots_*`, `a_spoofed_advert_cannot_redirect_*` |
 | 1.7 | M4 | **partly** (ADR 0042) | tested: `offers_are_bounded_*`, `invisible_format_characters_are_refused`, `received_files_are_quarantined_on_macos`. **Open:** accept prompt |
@@ -260,6 +260,7 @@ and the test runs in CI.
 - **Linux runs Chromium without its sandbox** (ADR 0012). The renderer loads only the bundled page under a strict CSP. Revisit for the `.deb`, where the setuid helper exists.
 - **The `uaccess` uinput rule** (ADR 0014) lets any process in the seat user's session synthesize kernel-level input on Linux. That is inherent to input injection on Wayland. Document it prominently.
 - **The macOS cursor-hiding private API** (`SetsCursorInBackground`): no data exposure.
+- **A paired peer can type into a locked screen** (ADR 0050): unlocking through the KVM is a feature; bounded by pairing, reclaim-and-cooldown and the indicator.
 - **A paired peer acts as a keyboard while driving.** That is the product. Phases 1.4/1.5 bound *when* it can.
 
 ## Exit criteria for production
