@@ -82,6 +82,12 @@ v1 is done when all of these are true.
 
 ## Backlog
 
+**Machines need no keyboard of their own — proposed, deferred (owner, 2026-10-05).**
+A system service with virtual HID keyboard/mouse so a machine can be driven at
+its login window, lock screen and password prompts, from boot — everything but
+pre-boot disk unlock. Design and order: ADR 0051. First step when picked up: test
+typing a password into each machine's lock screen through the KVM.
+
 **Touchscreen on framework — backlogged (owner, 2026-10-03).** framework's screen is a
 touchscreen. A touch on it is *local input*: while another machine drives framework, a
 touch should reclaim focus exactly as a key press or a mouse move does
