@@ -54,7 +54,7 @@ const STUCK_CAPTURE: Duration = Duration::from_secs(2);
 
 /// What the coordinator tells the session task.
 #[derive(Debug, Clone, Copy)]
-enum Ctl {
+pub(crate) enum Ctl {
     /// A peer started (true) or stopped driving this machine.
     Driven(bool),
     /// The set of edges that lead somewhere changed: re-arm.
@@ -176,6 +176,24 @@ pub struct PointerState {
     crossing_edges: Option<[bool; 4]>,
 }
 
+impl PointerState {
+    pub(crate) fn crossing_edges(&self) -> Option<[bool; 4]> {
+        self.crossing_edges
+    }
+    pub(crate) fn bounds(&self) -> Option<Bounds> {
+        self.bounds
+    }
+    pub(crate) fn set_bounds(&mut self, bounds: Option<Bounds>) {
+        self.bounds = bounds;
+    }
+    pub(crate) fn activation(&self) -> Option<&Activation> {
+        self.activation.as_ref()
+    }
+    pub(crate) fn set_activation(&mut self, activation: Option<Activation>) {
+        self.activation = activation;
+    }
+}
+
 /// Wayland pointer tracking for the Linux adapter.
 pub struct WaylandPointer {
     state: Arc<Mutex<PointerState>>,
@@ -236,6 +254,18 @@ impl WaylandPointer {
             *slot = Some(driven_tx);
         }
         tokio::spawn(async move {
+            // The GNOME Shell extension, when installed and enabled: the same
+            // barriers with no consent prompt (ADR 0052). The portal otherwise.
+            match super::shell_extension::connect().await {
+                Ok(stream) => {
+                    info!("Wayland: using the OpenKB-KVM GNOME Shell extension for edge barriers");
+                    let _ = super::shell_extension::run(stream, state, receiving_remote, active.clone(), access.clone(), driven_rx).await;
+                    active.store(false, Ordering::SeqCst);
+                    set(&access, CaptureAccess::Unavailable);
+                    return;
+                }
+                Err(e) => info!("Wayland: GNOME Shell extension not available ({}) — using the input-capture portal", e),
+            }
             info!("Wayland: requesting input capture — GNOME will ask to allow it on this machine");
             let ended = match run_session(state, receiving_remote, active.clone(), access.clone(), driven_rx).await {
                 Ok(()) => {

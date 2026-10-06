@@ -169,6 +169,29 @@ StartupWMClass=openkb-kvm
 Categories=Utility;
 Terminal=false
 EOF
+    # The GNOME Shell extension (ADR 0052): edge barriers without a consent
+    # prompt at every start. GNOME loads a new extension at the next login on
+    # Wayland; until then (and wherever it is absent) the portal is used.
+    EXT_UUID="openkb-kvm@openkb.cloud"
+    if command -v gnome-shell >/dev/null 2>&1; then
+        EXT_DIR="$HOME/.local/share/gnome-shell/extensions/$EXT_UUID"
+        rm -rf "$EXT_DIR"
+        mkdir -p "$(dirname "$EXT_DIR")"
+        cp -a "packaging/linux/gnome-shell-extension/$EXT_UUID" "$EXT_DIR"
+        # Enabled through the setting, which works before the Shell has seen it.
+        python3 - "$EXT_UUID" <<'PY' || true
+import ast, subprocess, sys
+uuid = sys.argv[1]
+cur = subprocess.run(["gsettings", "get", "org.gnome.shell", "enabled-extensions"], capture_output=True, text=True).stdout.strip()
+items = ast.literal_eval(cur.removeprefix("@as ")) if cur else []
+if uuid not in items:
+    items.append(uuid)
+    subprocess.run(["gsettings", "set", "org.gnome.shell", "enabled-extensions", str(items)], check=True)
+    print("    GNOME Shell extension installed — log out and back in once to load it")
+else:
+    print("    GNOME Shell extension updated — a code change loads at the next login")
+PY
+    fi
     # A Start-at-Login entry from an earlier install must follow the new path.
     AUTOSTART="$HOME/.config/autostart/openkb-kvm.desktop"
     if [[ -f "$AUTOSTART" ]]; then

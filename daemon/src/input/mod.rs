@@ -15,5 +15,7 @@ pub mod macos;
 pub mod linux;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(target_os = "linux")]
+pub mod shell_extension;
 #[cfg(target_os = "windows")]
 pub mod windows;

@@ -1,0 +1,8 @@
+{
+  "uuid": "openkb-kvm@openkb.cloud",
+  "name": "OpenKB-KVM",
+  "description": "Screen-edge crossings for OpenKB-KVM without asking at every start. Serves only the installed OpenKB-KVM daemon; carries no keystrokes.",
+  "shell-version": ["50"],
+  "url": "https://github.com/travisdetert/openkb-kvm",
+  "version": 1
+}
