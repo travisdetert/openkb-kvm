@@ -566,17 +566,15 @@ fn request_input_access() {
     // just the missing permission — a working grant is never touched — so the
     // request below shows the system dialog, whose button opens the right pane
     // with the app already listed (ADR 0035).
-    unsafe {
-        if !post {
-            reset_tcc(&["Accessibility", "PostEvent"]);
-            info!("Requesting Accessibility (post events) permission");
-            ffi_access::CGRequestPostEventAccess();
-        }
-        if !listen {
-            reset_tcc(&["ListenEvent"]);
-            info!("Requesting Input Monitoring (listen events) permission");
-            ffi_access::CGRequestListenEventAccess();
-        }
+    if !post {
+        reset_tcc(&["Accessibility", "PostEvent"]);
+        info!("Requesting Accessibility (post events) permission");
+        ffi_access::request_post();
+    }
+    if !listen {
+        reset_tcc(&["ListenEvent"]);
+        info!("Requesting Input Monitoring (listen events) permission");
+        ffi_access::request_listen();
     }
 }
 
@@ -595,19 +593,78 @@ fn reset_tcc(services: &[&str]) {
     }
 }
 
+/// The CoreGraphics permission calls, looked up at run time rather than linked.
+///
+/// The SDK marks them macOS 10.15, but Catalina's CoreGraphics does not export
+/// them (10.15.8: `dyld: Symbol not found: _CGPreflightPostEventAccess`), and a
+/// hard link to a missing symbol kills the whole daemon on first call. Where they
+/// are absent we fall back to `AXIsProcessTrusted` (macOS 10.9+) for
+/// Accessibility, and let the event tap itself — which macOS gates on Input
+/// Monitoring, and prompts for — be the test of the other.
 mod ffi_access {
+    use core_foundation::base::{CFTypeRef, TCFType};
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::string::CFString;
+    use std::ffi::c_void;
+
+    #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
-        pub fn CGPreflightPostEventAccess() -> bool;
-        pub fn CGRequestPostEventAccess() -> bool;
-        pub fn CGPreflightListenEventAccess() -> bool;
-        pub fn CGRequestListenEventAccess() -> bool;
+        fn AXIsProcessTrusted() -> bool;
+        fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> bool;
+    }
+    extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
+    }
+
+    /// A `bool (void)` CoreGraphics function, if this macOS has it.
+    fn cg_bool_fn(name: &'static [u8]) -> Option<extern "C" fn() -> bool> {
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        let f = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
+        (!f.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> bool>(f) })
+    }
+
+    pub fn preflight_post() -> bool {
+        match cg_bool_fn(b"CGPreflightPostEventAccess\0") {
+            Some(f) => f(),
+            None => unsafe { AXIsProcessTrusted() },
+        }
+    }
+
+    /// `None` where macOS offers no way to ask without trying the tap.
+    pub fn preflight_listen() -> Option<bool> {
+        cg_bool_fn(b"CGPreflightListenEventAccess\0").map(|f| f())
+    }
+
+    pub fn request_post() {
+        match cg_bool_fn(b"CGRequestPostEventAccess\0") {
+            Some(f) => {
+                f();
+            }
+            None => {
+                // kAXTrustedCheckOptionPrompt's value: shows the system prompt.
+                let options = CFDictionary::from_CFType_pairs(&[(
+                    CFString::from_static_string("AXTrustedCheckOptionPrompt"),
+                    CFBoolean::true_value(),
+                )]);
+                unsafe { AXIsProcessTrustedWithOptions(options.as_CFTypeRef()) };
+            }
+        }
+    }
+
+    /// Where absent, creating the event tap shows the Input Monitoring prompt.
+    pub fn request_listen() {
+        if let Some(f) = cg_bool_fn(b"CGRequestListenEventAccess\0") {
+            f();
+        }
     }
 }
 
 /// Which input permissions this app holds: (Accessibility / posting events,
-/// Input Monitoring / listening to events).
+/// Input Monitoring / listening to events). Where macOS cannot report Input
+/// Monitoring without trying, it is assumed held and the event tap decides.
 pub fn input_access() -> (bool, bool) {
-    unsafe { (ffi_access::CGPreflightPostEventAccess(), ffi_access::CGPreflightListenEventAccess()) }
+    (ffi_access::preflight_post(), ffi_access::preflight_listen().unwrap_or(true))
 }
 
 fn run_event_tap(
