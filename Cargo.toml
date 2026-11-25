@@ -1,3 +1,8 @@
 [workspace]
 members = ["daemon", "openkb-os-compatibility-layer/crates/openkb-core"]
 resolver = "2"
+
+# Line tables in release builds so a memwatch backtrace names file:line, not
+# just a function (ADR 0053). Costs binary size, not speed.
+[profile.release]
+debug = "line-tables-only"

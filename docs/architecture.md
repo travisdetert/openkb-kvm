@@ -16,6 +16,7 @@
   - [Edge Detection & Focus](#edge-detection--focus)
   - [Discovery](#discovery)
   - [Input System](#input-system)
+  - [Memory Watch](#memory-watch)
   - [Config](#config)
 - [UI Internals](#ui-internals)
   - [Electron Main Process](#electron-main-process)
@@ -393,6 +394,29 @@ enum InputEvent {
 
 **Modifier key release on focus transition:** All modifier keys (Shift, Control, Alt, Meta — macOS keycodes 54-62) are explicitly released on the remote when edge hit transitions to Remote focus, preventing stuck modifiers.
 
+### Memory Watch
+
+`memwatch.rs` makes a leak name itself ([ADR 0053](adr/0053-a-leak-names-itself.md)).
+The global allocator is `System` wrapped by `Tripwire`: any single allocation, or
+growing reallocation, of **64 MB or more** writes `[memwatch] large …` and a
+backtrace to stderr, which the app tees into `openkb-kvm.log`. A sampler reads
+`VmRSS` every minute (Linux), logs it every 15 minutes, and warns the minute it
+grows by 64 MB.
+
+```mermaid
+flowchart LR
+  A[any allocation] --> T{Tripwire<br/>size ≥ 64 MB<br/>and growing?}
+  T -- no --> S[System allocator]
+  T -- yes --> R[report: backtrace to stderr<br/>max 32 per run, reentrancy-guarded] --> S
+  M[sampler, every 60 s] --> J{resident +64 MB<br/>since last sample?}
+  J -- yes --> W[WARN memwatch: resident jumped]
+  J -- no --> I[INFO line every 15 min]
+  R & W & I --> L[(openkb-kvm.log)]
+```
+
+To find a leak: `grep -A30 '\[memwatch\] large' $XDG_RUNTIME_DIR/openkb-kvm.log*`
+— the first frames below `memwatch::report` are the code that grew the buffer.
+
 ### Config
 
 `daemon/src/config.rs` — TOML at `<config dir>/config.toml`
@@ -691,7 +715,9 @@ stateDiagram-v2
 | Edge poll interval | 16ms | `main.rs` |
 | Edge deadzone | 5px | `edge.rs` |
 | Edge debounce | 250ms | `main.rs` |
-| Max wire frame | 10MB | `codec.rs` |
+| Max wire frame | 16MB | `codec.rs` |
+| Allocation tripwire | 64MB, ≤32 backtraces/run | `memwatch.rs` |
+| Memory sample / jump warning | 60s / +64MB | `memwatch.rs` |
 | File chunk size | 64KB | `transfer/sender.rs` |
 | Reconnect delay | 3s | `main.rs` |
 | UI reconnect delay | 3s | `ipc-bridge.ts` |
@@ -703,6 +729,7 @@ stateDiagram-v2
 ```
 daemon/src/
 ├── main.rs                 # Coordinator: single tokio::select! loop
+├── memwatch.rs             # Global allocator tripwire + resident-memory sampler (ADR 0053)
 ├── config.rs               # TOML config (<config dir>/)
 ├── net/
 │   ├── mod.rs

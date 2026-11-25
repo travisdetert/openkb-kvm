@@ -5,6 +5,7 @@ mod config;
 mod discovery;
 mod input;
 mod ipc;
+mod memwatch;
 mod net;
 mod normalize;
 mod onboarding;
@@ -38,6 +39,11 @@ use input::translate::{self, PeerOs};
 use net::server::PeerServer;
 use platform::PlatformEvent;
 use screen::arrangement::ScreenArrangement;
+
+// Every allocation goes through the memwatch tripwire, so a runaway buffer logs
+// the code that grew it (ADR 0053).
+#[global_allocator]
+static ALLOC: memwatch::Tripwire = memwatch::Tripwire;
 use screen::edge::detect_edge_hit;
 use transfer::progress::TransferProgress;
 use transfer::receiver::FileReceiver;
@@ -478,6 +484,8 @@ async fn main() -> Result<()> {
     let hostname = hostname::get()
         .map(|h| h.to_string_lossy().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
+
+    memwatch::spawn_sampler();
 
     // Onboarding telemetry — records the install → discover → pair → cross-cursor
     // path for the fresh-machine test. See docs/fresh-machine-test.md.
