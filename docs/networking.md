@@ -153,6 +153,16 @@ Steps 2–4 must finish within **10 s**. Every dial path (auto-connect, reconnec
 retry sweep, manual `ConnectPeer`) goes through `Dialer::dial`, which emits
 `ConnectFailed` on failure.
 
+Failures are logged once per **streak**, not once per attempt (`DialFailures`):
+the first failure for a peer is a full `WARN Connect to … failed:`; repeats of
+the same error are `debug`; a different error logs `now failing differently`;
+every 10 minutes a still-failing peer logs `still failing: N attempts over M
+min`; and the first success after failures logs `Connected to … after N failed
+attempts`. Before this one refusing peer, re-dialled every 10 s, wrote ~43,000
+lines a day and rotated the 5 MB log in about four hours. The per-address
+`Connecting to peer at …` and the sweep's `Retrying connection …` lines are
+`debug`.
+
 Source: `daemon/src/net/client.rs`
 
 ### Inbound Connection (Server)
@@ -267,13 +277,14 @@ On Ctrl+C (`tokio::signal::ctrl_c`):
 | Constant | Value | Location |
 |----------|-------|----------|
 | Default port | 29800 | `config.rs` |
-| Max wire frame | 10 MB | `codec.rs` |
+| Max wire frame | 16 MB | `codec.rs` |
 | Heartbeat interval | 2s | `main.rs` |
 | Peer timeout | 6s | `connection.rs` |
 | Reconnect delay | 3s | `main.rs` |
 | Retry sweep interval | 10s | `main.rs` (`RETRY_SWEEP_TICKS`) |
 | Per-address connect timeout | 3s | `client.rs` |
 | Handshake timeout | 10s | `client.rs` |
+| Repeated dial-failure summary | 10 min | `client.rs` (`FAILURE_SUMMARY_EVERY`) |
 
 ### `Monitors` (ADR 0043)
 

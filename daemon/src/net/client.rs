@@ -1,5 +1,6 @@
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use futures::{SinkExt, StreamExt};
@@ -10,7 +11,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 use tokio_util::codec::Framed;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::codec::MessageCodec;
 use super::connection::PeerEvent;
@@ -91,7 +92,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 async fn connect_first(addresses: &[String]) -> Result<(TcpStream, String)> {
     let mut errors = Vec::new();
     for address in addresses {
-        info!("Connecting to peer at {}", address);
+        debug!("Connecting to peer at {}", address);
         match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address.as_str())).await {
             Ok(Ok(stream)) => return Ok((stream, address.clone())),
             Ok(Err(e)) => errors.push(format!("{}: {}", address, e)),
@@ -102,6 +103,67 @@ async fn connect_first(addresses: &[String]) -> Result<(TcpStream, String)> {
         anyhow::bail!("no address to connect to");
     }
     anyhow::bail!("{}", errors.join("; "))
+}
+
+/// How often a peer that keeps failing the same way is mentioned again.
+pub const FAILURE_SUMMARY_EVERY: Duration = Duration::from_secs(600);
+
+/// What to log for one failed dial of a known peer.
+#[derive(Debug, PartialEq)]
+pub enum FailureLog {
+    /// First failure in a streak: log it in full.
+    First,
+    /// Same streak, but it now fails differently: log the new error.
+    Changed,
+    /// Same failure, and the summary interval has passed.
+    StillFailing { attempts: u64, since: Duration },
+    /// Same failure, already reported recently: say nothing.
+    Quiet,
+}
+
+struct Streak {
+    attempts: u64,
+    started: Instant,
+    last_logged: Instant,
+    last_error: String,
+}
+
+/// Consecutive dial failures per peer, so a peer that refuses every 10-second
+/// retry is reported once (and every `FAILURE_SUMMARY_EVERY`), not on every
+/// attempt. Before this, one unreachable peer wrote ~43,000 lines a day and
+/// rotated the 5 MB log in about four hours — taking with it the history a
+/// memory leak needed (ADR 0053).
+#[derive(Default)]
+pub struct DialFailures {
+    streaks: HashMap<String, Streak>,
+}
+
+impl DialFailures {
+    pub fn failed(&mut self, peer: &str, error: &str, now: Instant) -> FailureLog {
+        let Some(s) = self.streaks.get_mut(peer) else {
+            self.streaks.insert(
+                peer.to_string(),
+                Streak { attempts: 1, started: now, last_logged: now, last_error: error.to_string() },
+            );
+            return FailureLog::First;
+        };
+        s.attempts += 1;
+        if s.last_error != error {
+            s.last_error = error.to_string();
+            s.last_logged = now;
+            return FailureLog::Changed;
+        }
+        if now.duration_since(s.last_logged) >= FAILURE_SUMMARY_EVERY {
+            s.last_logged = now;
+            return FailureLog::StillFailing { attempts: s.attempts, since: now.duration_since(s.started) };
+        }
+        FailureLog::Quiet
+    }
+
+    /// Ends a streak; returns how many attempts had failed, if any.
+    pub fn succeeded(&mut self, peer: &str) -> Option<u64> {
+        self.streaks.remove(peer).map(|s| s.attempts)
+    }
 }
 
 /// Everything an outbound connection attempt needs, so every dial path — mDNS
@@ -116,6 +178,7 @@ pub struct Dialer {
     pub screen_width: u32,
     pub screen_height: u32,
     pub events: mpsc::Sender<PeerEvent>,
+    pub failures: Arc<Mutex<DialFailures>>,
 }
 
 impl Dialer {
@@ -139,11 +202,37 @@ impl Dialer {
                 d.events.clone(),
             )
             .await;
-            if let Err(e) = result {
-                warn!("Connect to {} failed: {}", peer.as_deref().unwrap_or("peer"), e);
-                if let Some(machine_id) = peer {
+            match (result, peer) {
+                (Ok(()), Some(machine_id)) => {
+                    let prior = d.failures.lock().ok().and_then(|mut f| f.succeeded(&machine_id));
+                    if let Some(n) = prior {
+                        info!("Connected to {} after {} failed attempts", machine_id, n);
+                    }
+                }
+                (Ok(()), None) => {}
+                (Err(e), Some(machine_id)) => {
+                    let error = e.to_string();
+                    let verdict = d
+                        .failures
+                        .lock()
+                        .map(|mut f| f.failed(&machine_id, &error, Instant::now()))
+                        .unwrap_or(FailureLog::First);
+                    match verdict {
+                        FailureLog::First => warn!("Connect to {} failed: {}", machine_id, error),
+                        FailureLog::Changed => warn!("Connect to {} now failing differently: {}", machine_id, error),
+                        FailureLog::StillFailing { attempts, since } => warn!(
+                            "Connect to {} still failing: {} attempts over {} min: {}",
+                            machine_id,
+                            attempts,
+                            since.as_secs() / 60,
+                            error
+                        ),
+                        FailureLog::Quiet => debug!("Connect to {} failed again: {}", machine_id, error),
+                    }
                     let _ = d.events.send(PeerEvent::ConnectFailed { machine_id }).await;
                 }
+                // An unnamed dial is a one-off (a manual connect): always say why.
+                (Err(e), None) => warn!("Connect to peer failed: {}", e),
             }
         });
     }
@@ -269,4 +358,54 @@ async fn handshake(
         framed,
         is_initiator: true,
     })
+}
+
+#[cfg(test)]
+mod dial_failure_tests {
+    use super::*;
+
+    const REFUSED: &str = "[::1]:29800: Connection refused (os error 111)";
+
+    #[test]
+    fn a_repeating_failure_is_reported_once_then_summarised() {
+        let mut f = DialFailures::default();
+        let t0 = Instant::now();
+        assert_eq!(f.failed("peer", REFUSED, t0), FailureLog::First);
+        // Every 10 s for just under the summary interval: nothing.
+        for i in 1..60 {
+            assert_eq!(f.failed("peer", REFUSED, t0 + Duration::from_secs(10 * i)), FailureLog::Quiet);
+        }
+        assert_eq!(
+            f.failed("peer", REFUSED, t0 + FAILURE_SUMMARY_EVERY),
+            FailureLog::StillFailing { attempts: 61, since: FAILURE_SUMMARY_EVERY }
+        );
+        assert_eq!(f.failed("peer", REFUSED, t0 + FAILURE_SUMMARY_EVERY + Duration::from_secs(10)), FailureLog::Quiet);
+    }
+
+    #[test]
+    fn a_different_failure_is_reported() {
+        let mut f = DialFailures::default();
+        let t0 = Instant::now();
+        f.failed("peer", REFUSED, t0);
+        assert_eq!(f.failed("peer", "no answer in 3s", t0 + Duration::from_secs(10)), FailureLog::Changed);
+    }
+
+    #[test]
+    fn success_ends_the_streak_and_counts_it() {
+        let mut f = DialFailures::default();
+        let t0 = Instant::now();
+        f.failed("peer", REFUSED, t0);
+        f.failed("peer", REFUSED, t0 + Duration::from_secs(10));
+        assert_eq!(f.succeeded("peer"), Some(2));
+        assert_eq!(f.succeeded("peer"), None);
+        assert_eq!(f.failed("peer", REFUSED, t0 + Duration::from_secs(20)), FailureLog::First);
+    }
+
+    #[test]
+    fn peers_are_tracked_separately() {
+        let mut f = DialFailures::default();
+        let t0 = Instant::now();
+        f.failed("a", REFUSED, t0);
+        assert_eq!(f.failed("b", REFUSED, t0), FailureLog::First);
+    }
 }

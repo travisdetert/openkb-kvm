@@ -554,6 +554,7 @@ async fn main() -> Result<()> {
         screen_width,
         screen_height,
         events: peer_event_tx.clone(),
+        failures: Default::default(),
     };
 
     // Start TLS peer server.
@@ -2693,7 +2694,8 @@ async fn main() -> Result<()> {
                 if watchdog_ticks % RETRY_SWEEP_TICKS == 0 {
                     for (machine_id, addrs) in &discovered_addresses {
                         if !connections.contains_key(machine_id) && connecting.insert(machine_id.clone()) {
-                            info!("Retrying connection to {} at {}", machine_id, addrs.join(", "));
+                            // Debug: the dialer reports the outcome, once per failure streak.
+                            debug!("Retrying connection to {} at {}", machine_id, addrs.join(", "));
                             dialer.dial(Some(machine_id.clone()), addrs.clone(), Duration::ZERO);
                         }
                     }
