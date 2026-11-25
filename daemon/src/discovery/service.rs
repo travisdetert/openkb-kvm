@@ -129,7 +129,8 @@ impl DiscoveryService {
                             continue; // Skip ourselves.
                         }
 
-                        let addresses = rank_addresses(info.get_addresses(), info.get_port());
+                        let ips: Vec<std::net::IpAddr> = info.get_addresses().iter().map(|a| a.to_ip_addr()).collect();
+                        let addresses = rank_addresses(&ips, info.get_port());
                         if addresses.is_empty() {
                             debug!("Peer {} advertised no usable address", peer_machine_id);
                             continue;

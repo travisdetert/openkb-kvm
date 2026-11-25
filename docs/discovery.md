@@ -2,6 +2,8 @@
 
 Peers find each other automatically on the local network using mDNS (multicast DNS) via the `mdns-sd` crate. No manual configuration is required for LAN discovery.
 
+The crate is pinned at **0.21 or later**: 0.11 let its record-timer heap grow without bound under mDNS traffic, which memwatch traced to a 2 GiB buffer ([ADR 0055](adr/0055-upgrade-mdns-sd-for-its-timer-leak.md)). Resolved addresses arrive as `ScopedIp` and are ranked as plain `IpAddr`s; since 0.17 peers also advertise loopback, which ranking drops.
+
 Source: `daemon/src/discovery/service.rs`
 
 ## Service Registration
