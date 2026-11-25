@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ Notification: class {} }));
 
-import { noticeFor, trayLineFor } from './capture-access';
+import { noticeFor, notifyDelayFor, trayLineFor } from './capture-access';
 
 describe('input-capture access cues', () => {
   it('says nothing once access is granted', () => {
@@ -22,8 +22,20 @@ describe('input-capture access cues', () => {
     expect(trayLineFor('unavailable', 'linux')?.action).toBe('ask');
   });
 
-  it('does not notify for an unavailable portal (no desktop to ask)', () => {
-    expect(noticeFor('unavailable', 'linux')).toBeNull();
+  it('does not notify for an unavailable portal that never worked (no desktop to ask)', () => {
+    expect(notifyDelayFor('unavailable', false, 'linux')).toBeNull();
+  });
+
+  it('notifies when lost access stays lost, and offers to try now (ADR 0053)', () => {
+    expect(notifyDelayFor('unavailable', true, 'linux')).toBe(30_000);
+    expect(noticeFor('unavailable', 'linux')?.title).toMatch(/stopped/);
+    expect(noticeFor('unavailable', 'linux')?.onClick).toBe('ask');
+  });
+
+  it('keeps the quick cue for a dialog waiting to be answered', () => {
+    expect(notifyDelayFor('waiting', false, 'linux')).toBe(1500);
+    expect(notifyDelayFor('declined', false, 'linux')).toBe(0);
+    expect(notifyDelayFor('granted', true, 'linux')).toBeNull();
   });
 
   it('on macOS, every missing-access state points at System Settings', () => {

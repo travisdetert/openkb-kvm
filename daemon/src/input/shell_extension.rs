@@ -106,7 +106,7 @@ pub(crate) async fn run(
     receiving_remote: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     access: Arc<Mutex<CaptureAccess>>,
-    mut driven_rx: tokio::sync::mpsc::UnboundedReceiver<Ctl>,
+    driven_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Ctl>,
 ) -> Result<()> {
     let (rd, mut wr) = stream.into_split();
     let mut lines = BufReader::new(rd).lines();
@@ -120,6 +120,10 @@ pub(crate) async fn run(
     }
     let edges = state.lock().ok().and_then(|s| s.crossing_edges()).unwrap_or([true; 4]);
     wr.write_all(send(json!({"v": PROTOCOL_VERSION, "t": "edges", "edges": edges})).as_bytes()).await?;
+    // A reconnect can begin mid-drive (ADR 0053): no barriers then (ADR 0031).
+    if receiving_remote.load(Ordering::SeqCst) {
+        wr.write_all(send(json!({"v": PROTOCOL_VERSION, "t": "enabled", "on": false})).as_bytes()).await?;
+    }
     active.store(true, Ordering::SeqCst);
     info!("Wayland: edge barriers armed by the GNOME Shell extension (no consent prompt)");
 

@@ -41,6 +41,39 @@ export function noticeFor(
         body: 'It can still be controlled, but cannot hand the cursor to another. Click to ask again.',
         onClick: 'ask',
       };
+    // Sent only after a loss that lasted (see setCaptureAccess): the daemon
+    // keeps retrying on its own (ADR 0053).
+    case 'unavailable':
+      return {
+        title: 'Input sharing stopped on this machine',
+        body: 'It can still be controlled, but cannot hand the cursor to another. It keeps trying — click to try now.',
+        onClick: 'ask',
+      };
+    default:
+      return null;
+  }
+}
+
+/**
+ * How long a state must last before its notification goes up, or null for
+ * never. `wasGranted`: access was granted at some point since the last
+ * "stopped" notice. Pure; tested.
+ */
+export function notifyDelayFor(
+  state: CaptureAccess,
+  wasGranted: boolean,
+  platform: NodeJS.Platform = process.platform,
+): number | null {
+  if (platform === 'darwin') return 0;
+  switch (state) {
+    case 'waiting':
+      return NOTIFY_AFTER_MS;
+    case 'declined':
+      return 0;
+    case 'unavailable':
+      // Never granted is a desktop without the portal: nothing to restore.
+      // A short gap is a retry already under way.
+      return wasGranted ? LOST_NOTIFY_AFTER_MS : null;
     default:
       return null;
   }
@@ -68,7 +101,12 @@ export function trayLineFor(
 /** A wait this short is someone already clicking Allow: no notification. */
 const NOTIFY_AFTER_MS = 1500;
 
+/** Lost access this briefly is the daemon's retry already healing it. */
+const LOST_NOTIFY_AFTER_MS = 30_000;
+
 let current: CaptureAccess | null = null;
+/** Granted since the last "stopped" notice: one notice per loss, not per retry. */
+let wasGranted = false;
 let notice: Notification | null = null;
 let timer: NodeJS.Timeout | undefined;
 
@@ -87,13 +125,16 @@ export function setCaptureAccess(
   notice?.close();
   notice = null;
   actions.changed();
+  if (next === 'granted') wasGranted = true;
 
   const n = noticeFor(next);
-  if (!n || !Notification.isSupported()) return;
+  const delay = notifyDelayFor(next, wasGranted);
+  if (!n || delay === null || !Notification.isSupported()) return;
   timer = setTimeout(() => {
     if (current !== next) return;
+    if (next === 'unavailable') wasGranted = false;
     notice = new Notification({ title: n.title, body: n.body, urgency: 'critical' });
     notice.on('click', () => (n.onClick === 'ask' ? actions.ask() : actions.show()));
     notice.show();
-  }, next === 'waiting' && process.platform !== 'darwin' ? NOTIFY_AFTER_MS : 0);
+  }, delay);
 }

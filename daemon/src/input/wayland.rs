@@ -52,6 +52,49 @@ const PORTAL_CALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// which always ends it, rather than leave the machine's input held.
 const STUCK_CAPTURE: Duration = Duration::from_secs(2);
 
+/// Waits before trying input capture again after it ended (ADR 0053). A portal
+/// retry on GNOME 50 means a fresh Allow dialog, so these grow.
+const PORTAL_RETRY: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+];
+
+/// Waits while the GNOME Shell extension is away (a shell restart, an update).
+/// Asking for it is one cheap D-Bus call, so these stay short.
+const EXTENSION_RETRY: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
+
+/// A session that lasted this long was working: its loss starts the waits over.
+const STABLE_SESSION: Duration = Duration::from_secs(60);
+
+/// How a capture attempt ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Ended {
+    /// The user dismissed the consent dialog: stop until they ask again.
+    Declined,
+    /// A session ended, or never started (the portal failed).
+    Lost { lasted: Duration },
+    /// The extension connected earlier in this run and is not back yet.
+    ExtensionAway,
+}
+
+/// After an attempt ended, how long to wait and the attempt count to carry
+/// on with, or `None` to stop retrying. Pure; tested.
+pub(crate) fn next_attempt(ended: Ended, attempt: u32) -> Option<(Duration, u32)> {
+    let attempt = match ended {
+        Ended::Declined => return None,
+        Ended::Lost { lasted } if lasted >= STABLE_SESSION => 0,
+        _ => attempt,
+    };
+    let schedule: &[Duration] = match ended {
+        Ended::ExtensionAway => &EXTENSION_RETRY,
+        _ => &PORTAL_RETRY,
+    };
+    let delay = schedule[(attempt as usize).min(schedule.len() - 1)];
+    Some((delay, attempt + 1))
+}
+
 /// What the coordinator tells the session task.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Ctl {
@@ -205,6 +248,11 @@ pub struct WaylandPointer {
     /// Tells the session whether a peer is driving this machine: its barriers
     /// are switched off meanwhile (ADR 0031).
     driven_tx: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<Ctl>>>>,
+    /// The capture task is running (attempting, in a session, or waiting to
+    /// retry). It stops only when the user declines (ADR 0053).
+    running: Arc<AtomicBool>,
+    /// Cuts a retry wait short ("ask again").
+    retry_now: Arc<tokio::sync::Notify>,
 }
 
 impl Default for WaylandPointer {
@@ -221,6 +269,8 @@ impl WaylandPointer {
             active: Arc::new(AtomicBool::new(false)),
             access: Arc::new(Mutex::new(CaptureAccess::Unavailable)),
             driven_tx: Arc::new(Mutex::new(None)),
+            running: Arc::new(AtomicBool::new(false)),
+            retry_now: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -236,61 +286,136 @@ impl WaylandPointer {
         }
     }
 
-    /// Start the portal session on the current tokio runtime. GNOME shows a
-    /// consent dialog here; until someone answers it, no edge can fire.
+    /// Start input capture on the current tokio runtime: the GNOME Shell
+    /// extension when it answers, else the portal, where GNOME shows a consent
+    /// dialog and no edge can fire until someone answers it.
+    ///
+    /// The task keeps capture alive (ADR 0053): whenever a session ends — the
+    /// compositor destroyed it, a stuck capture was closed, the extension went
+    /// away — it tries again after a growing wait. Only the user declining
+    /// stops it. Called while the task runs, this cuts its wait short.
     pub fn start(&self) {
+        if self.running.swap(true, Ordering::SeqCst) {
+            self.retry_now.notify_one();
+            return;
+        }
         let state = self.state.clone();
         let receiving_remote = self.receiving_remote.clone();
         let active = self.active.clone();
         let access = self.access.clone();
+        let running = self.running.clone();
+        let retry_now = self.retry_now.clone();
         let set = |access: &Arc<Mutex<CaptureAccess>>, to: CaptureAccess| {
             if let Ok(mut a) = access.lock() {
                 *a = to;
             }
         };
         set(&access, CaptureAccess::Waiting);
-        let (driven_tx, driven_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (driven_tx, mut driven_rx) = tokio::sync::mpsc::unbounded_channel();
         if let Ok(mut slot) = self.driven_tx.lock() {
             *slot = Some(driven_tx);
         }
         tokio::spawn(async move {
-            // The GNOME Shell extension, when installed and enabled: the same
-            // barriers with no consent prompt (ADR 0052). The portal otherwise.
-            match super::shell_extension::connect().await {
-                Ok(stream) => {
-                    info!("Wayland: using the OpenKB-KVM GNOME Shell extension for edge barriers");
-                    let _ = super::shell_extension::run(stream, state, receiving_remote, active.clone(), access.clone(), driven_rx).await;
-                    active.store(false, Ordering::SeqCst);
-                    set(&access, CaptureAccess::Unavailable);
+            let mut attempt: u32 = 0;
+            // Once the extension has served this run, its absence is a gap
+            // (shell restart, update), not a reason to prompt via the portal.
+            let mut extension_seen = false;
+            loop {
+                // Queued for an earlier session; a new one reads current state.
+                while driven_rx.try_recv().is_ok() {}
+                let began = Instant::now();
+                // The GNOME Shell extension, when installed and enabled: the
+                // same barriers with no consent prompt (ADR 0052).
+                let ended = match super::shell_extension::connect().await {
+                    Ok(stream) => {
+                        info!("Wayland: using the OpenKB-KVM GNOME Shell extension for edge barriers");
+                        extension_seen = true;
+                        let _ = super::shell_extension::run(
+                            stream,
+                            state.clone(),
+                            receiving_remote.clone(),
+                            active.clone(),
+                            access.clone(),
+                            &mut driven_rx,
+                        )
+                        .await;
+                        Ended::Lost { lasted: began.elapsed() }
+                    }
+                    Err(e) if extension_seen => {
+                        debug!("Wayland: GNOME Shell extension not back yet ({})", e);
+                        Ended::ExtensionAway
+                    }
+                    Err(e) => {
+                        if attempt == 0 {
+                            info!("Wayland: GNOME Shell extension not available ({}) — using the input-capture portal", e);
+                            info!("Wayland: requesting input capture — GNOME will ask to allow it on this machine");
+                        } else {
+                            debug!("Wayland: GNOME Shell extension not available ({})", e);
+                        }
+                        set(&access, CaptureAccess::Waiting);
+                        match run_session(
+                            state.clone(),
+                            receiving_remote.clone(),
+                            active.clone(),
+                            access.clone(),
+                            &mut driven_rx,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                info!("Wayland: input capture session ended");
+                                Ended::Lost { lasted: began.elapsed() }
+                            }
+                            Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
+                                warn!(
+                                    "Wayland: input capture was declined. This machine can still be \
+                                     controlled, but cannot hand the cursor to a peer until it is \
+                                     allowed (the app offers to ask again)."
+                                );
+                                Ended::Declined
+                            }
+                            Err(e) => {
+                                let ended = Ended::Lost { lasted: began.elapsed() };
+                                // A desktop with no portal fails every attempt:
+                                // say so once, not every few minutes.
+                                if next_attempt(ended, attempt).is_some_and(|(_, n)| n <= 1) {
+                                    warn!(
+                                        "Wayland: input capture ended or unavailable ({}). This machine \
+                                         can still be controlled, but cannot hand the cursor to a peer \
+                                         until it is back.",
+                                        e
+                                    );
+                                } else {
+                                    debug!("Wayland: input capture still unavailable ({})", e);
+                                }
+                                ended
+                            }
+                        }
+                    }
+                };
+                active.store(false, Ordering::SeqCst);
+                let Some((delay, next)) = next_attempt(ended, attempt) else {
+                    // Stopped before the state says so: an "ask again" that
+                    // sees Declined must find the task gone and start it anew.
+                    running.store(false, Ordering::SeqCst);
+                    set(&access, CaptureAccess::Declined);
                     return;
+                };
+                attempt = next;
+                set(&access, CaptureAccess::Unavailable);
+                if ended == Ended::ExtensionAway || attempt > 2 {
+                    debug!("Wayland: trying input capture again in {}s", delay.as_secs());
+                } else {
+                    info!("Wayland: trying input capture again in {}s", delay.as_secs());
                 }
-                Err(e) => info!("Wayland: GNOME Shell extension not available ({}) — using the input-capture portal", e),
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = retry_now.notified() => {
+                        info!("Wayland: asked to try input capture again now");
+                        attempt = 0;
+                    }
+                }
             }
-            info!("Wayland: requesting input capture — GNOME will ask to allow it on this machine");
-            let ended = match run_session(state, receiving_remote, active.clone(), access.clone(), driven_rx).await {
-                Ok(()) => {
-                    info!("Wayland: input capture session ended");
-                    CaptureAccess::Unavailable
-                }
-                Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
-                    warn!(
-                        "Wayland: input capture was declined. This machine can still be \
-                         controlled, but cannot hand the cursor to a peer until it is \
-                         allowed (the app offers to ask again)."
-                    );
-                    CaptureAccess::Declined
-                }
-                Err(e) => {
-                    warn!(
-                        "Wayland: input capture portal unavailable ({}). This machine can \
-                         still be controlled, but cannot hand the cursor to a peer.",
-                        e
-                    );
-                    CaptureAccess::Unavailable
-                }
-            };
-            active.store(false, Ordering::SeqCst);
-            set(&access, ended);
         });
     }
 
@@ -410,7 +535,7 @@ async fn run_session(
     receiving_remote: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     access: Arc<Mutex<CaptureAccess>>,
-    mut driven_rx: tokio::sync::mpsc::UnboundedReceiver<Ctl>,
+    driven_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Ctl>,
 ) -> ashpd::Result<()> {
     let portal = InputCapture::new().await?;
     let wanted = Capabilities::Keyboard | Capabilities::Pointer;
@@ -477,6 +602,14 @@ async fn run_session(
     // is that Disable echoing back, not the compositor: re-arming on it would
     // disable again and loop.
     let mut own_disable_at: Option<Instant> = None;
+    // A session that replaces a lost one can begin mid-drive (ADR 0053); the
+    // Driven(true) that said so went to the old session.
+    if receiving_remote.load(Ordering::SeqCst) {
+        own_disable_at = Some(Instant::now());
+        bounded("Disable", portal.disable(&session, Default::default())).await?;
+        enabled = false;
+        info!("Wayland: edge barriers off while this machine is being driven");
+    }
     let echo = |at: &Option<Instant>| at.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
     let outcome: ashpd::Result<()> = async {
         loop {
@@ -667,6 +800,44 @@ mod tests {
     use super::*;
 
     const B: Bounds = Bounds { x: 0, y: 0, width: 1920, height: 1200 };
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn declining_stops_the_retries() {
+        assert_eq!(next_attempt(Ended::Declined, 0), None);
+        assert_eq!(next_attempt(Ended::Declined, 7), None);
+    }
+
+    #[test]
+    fn a_failing_portal_is_retried_less_and_less_often() {
+        let failed = Ended::Lost { lasted: Duration::ZERO };
+        let mut attempt = 0;
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            let (wait, next) = next_attempt(failed, attempt).unwrap();
+            waits.push(wait);
+            attempt = next;
+        }
+        assert_eq!(waits, [secs(2), secs(10), secs(60), secs(300), secs(300), secs(300)]);
+    }
+
+    #[test]
+    fn losing_a_working_session_starts_the_waits_over() {
+        // The 2026-11-20 case: a session hours old destroyed by a display change.
+        let lost = Ended::Lost { lasted: secs(3600) };
+        assert_eq!(next_attempt(lost, 5), Some((secs(2), 1)));
+        // A session that barely started does not reset them.
+        assert_eq!(next_attempt(Ended::Lost { lasted: secs(5) }, 3), Some((secs(300), 4)));
+    }
+
+    #[test]
+    fn waiting_for_the_extension_stays_short() {
+        assert_eq!(next_attempt(Ended::ExtensionAway, 0), Some((secs(2), 1)));
+        assert_eq!(next_attempt(Ended::ExtensionAway, 50), Some((secs(10), 51)));
+    }
 
     fn act(x: f64, y: f64, since: Instant) -> Activation {
         Activation {

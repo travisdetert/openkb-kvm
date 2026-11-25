@@ -76,7 +76,9 @@ function outerSegments(monitors, edges) {
 class Client {
     constructor(fd, onClose) {
         const socket = Gio.Socket.new_from_fd(fd);
-        this._conn = Gio.SocketConnection.factory_create_connection(socket);
+        // GJS exposes g_socket_connection_factory_create_connection() on the
+        // socket, not as a SocketConnection static (which is undefined).
+        this._conn = socket.connection_factory_create_connection();
         this._in = new Gio.DataInputStream({base_stream: this._conn.get_input_stream()});
         this._out = this._conn.get_output_stream();
         this._onClose = onClose;

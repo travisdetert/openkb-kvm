@@ -326,6 +326,17 @@ Source: `daemon/src/input/linux.rs`
     at every start. The app makes the wait visible — notification, tray line,
     window banner — and offers "Ask again" after a dismissal
     ([ADR 0027](adr/0027-make-the-gnome-consent-visible.md));
+  - prefers the **OpenKB-KVM GNOME Shell extension** when it answers: the
+    same barriers with no dialog at all, and nothing for Mutter to tear down
+    ([ADR 0052](adr/0052-linux-desktop-integration.md),
+    [design](linux-desktop-integration.md));
+  - **recovers on its own** ([ADR 0053](adr/0053-input-capture-recovers-on-its-own.md)):
+    whenever a session ends — Mutter destroyed it on a display change, a stuck
+    capture was closed, the extension went away — the capture task tries again
+    after 2 s, 10 s, 1 min, then every 5 min (starting over after a session
+    that lasted a minute). Only dismissing the dialog stops it. Once the
+    extension has served a run, its absence is waited out (every ≤ 10 s)
+    rather than answered with a portal dialog;
   - registers **pointer barriers** on the desktop's outer edges through the
     InputCapture portal — switched **off while a peer drives this machine**
     (the controller decides every exit, and a driven pointer tripping a

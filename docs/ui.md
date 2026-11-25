@@ -321,7 +321,10 @@ Source: `ui/src/renderer/components/CaptureAccessBanner.tsx`, with
 until input capture is granted: while waiting it points at the dialog that may
 be hidden behind other windows; after a dismissal it offers **Ask again**
 (`RequestCaptureAccess`). Never shown where access is simply granted
-([ADR 0027](adr/0027-make-the-gnome-consent-visible.md)).
+([ADR 0027](adr/0027-make-the-gnome-consent-visible.md)). When access that was
+granted stays lost for 30 s, one notification says sharing stopped and offers
+to try now — once per loss, not per retry; shorter gaps are the daemon's own
+retry healing them ([ADR 0053](adr/0053-input-capture-recovers-on-its-own.md)).
 
 ### DeviceDetail
 
