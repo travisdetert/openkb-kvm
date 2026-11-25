@@ -90,7 +90,16 @@ export const useAppStore = create<AppState>((set) => ({
   setDaemonConnected: (connected) => set({ daemonConnected: connected }),
 
   status: null,
-  setStatus: (status) => set({ status }),
+  // The status names every connected machine, including ones that connected
+  // before this window was listening (and so never sent it PeerConnected).
+  setStatus: (status) =>
+    set((state) => {
+      const peers = new Map(state.peers);
+      (status.connected_peers ?? []).forEach((p) =>
+        peers.set(p.machine_id, { ...peers.get(p.machine_id), ...p, connected: true }),
+      );
+      return { status, peers };
+    }),
 
   peers: new Map(),
   addPeer: (peer) =>

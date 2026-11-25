@@ -36,7 +36,9 @@ export function useDaemonConnection() {
       log(connected ? 'success' : 'error', connected ? 'Daemon connection established' : 'Daemon connection lost');
       if (connected) {
         window.daemon.sendRequest({ type: 'GetStatus' });
+        window.daemon.sendRequest({ type: 'GetDevices' });
         window.daemon.sendRequest({ type: 'GetNormalization' });
+        window.daemon.sendRequest({ type: 'GetCaptureAccess' });
       }
     });
 

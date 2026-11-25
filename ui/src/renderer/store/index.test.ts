@@ -47,3 +47,20 @@ describe('discovery never downgrades a connected peer', () => {
     expect(p).toEqual({ machine_id: 'laptop', hostname: 'laptop-host', address: '10.0.0.9:24800', connected: true, screen_width: 1680, screen_height: 1050 });
   });
 });
+
+describe('the status brings in machines connected before the window listened', () => {
+  beforeEach(reset);
+
+  it('adds each connected peer and keeps what was already known', () => {
+    const s = useAppStore.getState();
+    s.notePeerDiscovered({ machine_id: 'imac', hostname: 'imac', address: '10.0.0.5:29800', connected: false, screen_width: 0, screen_height: 0 });
+    s.setStatus({
+      running: true, machine_id: 'studio', hostname: 'studio', screen_width: 4480, screen_height: 1440,
+      connected_peers: [{ machine_id: 'imac', hostname: 'imac', address: '10.0.0.5:51000', connected: true, screen_width: 2560, screen_height: 1440 }],
+    });
+    const p = useAppStore.getState().peers.get('imac')!;
+    expect(p.connected).toBe(true);
+    expect(p.screen_width).toBe(2560);
+    expect(useAppStore.getState().status?.machine_id).toBe('studio');
+  });
+});

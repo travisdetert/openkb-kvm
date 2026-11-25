@@ -59,6 +59,10 @@ impl Layout {
                 doc.insert(id.as_str(), (x, y));
             }
         }
+        // A screen the document places away from the rest of the desk is
+        // treated as unplaced, so it is auto-placed beside it like a new one.
+        let attached = attached_group(&self.version.writer, &doc, present);
+        doc.retain(|id, _| attached.contains(id));
         // Not placed by the document: queue them to the right of what is.
         let mut next_x = doc
             .iter()
@@ -103,6 +107,8 @@ impl Layout {
         }
         // The editor's own screen always sits at (0, 0) in its own view.
         positions.entry(local.to_string()).or_insert((0, 0));
+        // A machine id is never empty; an old migration carried one along.
+        positions.remove("");
         Layout {
             version: LayoutVersion { epoch: self.version.epoch + 1, timestamp, writer: local.to_string() },
             positions,
@@ -124,6 +130,52 @@ impl Layout {
         positions.insert(local.to_string(), (0, 0));
         Some(Layout { version: LayoutVersion { epoch, timestamp, writer: local.to_string() }, positions })
     }
+}
+
+/// How far apart two screens can sit across a side and still count as
+/// touching: the gap edge crossing slides over (`SLIDE_GAP_PX` in edge.rs).
+const ATTACH_GAP_PX: i32 = 64;
+
+/// Whether two screens touch: they overlap, or face each other across a side
+/// with at most `ATTACH_GAP_PX` between them and some of that side shared.
+fn touches(a: (i32, i32, u32, u32), b: (i32, i32, u32, u32)) -> bool {
+    let (ax0, ay0, ax1, ay1) = (a.0, a.1, a.0 + a.2 as i32, a.1 + a.3 as i32);
+    let (bx0, by0, bx1, by1) = (b.0, b.1, b.0 + b.2 as i32, b.1 + b.3 as i32);
+    let shared_y = ay1.min(by1) - ay0.max(by0);
+    let shared_x = ax1.min(bx1) - ax0.max(bx0);
+    let gap_x = (bx0 - ax1).max(ax0 - bx1); // negative when the x ranges overlap
+    let gap_y = (by0 - ay1).max(ay0 - by1);
+    (shared_y > 0 && gap_x <= ATTACH_GAP_PX) || (shared_x > 0 && gap_y <= ATTACH_GAP_PX)
+}
+
+/// The placed screens joined to the desk: everything reachable, side by side,
+/// from the document's writer (or, when it is not here, the lowest machine
+/// id). Every machine with the same document and screens gets the same group,
+/// whichever machine it is.
+fn attached_group<'a>(
+    writer: &str,
+    doc: &BTreeMap<&'a str, (i32, i32)>,
+    present: &BTreeMap<String, (u32, u32)>,
+) -> std::collections::BTreeSet<&'a str> {
+    let mut group = std::collections::BTreeSet::new();
+    let anchor = doc.keys().copied().find(|id| *id == writer).or_else(|| doc.keys().next().copied());
+    let Some(anchor) = anchor else { return group };
+    let rect = |id: &str| {
+        let (x, y) = doc[id];
+        let (w, h) = present[id];
+        (x, y, w, h)
+    };
+    let mut queue = vec![anchor];
+    group.insert(anchor);
+    while let Some(id) = queue.pop() {
+        for other in doc.keys().copied() {
+            if !group.contains(other) && touches(rect(id), rect(other)) {
+                group.insert(other);
+                queue.push(other);
+            }
+        }
+    }
+    group
 }
 
 #[cfg(test)]
@@ -191,6 +243,44 @@ mod tests {
         assert_eq!(at(&from_desktop, "new"), (4480, 0));
         let (nx, ny) = at(&from_linux, "new");
         assert_eq!((nx + 1600, ny + 1440), (4480, 0), "same place in the desktop's coordinates");
+    }
+
+    /// The desk on 2026-11-24: the document (migrated from February's data)
+    /// put the imac 85,000 px to the right of everything, so the window's
+    /// canvas, centred on all screens, showed none of them.
+    #[test]
+    fn a_screen_placed_away_from_the_desk_is_auto_placed_beside_it() {
+        let mut doc = desk();
+        doc.positions.insert("imac".into(), (87624, 877));
+        let mut here = everyone();
+        here.insert("imac".into(), (2560, 1440));
+        for seat in ["desktop", "linux", "imac"] {
+            let v = doc.view(seat, &here);
+            let (dx, dy) = at(&v, "desktop");
+            let (ix, iy) = at(&v, "imac");
+            // Right of the rightmost attached screen (the desktop ends at 4480).
+            assert_eq!((ix - dx, iy - dy), (4480, 0), "seen from {seat}");
+        }
+        // Screens that touch stay exactly where the document put them.
+        let v = doc.view("desktop", &here);
+        assert_eq!(at(&v, "laptop"), (-1680, 0));
+        assert_eq!(at(&v, "linux"), (1600, 1440));
+    }
+
+    #[test]
+    fn a_small_gap_still_counts_as_touching() {
+        assert!(touches((0, 0, 100, 100), (140, 50, 100, 100)), "40 px gap, sides shared");
+        assert!(touches((0, 0, 100, 100), (50, 50, 100, 100)), "overlap");
+        assert!(!touches((0, 0, 100, 100), (100, 100, 100, 100)), "corner only");
+        assert!(!touches((0, 0, 100, 100), (300, 0, 100, 100)), "200 px away");
+    }
+
+    #[test]
+    fn an_edit_drops_an_empty_machine_id() {
+        let mut doc = desk();
+        doc.positions.insert(String::new(), (1920, 0));
+        let edited = doc.edited("desktop", &[("desktop".into(), 0, 0)], 5);
+        assert!(!edited.positions.contains_key(""));
     }
 
     #[test]

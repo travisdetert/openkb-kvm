@@ -25,7 +25,7 @@ theirs in `Hello`.
 flowchart LR
     E[UI edit on any machine] -->|"whole layout, new version"| D[(Layout)]
     D -->|"identical bytes"| P[peers]
-    D --> V["local view: positions − own position;<br/>unplaced machines auto-placed"]
+    D --> V["local view: positions − own position;<br/>unplaced or detached machines auto-placed"]
     P -->|"older version"| S[ours sent back]
 ```
 
@@ -36,11 +36,19 @@ machines (`present`: id → size), which edge detection and crossings read
 (`ScreenArrangement`, now just the derived view):
 
 - this machine at (0, 0) — every position minus its own;
-- machines the document places, where it places them;
-- connected machines it does not place, **auto-placed in document
-  coordinates**: to the right of the rightmost placed screen, top-aligned, in
-  machine-id order. Every machine with the same document and the same peers
-  places them identically.
+- machines the document places **joined to the desk**, where it places them.
+  Joined means reachable side by side from the document's writer (or, if the
+  writer is not connected, the lowest machine id): screens that overlap, or
+  face each other with at most 64 px between them and part of a side shared
+  (ADR 0056);
+- every other connected machine — not placed, or placed away from the desk —
+  **auto-placed in document coordinates**: to the right of the rightmost joined
+  screen, top-aligned, in machine-id order. Every machine with the same
+  document and the same peers places them identically.
+
+A detached position stays in the document until the next UI edit, which
+writes the auto-placed position (or wherever it is dragged) as a new version.
+An edit also drops any empty machine id the document carries.
 
 The view is re-derived (`apply_layout` in `main.rs`) at startup, on every peer
 connect and disconnect, on a UI edit, and when a newer document arrives.
