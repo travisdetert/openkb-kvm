@@ -1,4 +1,4 @@
-# 53. A leak names itself: an allocation tripwire and a memory sampler
+# 54. A leak names itself: an allocation tripwire and a memory sampler
 
 Date: 2026-11-24
 

@@ -4,7 +4,7 @@
 //! single 2 GiB anonymous mapping — one buffer that had doubled its way up and
 //! never shrunk. It grew in a burst at some point in three days and then sat
 //! flat, and reading the code did not find it. A profiler attached for a day
-//! would; this is the same answer, always on (ADR 0053):
+//! would; this is the same answer, always on (ADR 0054):
 //!
 //! - **Tripwire.** The global allocator wraps `System` and, for any single
 //!   allocation or growing reallocation of `TRIPWIRE_BYTES` or more, writes a

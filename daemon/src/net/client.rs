@@ -132,7 +132,7 @@ struct Streak {
 /// retry is reported once (and every `FAILURE_SUMMARY_EVERY`), not on every
 /// attempt. Before this, one unreachable peer wrote ~43,000 lines a day and
 /// rotated the 5 MB log in about four hours — taking with it the history a
-/// memory leak needed (ADR 0053).
+/// memory leak needed (ADR 0054).
 #[derive(Default)]
 pub struct DialFailures {
     streaks: HashMap<String, Streak>,

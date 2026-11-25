@@ -396,7 +396,7 @@ enum InputEvent {
 
 ### Memory Watch
 
-`memwatch.rs` makes a leak name itself ([ADR 0053](adr/0053-a-leak-names-itself.md)).
+`memwatch.rs` makes a leak name itself ([ADR 0054](adr/0054-a-leak-names-itself.md)).
 The global allocator is `System` wrapped by `Tripwire`: any single allocation, or
 growing reallocation, of **64 MB or more** writes `[memwatch] large …` and a
 backtrace to stderr, which the app tees into `openkb-kvm.log`. A sampler reads
@@ -729,7 +729,7 @@ stateDiagram-v2
 ```
 daemon/src/
 ├── main.rs                 # Coordinator: single tokio::select! loop
-├── memwatch.rs             # Global allocator tripwire + resident-memory sampler (ADR 0053)
+├── memwatch.rs             # Global allocator tripwire + resident-memory sampler (ADR 0054)
 ├── config.rs               # TOML config (<config dir>/)
 ├── net/
 │   ├── mod.rs

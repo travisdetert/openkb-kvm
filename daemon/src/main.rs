@@ -41,7 +41,7 @@ use platform::PlatformEvent;
 use screen::arrangement::ScreenArrangement;
 
 // Every allocation goes through the memwatch tripwire, so a runaway buffer logs
-// the code that grew it (ADR 0053).
+// the code that grew it (ADR 0054).
 #[global_allocator]
 static ALLOC: memwatch::Tripwire = memwatch::Tripwire;
 use screen::edge::detect_edge_hit;
