@@ -45,7 +45,9 @@ v1 is done when all of these are true.
       2026-09-29: clipboard reached unpaired peers (High, fixed), rustls
       RUSTSEC-2026-0285 (Medium, bumped to 0.23.45); 2026-09-30: Electron
       22 → 44.5.1 (EOL runtime, 38 advisories) and build tooling updated — npm
-      advisories 143 → 2 (Medium, vitest dev-only, fix needs vitest 4)
+      advisories 143 → 2 (Medium, vitest dev-only, fix needs vitest 4);
+      2026-11-26: Electron 44.9.1, rustls/webpki/tokio patched, vitest 4;
+      signed builds use the lockfiles (`--locked`, `npm ci`, plan 3.1)
 - [x] Notable decisions recorded as they are made (docs/adr/) — 0001–0021.
       The original architecture (Rust/Electron split, CRDT arrangement, IPC
       boundary) is not backfilled: per the portfolio rule a retrospective batch

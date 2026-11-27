@@ -34,7 +34,7 @@ jobs:
             libxcb-shape0-dev libxcb-xfixes0-dev
 
       - name: Build daemon
-        run: cargo build --manifest-path daemon/Cargo.toml --release
+        run: cargo build --manifest-path daemon/Cargo.toml --release --locked
 
       - name: Test daemon
         run: cargo test --manifest-path daemon/Cargo.toml

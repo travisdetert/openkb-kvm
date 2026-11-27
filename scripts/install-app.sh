@@ -31,15 +31,16 @@ fi
 
 step 1 "Building the daemon (release)"
 [[ -f "$HOME/.cargo/env" ]] && source "$HOME/.cargo/env"
-cargo build --release --manifest-path daemon/Cargo.toml 2>&1 | tail -1
+# --locked: build exactly what Cargo.lock names, or fail (security plan 3.1).
+cargo build --release --locked --manifest-path daemon/Cargo.toml 2>&1 | tail -1
 mkdir -p ui/build/bin
 cp target/release/openkb-kvm-daemon ui/build/bin/
 chmod +x ui/build/bin/openkb-kvm-daemon
 
 step 2 "Building and packaging the app"
 # Dependencies may have changed with the pull. They are an npm workspace, so they
-# install at the repository root from the root lockfile.
-npm install --no-audit --no-fund --loglevel error
+# install at the repository root, exactly as the root lockfile names them.
+npm ci --no-audit --no-fund --loglevel error
 cd ui
 npx tsc --noEmit
 npx vite build --logLevel warn
@@ -54,16 +55,19 @@ npx vite build --logLevel warn
 # is why a codesign --deep afterwards is not enough (it misses
 # Electron Framework's libffmpeg.dylib, and the app dies at launch). Not
 # notarised: Gatekeeper checks only downloaded apps.
+# Show only electron-builder's progress lines. grep finding nothing is not a
+# failure, but electron-builder failing is: under pipefail its status survives.
+only() { grep -E "$1" || true; }
 DEVID=""
 if [[ "$OS" == "Darwin" ]]; then
     DEVID="$(security find-identity -v -p codesigning | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')"
 fi
 if [[ -n "$DEVID" ]]; then
     CSC_IDENTITY_AUTO_DISCOVERY=true CSC_NAME="${DEVID#Developer ID Application: }" npx electron-builder --dir 2>&1 \
-        | grep -E "packaging|building|signing|⨯|[Ee]rror" || true
+        | only "packaging|building|signing|⨯|[Ee]rror"
 else
     CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --dir 2>&1 \
-        | grep -E "packaging|building|⨯|[Ee]rror" || true
+        | only "packaging|building|⨯|[Ee]rror"
 fi
 cd "$PROJECT_ROOT"
 

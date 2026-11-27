@@ -25,6 +25,9 @@ LINUX_HOST="${RELEASE_LINUX_HOST:-}"
 [[ -n "$LINUX_HOST" ]] || { echo "set RELEASE_LINUX_HOST to a Linux machine you can reach over SSH (it builds the .deb and AppImage)" >&2; exit 1; }
 PROFILE="${NOTARY_PROFILE:-okb-notary}"
 step() { echo; echo "==> [$1/7] $2"; }
+# Show only electron-builder's progress lines. grep finding nothing is not a
+# failure, but electron-builder failing is: under pipefail its status survives.
+only() { grep -E "$1" || true; }
 
 TAG="$(git describe --tags --exact-match HEAD 2>/dev/null || true)"
 VERSION="${1:-${TAG#v}}"
@@ -59,7 +62,7 @@ step 2 "Typecheck and bundle the UI"
 # --- macOS ---------------------------------------------------------------------
 mac_build() {
     local arch="$1" target="$2"
-    cargo build --release --manifest-path daemon/Cargo.toml --target "$target" 2>&1 | tail -1
+    cargo build --release --locked --manifest-path daemon/Cargo.toml --target "$target" 2>&1 | tail -1
     mkdir -p ui/build/bin
     cp "target/$target/release/openkb-kvm-daemon" ui/build/bin/
     chmod +x ui/build/bin/openkb-kvm-daemon
@@ -70,7 +73,7 @@ mac_build() {
         env+=("APPLE_KEYCHAIN_PROFILE=$PROFILE")
     fi
     (cd ui && env "${env[@]}" npx electron-builder --mac "--$arch" --publish never \
-        -c.extraMetadata.version="$VERSION" 2>&1 | grep -E "signing|notariz|building|⨯|[Ee]rror" || true)
+        -c.extraMetadata.version="$VERSION" 2>&1 | only "signing|notariz|building|⨯|[Ee]rror")
 }
 step 3 "macOS arm64 (build, sign, notarise)"
 mac_build arm64 aarch64-apple-darwin
@@ -96,6 +99,7 @@ REMOTE_DIR="/tmp/okb-release-$VERSION"
 ssh -o HostKeyAlias="$LINUX_HOST" "$LINUX_HOST" bash -s -- "$SHA" "$VERSION" "$REMOTE_DIR" <<'REMOTE'
 set -euo pipefail
 SHA="$1" VERSION="$2" DIR="$3"
+only() { grep -E "$1" || true; }
 [[ -f "$HOME/.cargo/env" ]] && source "$HOME/.cargo/env"
 cd ~/Sites/openkb-kvm
 git fetch -q origin
@@ -104,14 +108,14 @@ git worktree add -q --detach "$DIR" "$SHA"
 cd "$DIR"
 # Share the checkout's compile cache: a release build from scratch is minutes.
 export CARGO_TARGET_DIR="$HOME/Sites/openkb-kvm/target/release-worktree"
-cargo build --release --manifest-path daemon/Cargo.toml 2>&1 | tail -1
+cargo build --release --locked --manifest-path daemon/Cargo.toml 2>&1 | tail -1
 mkdir -p ui/build/bin
 cp "$CARGO_TARGET_DIR/release/openkb-kvm-daemon" ui/build/bin/
 npm ci --no-audit --no-fund --loglevel error
 cd ui
 npx tsc --noEmit && npx vite build --logLevel warn
 npx electron-builder --linux deb AppImage --x64 --publish never -c.extraMetadata.version="$VERSION" 2>&1 \
-    | grep -E "building|⨯|[Ee]rror" || true
+    | only "building|⨯|[Ee]rror"
 ls release/*.deb release/*.AppImage
 REMOTE
 scp -q -o HostKeyAlias="$LINUX_HOST" "$LINUX_HOST:$REMOTE_DIR/ui/release/*.deb" "$LINUX_HOST:$REMOTE_DIR/ui/release/*.AppImage" "$OUT/"

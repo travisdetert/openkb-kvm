@@ -1,6 +1,6 @@
 # Pre-production security plan
 
-Date: 2026-10-03 · Status: **Phase 0 done (v0.2.2); Phase 1 mostly done; Phases 2–3 open** · Reviewed v0.2.1 / `main` at `3fab49d`
+Date: 2026-10-03 · Status: **Phase 0 done (v0.2.2); Phase 1 mostly done; Phase 2 open; Phase 3 started (3.1, 3.6 bumps)** · Reviewed v0.2.1 / `main` at `3fab49d`
 
 | Phase 0 item | Finding | Status | How we know |
 |---|---|---|---|
@@ -22,6 +22,11 @@ Date: 2026-10-03 · Status: **Phase 0 done (v0.2.2); Phase 1 mostly done; Phases
 | 1.7 | M4 | **partly** (ADR 0042) | tested: `offers_are_bounded_*`, `invisible_format_characters_are_refused`, `received_files_are_quarantined_on_macos`. **Open:** accept prompt |
 | 1.9 | review | **fixed** | each connection has an id (`PeerConnectionHandle::conn_id`) stamped on every `Message`/`Disconnected`; the coordinator drops events from a connection that is not the peer's current one. tested: `focus_state::test_focus_enter_from_peer` asserts the id |
 | 1.8 | L | **partly** | done: duplicate `ConnectPeer` skipped. **Open:** no `DisplayInfo`/`Layout` to unpaired peers, pairing-prompt rate limit, `RestartRequest` confirmation, escape-hotkey order |
+
+| Phase 3 item | Finding | Status | How we know |
+|---|---|---|---|
+| 3.1 | M11 | **partly** (2026-11-26) | `cargo build --locked` in `install-app.sh`, `release-local.sh`, `build-daemon.sh`, CI and the release workflow; `npm ci` in `install-app.sh` (release already used it). electron-builder failures now stop the script: progress lines go through `only()`, and `pipefail` keeps electron-builder's exit status (checked: a failing producer exits 1, a filter with no matches does not). **Open:** the Linux release still builds in a predictable remote `/tmp` path |
+| 3.6 | M8 | **partly** (2026-11-26) | bumped: Electron 44.5.1 → 44.9.1 (GHSA-jr5w-w6x2-84p9, ships in the app), rustls 0.23.46, rustls-webpki 0.103.17, tokio 1.51.6, rustix 1.1.6, vitest 3 → 4 (clears the two critical `tinypool` advisories), vite 6.4.6, undici. `npm audit`: 6 moderate left, all `minimatch` inside electron-builder (build tool only; the fix needs a major electron-builder). Unmaintained, no fixed version: `bincode` (M9), `rustls-pemfile`, `pin-utils`, `zvariant`/`zbus_names` (via the Linux portal stack). **Open:** CI gate, Dependabot, replacing `rustls-pemfile` |
 
 > People treat tools like this as vulnerability vectors, and they are not wrong.
 > A software KVM is, by construction, a **keylogger plus remote control**. It sees
@@ -162,11 +167,11 @@ precondition, or partial impact. *Low*: defence in depth.
 - **The `.deb` ships a setuid `chrome-sandbox`** but always launches with `--no-sandbox` (ADR 0012).
 - **`.gitignore` misses key and env patterns.** gitleaks is clean today.
 - **SECURITY.md has no way to report a vulnerability.**
-- **Dev-only advisories:** vitest/@vitest/mocker 3.2.7 (GHSA-82fw, fix 4.1.11) and http-cache-semantics (GHSA-ch52). `rustls-pemfile` is unmaintained (RUSTSEC-2025-0134).
+- **Dev-only advisories:** vitest/@vitest/mocker 3.2.7 (GHSA-82fw, fix 4.1.11) and http-cache-semantics (GHSA-ch52). `rustls-pemfile` is unmaintained (RUSTSEC-2025-0134). *(2026-11-26: vitest is on 4; see 3.6.)*
 
 ### Already sound (verified)
 
-- **Electron:** 44.5.1 (current), `contextIsolation`, no `nodeIntegration`, default sandbox, CSP `default-src 'none'`, no `innerHTML`, no `shell.openExternal`. Peer strings render as text.
+- **Electron:** 44.9.1 (current; 44.5.1 when reviewed), `contextIsolation`, no `nodeIntegration`, default sandbox, CSP `default-src 'none'`, no `innerHTML`, no `shell.openExternal`. Peer strings render as text.
 - **Every subprocess has fixed arguments**, with no hostname or filename interpolation.
 - **Keystrokes never reach the UI's event stream.** Clipboard logs record sizes only.
 - **The deny-by-default gate drops everything but Ping/Pong from unpaired peers.**
