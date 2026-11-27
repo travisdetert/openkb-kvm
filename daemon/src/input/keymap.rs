@@ -68,8 +68,8 @@ const MACOS_TO_EVDEV: [u16; 128] = {
     t[28] = 9;   // 8
     t[25] = 10;  // 9
     // Punctuation / symbols
-    t[27] = 13;  // Minus
-    t[24] = 12;  // Equals
+    t[27] = 12;  // Minus → KEY_MINUS (was 13, KEY_EQUAL, from the first commit)
+    t[24] = 13;  // Equals → KEY_EQUAL
     t[33] = 26;  // LeftBracket
     t[30] = 27;  // RightBracket
     t[41] = 39;  // Semicolon
@@ -95,6 +95,7 @@ const MACOS_TO_EVDEV: [u16; 128] = {
     t[60] = 54;  // Right Shift
     t[61] = 100; // Right Option → KEY_RIGHTALT
     t[62] = 97;  // Right Control
+    t[54] = 126; // Right Command → KEY_RIGHTMETA
     // Function keys
     t[122] = 59;  // F1
     t[120] = 60;  // F2
@@ -311,8 +312,12 @@ mod tests {
 
     #[test]
     fn test_punctuation_mappings() {
-        assert_eq!(macos_to_evdev(27), Some(13));  // Minus
-        assert_eq!(macos_to_evdev(24), Some(12));  // Equals
+        // evdev: KEY_MINUS = 12, KEY_EQUAL = 13 (linux/input-event-codes.h).
+        // These were swapped, and this test asserted the swap (2026-11-26).
+        assert_eq!(macos_to_evdev(27), Some(12));  // Minus
+        assert_eq!(macos_to_evdev(24), Some(13));  // Equals
+        assert_eq!(evdev_to_macos(12), Some(27));
+        assert_eq!(macos_to_evdev(54), Some(126)); // Right Command
         assert_eq!(macos_to_evdev(33), Some(26));  // LeftBracket
         assert_eq!(macos_to_evdev(30), Some(27));  // RightBracket
         assert_eq!(macos_to_evdev(41), Some(39));  // Semicolon

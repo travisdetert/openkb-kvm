@@ -695,6 +695,15 @@ pub fn windows_vk_to_macos(vk: u16) -> Option<u16> {
         // Punctuation - would need more mappings for full coverage
         _ if vk == VK_OEM_MINUS.0 => Some(27), // Minus
         _ if vk == VK_OEM_PLUS.0 => Some(24),  // Equals/Plus
+        _ if vk == VK_OEM_1.0 => Some(41),     // Semicolon
+        _ if vk == VK_OEM_7.0 => Some(39),     // Quote
+        _ if vk == VK_OEM_3.0 => Some(50),     // Grave
+        _ if vk == VK_OEM_4.0 => Some(33),     // LeftBracket
+        _ if vk == VK_OEM_6.0 => Some(30),     // RightBracket
+        _ if vk == VK_OEM_5.0 => Some(42),     // Backslash
+        _ if vk == VK_OEM_COMMA.0 => Some(43), // Comma
+        _ if vk == VK_OEM_PERIOD.0 => Some(47), // Period
+        _ if vk == VK_OEM_2.0 => Some(44),     // Slash
         
         _ => {
             debug!("Unmapped Windows VK code: {}", vk);
@@ -781,6 +790,19 @@ pub fn macos_to_windows_vk(macos: u16) -> Option<u16> {
         116 => Some(VK_PRIOR.0 as u16),   // PageUp
         121 => Some(VK_NEXT.0 as u16),    // PageDown
         114 => Some(VK_INSERT.0 as u16),  // Help ↔ Insert
+
+        // Punctuation (US positions; the receiver's layout gives the character)
+        27 => Some(VK_OEM_MINUS.0 as u16),  // Minus
+        24 => Some(VK_OEM_PLUS.0 as u16),   // Equals
+        41 => Some(VK_OEM_1.0 as u16),      // Semicolon
+        39 => Some(VK_OEM_7.0 as u16),      // Quote
+        50 => Some(VK_OEM_3.0 as u16),      // Grave
+        33 => Some(VK_OEM_4.0 as u16),      // LeftBracket
+        30 => Some(VK_OEM_6.0 as u16),      // RightBracket
+        42 => Some(VK_OEM_5.0 as u16),      // Backslash
+        43 => Some(VK_OEM_COMMA.0 as u16),  // Comma
+        47 => Some(VK_OEM_PERIOD.0 as u16), // Period
+        44 => Some(VK_OEM_2.0 as u16),      // Slash
 
         // Keypad: a numpad virtual key types its digit whatever NumLock says.
         82 => Some(VK_NUMPAD0.0 as u16),
