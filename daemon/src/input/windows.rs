@@ -671,6 +671,26 @@ pub fn windows_vk_to_macos(vk: u16) -> Option<u16> {
         _ if vk == VK_END.0 => Some(119),      // End
         _ if vk == VK_PRIOR.0 => Some(116),    // PageUp
         _ if vk == VK_NEXT.0 => Some(121),     // PageDown
+        _ if vk == VK_INSERT.0 => Some(114),   // Insert ↔ Help
+
+        // Keypad. Windows has already applied NumLock: with it off these keys
+        // arrive as Home/End/arrows, so the numpad codes always mean digits.
+        _ if vk == VK_NUMPAD0.0 => Some(82),
+        _ if vk == VK_NUMPAD1.0 => Some(83),
+        _ if vk == VK_NUMPAD2.0 => Some(84),
+        _ if vk == VK_NUMPAD3.0 => Some(85),
+        _ if vk == VK_NUMPAD4.0 => Some(86),
+        _ if vk == VK_NUMPAD5.0 => Some(87),
+        _ if vk == VK_NUMPAD6.0 => Some(88),
+        _ if vk == VK_NUMPAD7.0 => Some(89),
+        _ if vk == VK_NUMPAD8.0 => Some(91),
+        _ if vk == VK_NUMPAD9.0 => Some(92),
+        _ if vk == VK_DECIMAL.0 => Some(65),
+        _ if vk == VK_MULTIPLY.0 => Some(67),
+        _ if vk == VK_ADD.0 => Some(69),
+        _ if vk == VK_DIVIDE.0 => Some(75),
+        _ if vk == VK_SUBTRACT.0 => Some(78),
+        _ if vk == VK_NUMLOCK.0 => Some(71),   // NumLock ↔ Clear
         
         // Punctuation - would need more mappings for full coverage
         _ if vk == VK_OEM_MINUS.0 => Some(27), // Minus
@@ -760,6 +780,27 @@ pub fn macos_to_windows_vk(macos: u16) -> Option<u16> {
         119 => Some(VK_END.0 as u16),     // End
         116 => Some(VK_PRIOR.0 as u16),   // PageUp
         121 => Some(VK_NEXT.0 as u16),    // PageDown
+        114 => Some(VK_INSERT.0 as u16),  // Help ↔ Insert
+
+        // Keypad: a numpad virtual key types its digit whatever NumLock says.
+        82 => Some(VK_NUMPAD0.0 as u16),
+        83 => Some(VK_NUMPAD1.0 as u16),
+        84 => Some(VK_NUMPAD2.0 as u16),
+        85 => Some(VK_NUMPAD3.0 as u16),
+        86 => Some(VK_NUMPAD4.0 as u16),
+        87 => Some(VK_NUMPAD5.0 as u16),
+        88 => Some(VK_NUMPAD6.0 as u16),
+        89 => Some(VK_NUMPAD7.0 as u16),
+        91 => Some(VK_NUMPAD8.0 as u16),
+        92 => Some(VK_NUMPAD9.0 as u16),
+        65 => Some(VK_DECIMAL.0 as u16),
+        67 => Some(VK_MULTIPLY.0 as u16),
+        69 => Some(VK_ADD.0 as u16),
+        75 => Some(VK_DIVIDE.0 as u16),
+        76 => Some(VK_RETURN.0 as u16),   // keypad Enter
+        78 => Some(VK_SUBTRACT.0 as u16),
+        81 => Some(VK_OEM_PLUS.0 as u16), // keypad = (PC keypads have none)
+        71 => Some(VK_NUMLOCK.0 as u16),  // Clear ↔ NumLock
         
         _ => {
             debug!(target: "openkb_keys", "Unmapped macOS keycode for Windows: {}", macos);

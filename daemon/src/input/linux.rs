@@ -175,6 +175,9 @@ fn read_device_events(
     grab_rx: std::sync::mpsc::Receiver<GrabCommand>,
 ) {
     let mut modifiers = Modifiers::default();
+    // Evdev key → what its press was sent as (keypad keys only), so the release
+    // matches the press.
+    let mut keypad_sent: std::collections::HashMap<u16, Option<u16>> = Default::default();
     let mut rel_x: i32 = 0;
     let mut rel_y: i32 = 0;
 
@@ -259,7 +262,23 @@ fn read_device_events(
                     }
 
                     // Convert evdev keycode → macOS keycode for wire protocol.
-                    if let Some(macos_code) = keymap::evdev_to_macos(evdev_code) {
+                    // A keypad key with NumLock off means the navigation key
+                    // printed under it; a Mac has no NumLock to say so.
+                    let mapped = keymap::evdev_to_macos(evdev_code).and_then(|mac| {
+                        if pressed {
+                            let sent = match keymap::keypad_without_numlock(mac) {
+                                Some(nav) if !numlock_on() => nav,
+                                _ => Some(mac),
+                            };
+                            if keymap::keypad_without_numlock(mac).is_some() {
+                                keypad_sent.insert(evdev_code, sent);
+                            }
+                            sent
+                        } else {
+                            keypad_sent.remove(&evdev_code).unwrap_or(Some(mac))
+                        }
+                    });
+                    if let Some(macos_code) = mapped {
                         let event = if pressed {
                             InputEvent::KeyDown { keycode: macos_code, modifiers }
                         } else {
@@ -334,6 +353,22 @@ pub struct LinuxInjector {
     wayland: bool,
     /// Scroll remainders, vertical and horizontal (`input::scroll`).
     scroll: std::sync::Mutex<(crate::input::scroll::WheelAxis, crate::input::scroll::WheelAxis)>,
+    /// The evdev key each held keypad key was injected as, so its release
+    /// matches its press even if NumLock changed in between.
+    keypad_held: std::sync::Mutex<std::collections::HashMap<u16, u16>>,
+}
+
+/// Whether NumLock is on, read from the keyboard LEDs the compositor sets
+/// (`/sys/class/leds/*::numlock`). No LED to read counts as off, so a keypad
+/// digit still types a digit (ADR 0057).
+pub fn numlock_on() -> bool {
+    let Ok(dir) = std::fs::read_dir("/sys/class/leds") else { return false };
+    dir.flatten().any(|e| {
+        e.file_name().to_string_lossy().ends_with("::numlock")
+            && std::fs::read_to_string(e.path().join("brightness"))
+                .map(|b| b.trim() != "0")
+                .unwrap_or(false)
+    })
 }
 
 /// High-resolution wheel axes (linux/input-event-codes.h), 120 per notch;
@@ -362,6 +397,7 @@ impl LinuxInjector {
             x11_screen,
             wayland,
             scroll: Default::default(),
+            keypad_held: Default::default(),
         };
         if wayland {
             let (w, h) = desktop.or_else(|| injector.screen_size().ok()).unwrap_or((1920, 1080));
@@ -567,7 +603,18 @@ impl InputInjector for LinuxInjector {
                 self.syn()?;
             }
             InputEvent::KeyDown { keycode, .. } => {
-                if let Some(evdev_code) = keymap::macos_to_evdev(*keycode) {
+                // A Mac keypad digit is a digit; with NumLock off Linux would read
+                // the keypad key as navigation, so type the top-row key instead.
+                let code = match keymap::keypad_digit_as_top_row(*keycode) {
+                    Some(top) if !numlock_on() => Some(top),
+                    _ => keymap::macos_to_evdev(*keycode),
+                };
+                if keymap::keypad_digit_as_top_row(*keycode).is_some() {
+                    if let Some(c) = code {
+                        self.keypad_held.lock().unwrap().insert(*keycode, c);
+                    }
+                }
+                if let Some(evdev_code) = code {
                     self.write_event(uinput_sys::EV_KEY as u16, evdev_code, 1)?;
                     self.syn()?;
                 } else {
@@ -575,7 +622,8 @@ impl InputInjector for LinuxInjector {
                 }
             }
             InputEvent::KeyUp { keycode, .. } => {
-                if let Some(evdev_code) = keymap::macos_to_evdev(*keycode) {
+                let held = self.keypad_held.lock().unwrap().remove(keycode);
+                if let Some(evdev_code) = held.or_else(|| keymap::macos_to_evdev(*keycode)) {
                     self.write_event(uinput_sys::EV_KEY as u16, evdev_code, 0)?;
                     self.syn()?;
                 } else {

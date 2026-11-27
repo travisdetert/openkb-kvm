@@ -406,7 +406,14 @@ fn evdev_to_macos(evdev: u16) -> Option<u16>
 - Punctuation and symbols
 - Modifiers: Shift, Control, Alt/Option, Meta/Command (left and right variants)
 - Function keys: F1-F12, and F13 ↔ Print Screen (where a Mac keyboard puts a PC's Print key; ADR 0046)
-- Arrow keys, Home, End, Page Up, Page Down
+- Arrow keys, Home, End, Page Up, Page Down, Insert ↔ Help
+- Keypad: digits, decimal point, + − × ÷ =, Enter, and Clear ↔ NumLock (ADR 0057).
+  A Mac keypad has no NumLock, so its digits always mean digits. A Linux
+  receiver with NumLock off types the top-row digit instead of the keypad key
+  (which it would read as End, Down, …); a Linux sender with NumLock off sends
+  the navigation key printed under the digit. NumLock is read from the
+  keyboard LEDs in `/sys/class/leds/*::numlock`. Windows applies NumLock
+  itself, and a numpad virtual key always types its digit.
 - Whitespace: Return, Tab, Space, Delete, Escape
 
 ### Example Mappings

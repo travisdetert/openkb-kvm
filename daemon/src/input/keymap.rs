@@ -121,8 +121,72 @@ const MACOS_TO_EVDEV: [u16; 128] = {
     t[119] = 107; // End
     t[116] = 104; // PageUp
     t[121] = 109; // PageDown
+    t[114] = 110; // Help ↔ Insert (the key in that place on each keyboard)
+    // Keypad. A Mac keypad has no NumLock: its digits are always digits. On
+    // Linux they are digits only while NumLock is on; see `keypad_digit_as_top_row`
+    // and `keypad_without_numlock` for the other state.
+    t[82] = 82;   // Keypad 0
+    t[83] = 79;   // Keypad 1
+    t[84] = 80;   // Keypad 2
+    t[85] = 81;   // Keypad 3
+    t[86] = 75;   // Keypad 4
+    t[87] = 76;   // Keypad 5
+    t[88] = 77;   // Keypad 6
+    t[89] = 71;   // Keypad 7
+    t[91] = 72;   // Keypad 8
+    t[92] = 73;   // Keypad 9
+    t[65] = 83;   // Keypad Decimal
+    t[67] = 55;   // Keypad Multiply
+    t[69] = 78;   // Keypad Plus
+    t[75] = 98;   // Keypad Divide
+    t[76] = 96;   // Keypad Enter
+    t[78] = 74;   // Keypad Minus
+    t[81] = 117;  // Keypad Equals
+    // A Mac keypad's Clear sits where a PC's NumLock is, and macOS reports a PC
+    // keyboard's NumLock as Clear.
+    t[71] = 69;   // Keypad Clear ↔ NumLock
     t
 };
+
+/// The top-row evdev key with the same meaning as a Mac keypad digit or
+/// decimal point. A Linux machine with NumLock off would read the keypad key
+/// as navigation (1 = End), so the injector types this instead (ADR 0057).
+pub fn keypad_digit_as_top_row(macos: u16) -> Option<u16> {
+    Some(match macos {
+        82 => 11, // 0
+        83 => 2,  // 1
+        84 => 3,  // 2
+        85 => 4,  // 3
+        86 => 5,  // 4
+        87 => 6,  // 5
+        88 => 7,  // 6
+        89 => 8,  // 7
+        91 => 9,  // 8
+        92 => 10, // 9
+        65 => 52, // decimal point → period
+        _ => return None,
+    })
+}
+
+/// What a Linux keypad key means with NumLock off, as a macOS keycode: the
+/// navigation key printed under the digit. `Some(None)` is a key that does
+/// nothing then (keypad 5); `None` is a key NumLock does not affect.
+pub fn keypad_without_numlock(macos: u16) -> Option<Option<u16>> {
+    Some(match macos {
+        82 => Some(114), // 0 → Insert (Help on a Mac keyboard)
+        83 => Some(119), // 1 → End
+        84 => Some(125), // 2 → Down
+        85 => Some(121), // 3 → PageDown
+        86 => Some(123), // 4 → Left
+        87 => None,      // 5 → nothing
+        88 => Some(124), // 6 → Right
+        89 => Some(115), // 7 → Home
+        91 => Some(126), // 8 → Up
+        92 => Some(116), // 9 → PageUp
+        65 => Some(117), // decimal → ForwardDelete
+        _ => return None,
+    })
+}
 
 // evdev keycode → macOS keycode. Index = evdev keycode, value = macOS keycode.
 // 0xFFFF means unmapped.
@@ -253,6 +317,34 @@ mod tests {
         assert_eq!(macos_to_evdev(30), Some(27));  // RightBracket
         assert_eq!(macos_to_evdev(41), Some(39));  // Semicolon
         assert_eq!(macos_to_evdev(39), Some(40));  // Quote
+    }
+
+    #[test]
+    fn keypad_keys_cross_to_linux_keypad_keys() {
+        assert_eq!(macos_to_evdev(83), Some(79)); // keypad 1 → KEY_KP1
+        assert_eq!(macos_to_evdev(92), Some(73)); // keypad 9 → KEY_KP9
+        assert_eq!(macos_to_evdev(76), Some(96)); // keypad Enter → KEY_KPENTER
+        assert_eq!(macos_to_evdev(69), Some(78)); // keypad + → KEY_KPPLUS
+        assert_eq!(evdev_to_macos(82), Some(82)); // KEY_KP0 → keypad 0
+        assert_eq!(evdev_to_macos(69), Some(71)); // NumLock → Clear
+    }
+
+    #[test]
+    fn every_keypad_digit_has_a_top_row_meaning_and_a_numlock_off_meaning() {
+        for mac in [82u16, 83, 84, 85, 86, 87, 88, 89, 91, 92, 65] {
+            assert!(keypad_digit_as_top_row(mac).is_some(), "{mac}");
+            assert!(keypad_without_numlock(mac).is_some(), "{mac}");
+            assert!(macos_to_evdev(mac).is_some(), "{mac}");
+        }
+        assert_eq!(keypad_digit_as_top_row(83), macos_to_evdev(18)); // keypad 1 types 1
+        assert_eq!(keypad_digit_as_top_row(82), macos_to_evdev(29)); // keypad 0 types 0
+        // Operators mean the same in either NumLock state.
+        for mac in [67u16, 69, 75, 76, 78, 81] {
+            assert_eq!(keypad_digit_as_top_row(mac), None);
+            assert_eq!(keypad_without_numlock(mac), None);
+        }
+        assert_eq!(keypad_without_numlock(83), Some(Some(119))); // 1 → End
+        assert_eq!(keypad_without_numlock(87), Some(None));      // 5 → nothing
     }
 
     #[test]

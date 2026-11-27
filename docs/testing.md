@@ -35,7 +35,7 @@ Unit tests are embedded in source files via `#[cfg(test)] mod tests` blocks. The
 | `screen/arrangement.rs` | 25 | CRDT merge (higher/lower/same epoch, timestamp tie-break, writer_id tie-break, empty remote, idempotent, multiple screens), `set_screen` variants, `set_screens_from_ui` (atomic epoch, empty list, overwrites), `set_screen_from_saved` (metadata, counter advance/no-lower), `remote_wins` dedicated (all 7 comparison paths), remove |
 | `screen/edge.rs` | 19 | Edge detection for all four edges, no-adjacent cases, entry point calculation for all edges, clamping to target bounds (x/y), gap tolerance, overlap handling, single screen, three screens nearest, cursor far outside |
 | `input/types.rs` | 6 | InputEvent serialization, Modifiers default/equality, MouseButton variants |
-| `input/keymap.rs` | 15 | macOS-to-evdev and evdev-to-macOS roundtrips, specific key mappings (letters, numbers, modifiers, function keys, arrows, navigation) |
+| `input/keymap.rs` | 17 | macOS-to-evdev and evdev-to-macOS roundtrips, specific key mappings (letters, numbers, modifiers, function keys, arrows, navigation, keypad); every keypad digit has a top-row and a NumLock-off meaning, operators have neither |
 | `transfer/progress.rs` | 6 | TransferProgress new/update/percent/is_complete/zero_total |
 | `transfer/sender.rs` | 5 | `prepare_file` (filename/size/hash, empty, nonexistent), `FileChunkReader` (small/large/empty files) |
 | `transfer/receiver.rs` | 6 | `FileReceiver` write+finalize, multiple chunks, hash mismatch, size mismatch, empty file, bytes_written tracking |
