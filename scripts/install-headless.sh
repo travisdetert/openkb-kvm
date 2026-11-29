@@ -63,7 +63,10 @@ if security find-certificate -c "$LOCAL_ID" >/dev/null 2>&1; then
     fi
     # Falling back to ad hoc here would silently cost the grants this Mac
     # already has, so refuse instead — nothing has been stopped yet.
-    if ! codesign -dvv "$STAGED" 2>&1 | grep -q "Authority=$LOCAL_ID"; then
+    # Captured first, not piped into grep -q: grep stops at the match, codesign
+    # dies of SIGPIPE, and under pipefail a good signature reads as a failure.
+    SIG="$(codesign -dvv "$STAGED" 2>&1 || true)"
+    if [[ "$SIG" != *"Authority=$LOCAL_ID"* ]]; then
         rm -f "$STAGED"
         echo "error: could not sign with \"$LOCAL_ID\" from this session." >&2
         echo "       Over SSH, use a terminal so the keychain can be unlocked:" >&2
