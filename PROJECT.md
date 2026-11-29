@@ -58,34 +58,55 @@ v1 is done when all of these are true.
       next changed or argued with (decided 2026-09-30)
 
 ## Now / Next
-- **Now:** Daily use on the three-machine desk (studio + macbook2019 on macOS,
-  framework on Ubuntu 26.04 Wayland), all on the same build from `main`.
-  2026-09-29/30 landed: push-through edges (ADR 0018), handoff arrives before
-  anything else (ADR 0015), silent background clipboard with trust gating
-  (ADR 0019), the app draws the flash on every OS (ADR 0020), the controlling
-  Mac hides its cursor, and the mDNS name clash that renamed framework.
-  2026-10-01: media keys follow focus; normalized machines (ADR 0023) —
-  framework reports its logical 1440×900 (it reported XWayland's 2880×1800,
-  so the cursor crossed it at half speed), plus pointer speed per machine and
-  opt-in physical-size and cursor-size matching; driven machines are now told
-  when they stop being driven (`FocusLeave`). Only the app can use the
-  daemon's control socket (ADR 0025: per-launch token over stdin, 0600 + uid
-  check, Electron fuses off, page CSP); cut-off transfers leave no files.
-- **Released:** [`v0.2.1`](https://github.com/travisdetert/openkb-kvm/releases/tag/v0.2.1)
-  (2026-10-02) — macOS arm64/x64 signed + notarised, Linux .deb/.AppImage,
-  built locally with `scripts/release-local.sh` (ADR 0033; GitHub Actions
-  minutes ran out). No Windows build.
-- **Security (2026-10-03):** pre-production review found a Critical (TLS
-  handshake signatures unverified, so peers can be impersonated) and a High
-  (the packaged app honours `VITE_DEV_SERVER_URL`). Plan and exit criteria:
-  `docs/security/pre-production-plan.md`. Phase 0 → v0.2.2.
-- **Next:** install v0.2.1 on a fresh machine of each OS (the last DoD item);
-  decide framework's install (repo build vs `.deb`).
-- **Known limits:** GNOME asks to Allow input capture on every app start
-  (ADR 0007); with Handoff on, Apple's Universal Clipboard runs a second,
-  blocking clipboard sync between the Macs — turning Handoff off is advised.
+- **Now (2026-11-28):** daily use on a three-machine desk, all on the same build
+  from `main`:
+  - **studio**: Mac Studio, macOS. The installed app, signed with the Developer
+    ID, so updates keep its permissions.
+  - **framework**: Ubuntu 26.04 on Wayland. The installed app, with edges from
+    the GNOME Shell extension (ADR 0052), so it no longer asks to Allow at every
+    start.
+  - **imac**: 2013 iMac on macOS 10.15 Catalina, below the app window's macOS 13
+    floor. It runs the daemon alone as a launchd agent (ADR 0058), so the OS
+    version no longer turns it away.
+
+  macbook2019 died (2026-11) and is out of the fleet.
+- **Landed since October:**
+  - Lock-screen control (ADR 0050).
+  - Input capture that recovers on its own (ADR 0053).
+  - Leak detection that names the code that grew (ADR 0054), and the mdns-sd
+    timer leak fixed (ADR 0055).
+  - A screen away from the desk is placed beside it (ADR 0056).
+  - Keypad digits (ADR 0057) and Linux punctuation fixes.
+  - Patched dependencies, with signed builds using the lockfiles.
+  - 2026-11-28: the headless install for old Macs, `openkb-kvm-daemon pair` for
+    pairing without a window, and side edges that cross on a firm push however
+    quick (ADR 0018's timing threw away hard shoves).
+- **Released:** [`v0.2.2`](https://github.com/travisdetert/openkb-kvm/releases/tag/v0.2.2),
+  which completed security Phase 0. Phase 1 is mostly done, and Phase 2 is open
+  (`docs/security/pre-production-plan.md`).
+- **Next:**
+  1. Pair framework ↔ imac with the new `pair` command. This is also the first
+     check of the pairing codes by a person across two real machines (plan 1.2).
+  2. Install a release on a fresh machine of each OS (the last DoD items).
+  3. A universal Mac build, so there's one download and no Rosetta.
+- **Known limits:**
+  - A headless Mac updates from its own Terminal or over `ssh -t`, because over
+    plain SSH codesign can't reach the login keychain.
+  - With Handoff on, Apple's Universal Clipboard runs a second, blocking
+    clipboard sync between the Macs. Turning Handoff off is advised.
 
 ## Backlog
+
+**Headless control-socket token — open (auth review, 2026-11-28).** A daemon started
+without the app writes `ipc-token` (0600), which any program running as the owner can
+read and use to pair a machine it controls (ADR 0058's accepted risk; ADR 0025 closed
+this for the app). Narrow it with a pairing-only token or a typed-code check inside the
+daemon, and record it as an ADR amending 0025. Also from that review: `pair` with a
+mistyped `--config-dir` silently creates a fresh config instead of failing.
+Lows from the re-review: `pair`'s name filter still passes look-alike letters and a few
+invisible-but-harmless characters, so a peer can resemble another machine's name. And
+(as in the app) a stranger claiming an offline paired machine's id gets a question, and
+a reject deletes the real machine's stored trust, so it must pair again.
 
 **Machines need no keyboard of their own — proposed, deferred (owner, 2026-10-05).**
 A system service with virtual HID keyboard/mouse so a machine can be driven at

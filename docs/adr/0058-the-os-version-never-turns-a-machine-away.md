@@ -65,11 +65,24 @@ flowchart TD
 
 - Any Mac the daemon builds for gets the KVM. Rust's macOS targets go back to
   10.12 on Intel.
-- A Mac without a window has no on-screen pairing confirmation. A peer that is
-  already paired works. Pairing a *new* peer from a headless Mac still means
-  sending `AcceptPeer` over its control socket by hand. A small pairing command
-  (`openkb-kvm-daemon pair`, which shows the six-digit code and asks y/n) is the
-  follow-on that removes that step.
+- A Mac without a window has no pairing dialog, so `openkb-kvm-daemon pair`
+  (added 2026-11-28) stands in for it in a terminal. The person types the
+  six-digit code the *other* machine shows. Only the code this daemon derived
+  accepts, and the terminal never displays it, because a peer-chosen name with
+  terminal control codes could paint a fake one there (auth review,
+  2026-11-28). The daemon accepts only an answer to a pairing question it asked
+  about that key, for the key the live connection proved. The terminal
+  requirement guards against accidents (a piped answer). A program running as
+  the user can get past it.
+- **An accepted risk, not a closed one:** started without the app, the daemon
+  writes its control-socket token to `<config dir>/ipc-token` (0600). ADR 0025
+  closed exactly this for the app, by passing the token over stdin. On a
+  headless Mac, any program running as the owner can read that file. It can
+  then connect the daemon to a machine it controls and accept that machine when
+  the daemon asks, which gives it control of this Mac's keyboard and mouse
+  without an Accessibility grant of its own. Requiring an open question narrows
+  this, since the daemon must have asked, but doesn't close it. A pairing-only
+  token, or an ADR amending 0025 for headless mode, is in the backlog.
 - A Mac upgraded past the minimum gets the app on its next install, and the
   installer removes the agent so the two don't contend for the port.
 - The same rule binds Linux and Windows when they hit a version floor: install

@@ -1,0 +1,7 @@
+# Auth surface the commit gate's path names do not reveal (harness ADR-0014).
+# Peer trust and pairing, the control-socket token, and the code that holds it.
+daemon/src/pair_cli.rs
+daemon/src/main.rs
+daemon/src/ipc/*
+daemon/src/security/*
+ui/src/main/*

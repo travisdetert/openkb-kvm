@@ -167,3 +167,4 @@ else
 fi
 
 echo "Done. It starts at every login. Arrange this screen from another machine's app."
+echo "To pair a new machine: \"$BIN\" pair   (in a terminal on this Mac, or ssh -t)"

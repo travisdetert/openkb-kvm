@@ -44,6 +44,14 @@ pub fn accept_matches_live(live_fingerprint: Option<&str>, accepted_fingerprint:
     live_fingerprint == Some(accepted_fingerprint)
 }
 
+/// An Accept counts only as the answer to an open pairing question for that
+/// same key: one the daemon asked, with a code, while the peer was connected.
+/// Without this, anything holding the control-socket token could trust a
+/// machine that was never shown to a person (auth review, 2026-11-28).
+pub fn accept_answers_open_question(open_fingerprint: Option<&str>, accepted_fingerprint: &str) -> bool {
+    open_fingerprint == Some(accepted_fingerprint)
+}
+
 /// Ask the user about this key and code unless exactly that question is
 /// already open. A different key — or a fresh pairing exchange, hence a new
 /// code, after a reconnect — is a new question; the old code would no longer
@@ -214,6 +222,14 @@ pub fn key_changed(stored: Option<(&str, bool)>, presented: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_accept_must_answer_an_open_question_for_that_key() {
+        use super::accept_answers_open_question as ok;
+        assert!(ok(Some("AA"), "AA"));
+        assert!(!ok(None, "AA"), "nothing was asked");
+        assert!(!ok(Some("BB"), "AA"), "a different key was asked about");
+    }
+
     use super::*;
 
     /// Two honest machines run the exchange and show the same code.

@@ -10,6 +10,7 @@ mod memwatch;
 mod net;
 mod normalize;
 mod onboarding;
+mod pair_cli;
 mod platform;
 mod screen;
 mod security;
@@ -81,6 +82,16 @@ struct Args {
     /// the log for it (ADR 0058).
     #[arg(long)]
     log_file: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum Command {
+    /// Answer pairing requests from this terminal, for a daemon running
+    /// without the app (ADR 0058). Talks to the running daemon; starts nothing.
+    Pair,
 }
 
 /// Focus state machine.
@@ -450,6 +461,17 @@ async fn main() -> Result<()> {
     // running two daemons on one machine has to avoid.
     if let Some(dir) = args.config_dir.clone() {
         config::set_config_dir(dir)?;
+    }
+
+    // `pair` is a client of the running daemon, so it branches off here: past
+    // this point a daemon starts up, rewrites the token file and kills the
+    // previous instance — the very daemon `pair` came to talk to.
+    if let Some(Command::Pair) = args.command {
+        let socket = match args.socket {
+            Some(s) => s,
+            None => Config::load()?.ipc_socket_path,
+        };
+        return pair_cli::run(&socket).await;
     }
 
     // The control socket's secret (ADR 0025): from the app over stdin, or our
@@ -1198,6 +1220,16 @@ async fn main() -> Result<()> {
                     UiRequest::AcceptPeer { machine_id, fingerprint } => {
                         let machine_id = machine_id.clone();
                         let fingerprint = fingerprint.clone();
+                        // Only as the answer to a question this daemon asked, with
+                        // a code, about this key.
+                        let open = pending_auth.get(&machine_id).map(|(f, _)| f.as_str());
+                        if !security::pairing::accept_answers_open_question(open, &fingerprint) {
+                            warn!("Refusing to trust {}: no pairing question is open for that key", machine_id);
+                            let _ = broadcast_tx.send(DaemonEvent::Error {
+                                message: "There is no open pairing request for that device. Wait for it to ask again.".into(),
+                            }).await;
+                            continue;
+                        }
                         // Trust only what the live connection proved (H2): the
                         // dialog may be stale, or another connection may have
                         // taken its place since it was shown.

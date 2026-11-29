@@ -156,7 +156,11 @@ signs it with the Mac's local identity, and installs it as a launchd agent
 restarts on a crash. The daemon writes `$TMPDIR/openkb-kvm.log` itself, rotated
 at 5 MB (`--log-file`). Grant **openkb-kvm-daemon** Accessibility and Input
 Monitoring once, at that Mac's screen, then arrange its screen from any other
-machine's app. Updating over SSH needs a terminal (`ssh -t`): the login keychain is
+machine's app. To pair a new machine with it (there's no window to show the dialog), run
+`"$HOME/Library/Application Support/OpenKB-KVM/openkb-kvm-daemon" pair` on the
+headless Mac, from its Terminal or `ssh -t`. For each machine asking to pair, type
+the six-digit code that machine shows on its own screen. Only the matching code pairs
+it; the terminal never shows the code itself. Updating over SSH needs a terminal (`ssh -t`): the login keychain is
 locked to codesign in an SSH session, so the script unlocks it with the Mac's
 password, and without a terminal it stops before touching the running daemon
 rather than re-sign ad hoc and lose the grants. To stop it: `launchctl bootout gui/$(id -u)/com.openkb.kvm.daemon`.
