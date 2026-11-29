@@ -35,6 +35,14 @@ const PUSH_DWELL: Duration = Duration::from_millis(100);
 /// ~8 ms. (60 ms until 2026-10-02, with a 150 ms dwell.)
 const STILL_PUSHING: Duration = Duration::from_millis(30);
 
+/// Through a side edge, a push this far crosses however it was timed. A quick
+/// hard shove sideways covers hundreds of points in well under the dwell and
+/// then stops, so the timing rules threw it away: 143–528 px pushes into a
+/// studio Mac's left edge all failed (2026-11-28) while slow test pushes
+/// crossed. The timing exists for the top edge (the menu bar) and the bottom
+/// (the Dock), where a flick that size is routine, so they keep it.
+const FIRM_SIDE_PUSH: i32 = 120;
+
 /// A pause in outward motion this long starts the push over.
 const PUSH_IDLE_RESET: Duration = Duration::from_millis(250);
 
@@ -88,9 +96,11 @@ impl EdgePush {
             }
         }
         let (_, since) = self.at.expect("set above");
-        let ready = self.pushed >= PUSH_DISTANCE
-            && now.duration_since(since) >= PUSH_DWELL
-            && self.last_outward.is_some_and(|t| now.duration_since(t) <= STILL_PUSHING);
+        let side = matches!(edge, ScreenEdge::Left | ScreenEdge::Right);
+        let ready = (side && self.pushed >= FIRM_SIDE_PUSH)
+            || (self.pushed >= PUSH_DISTANCE
+                && now.duration_since(since) >= PUSH_DWELL
+                && self.last_outward.is_some_and(|t| now.duration_since(t) <= STILL_PUSHING));
         if ready {
             self.reset();
         }
@@ -190,6 +200,55 @@ mod tests {
         for f in 8..40 {
             assert!(!p.at_edge(Some(ScreenEdge::Top), t0 + ms(8 * f)), "crossed at {} ms", 8 * f);
         }
+    }
+
+    /// A quick hard shove: 150 px in 40 ms, then the hand stops.
+    fn shove(p: &mut EdgePush, edge: ScreenEdge, t0: Instant) -> bool {
+        let (sx, sy) = match edge {
+            ScreenEdge::Left => (-1, 0),
+            ScreenEdge::Right => (1, 0),
+            ScreenEdge::Top => (0, -1),
+            ScreenEdge::Bottom => (0, 1),
+        };
+        let mut crossed = p.at_edge(Some(edge), t0);
+        for (i, d) in [50, 45, 30, 15, 10].iter().enumerate() {
+            let now = t0 + ms(8 * i as u64);
+            p.feed(sx * d, sy * d, now);
+            crossed |= p.at_edge(Some(edge), now);
+        }
+        for f in 5..60 {
+            crossed |= p.at_edge(Some(edge), t0 + ms(8 * f));
+        }
+        crossed
+    }
+
+    #[test]
+    fn a_hard_shove_through_a_side_edge_crosses() {
+        assert!(shove(&mut EdgePush::new(), ScreenEdge::Left, Instant::now()));
+        assert!(shove(&mut EdgePush::new(), ScreenEdge::Right, Instant::now()));
+    }
+
+    #[test]
+    fn the_same_shove_into_the_menu_bar_or_dock_does_not_cross() {
+        assert!(!shove(&mut EdgePush::new(), ScreenEdge::Top, Instant::now()));
+        assert!(!shove(&mut EdgePush::new(), ScreenEdge::Bottom, Instant::now()));
+    }
+
+    #[test]
+    fn a_short_bump_into_a_side_edge_does_not_cross() {
+        // 60 px and stop: past the push distance, short of a firm push.
+        let mut p = EdgePush::new();
+        let t0 = Instant::now();
+        let mut crossed = p.at_edge(Some(ScreenEdge::Left), t0);
+        for (i, d) in [30, 20, 10].iter().enumerate() {
+            let now = t0 + ms(8 * i as u64);
+            p.feed(-d, 0, now);
+            crossed |= p.at_edge(Some(ScreenEdge::Left), now);
+        }
+        for f in 3..60 {
+            crossed |= p.at_edge(Some(ScreenEdge::Left), t0 + ms(8 * f));
+        }
+        assert!(!crossed);
     }
 
     #[test]
