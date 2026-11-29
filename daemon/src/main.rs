@@ -5,6 +5,7 @@ mod config;
 mod discovery;
 mod input;
 mod ipc;
+mod logfile;
 mod memwatch;
 mod net;
 mod normalize;
@@ -19,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
@@ -74,6 +75,12 @@ struct Args {
     /// for development tools (ADR 0025).
     #[arg(long)]
     ipc_token_stdin: bool,
+
+    /// Write the log to this file, rotated by size while running, instead of
+    /// stderr. For a daemon started without the app, which otherwise rotates
+    /// the log for it (ADR 0058).
+    #[arg(long)]
+    log_file: Option<PathBuf>,
 }
 
 /// Focus state machine.
@@ -465,12 +472,21 @@ async fn main() -> Result<()> {
     // RUST_LOG=openkb_keys=debug does. A debug default used to write every
     // keystroke, passwords included, to the log of a hand-started daemon
     // (docs/security/pre-production-plan.md, M13; tests/no_keystroke_logs.rs).
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    let filter = || {
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())
+    };
+    match &args.log_file {
+        Some(path) => {
+            let file = logfile::RotatingFile::open(path, logfile::MAX_BYTES)
+                .with_context(|| format!("opening log file {}", path.display()))?;
+            tracing_subscriber::fmt()
+                .with_env_filter(filter())
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .init();
+        }
+        None => tracing_subscriber::fmt().with_env_filter(filter()).init(),
+    }
 
     let mut config = Config::load()?;
 

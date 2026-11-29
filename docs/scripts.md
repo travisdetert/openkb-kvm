@@ -148,6 +148,17 @@ bash scripts/install-app.sh
    a working Mac as ungranted. On the first install it also creates the Mac's
    signing identity (`setup-signing.sh`) so the grant is never needed again.
 
+**On a Mac older than the app's window allows** (macOS 13, Electron's minimum),
+the script installs the KVM without its window instead of refusing the machine
+(ADR 0058). It hands over to `install-headless.sh`, which builds the daemon,
+signs it with the Mac's local identity, and installs it as a launchd agent
+(`~/Library/LaunchAgents/com.openkb.kvm.daemon.plist`) that starts at login and
+restarts on a crash. The daemon writes `$TMPDIR/openkb-kvm.log` itself, rotated
+at 5 MB (`--log-file`). Grant **openkb-kvm-daemon** Accessibility and Input
+Monitoring once, at that Mac's screen, then arrange its screen from any other
+machine's app. To stop it: `launchctl bootout gui/$(id -u)/com.openkb.kvm.daemon`.
+When the Mac is later upgraded, the next run installs the app and removes the agent.
+
 Turn on starting at login from the tray menu, or from the command line:
 `open -n -a OpenKB-KVM --args --login-item=on` (macOS — `-n` so the flag
 reaches the running copy) or `~/.local/share/openkb-kvm/app/<exe> --login-item=on` (Linux).

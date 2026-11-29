@@ -7,7 +7,7 @@
 # OpenKB-KVM — Charter
 
 **Status:** Usable
-**Updated:** 2026-09-30
+**Updated:** 2026-11-28
 
 ## Goal
 A software KVM switch that shares one keyboard and mouse across multiple
@@ -15,7 +15,10 @@ computers on the local network — move the cursor to a screen edge and input
 follows to the next machine, with clipboard sync and drag-and-drop file
 transfer. It's a from-scratch Rust alternative to Barrier/Synergy for people
 who run several machines on one desk and want a self-hosted, encrypted, no-cloud
-setup. Success is a packaged, signed app on macOS, Linux (X11 and Wayland), and Windows that
+setup. **It exists to keep old hardware useful**: a machine its vendor stopped
+updating is still a good extra screen, so an old OS version is never a reason to
+turn a machine away. Install whatever that OS can run, and say what was left out
+(ADR 0058). Success is a packaged, signed app on macOS, Linux (X11 and Wayland), and Windows that
 a new user installs, grants permissions, and uses across machines with zero
 manual configuration on a trusted LAN.
 

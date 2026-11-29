@@ -16,6 +16,21 @@ source "$SCRIPT_DIR/lib/ours.sh"
 cd "$PROJECT_ROOT"
 
 OS="$(uname)"
+
+# The oldest macOS the app's window (Electron) runs on: Electron's own
+# LSMinimumSystemVersion. Checked against the built bundle below, so an Electron
+# upgrade that raises it fails here instead of drifting.
+MAC_APP_MIN="13.0"
+# Older than that, the KVM still works — everything it does is the daemon — so
+# install the daemon on its own instead of turning the Mac away (ADR 0058).
+if [[ "$OS" == "Darwin" ]]; then
+    MAC_VER="$(sw_vers -productVersion)"
+    if [[ "$(printf '%s\n%s\n' "$MAC_APP_MIN" "$MAC_VER" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" != "$MAC_APP_MIN" ]]; then
+        echo "macOS $MAC_VER is older than the app's window needs ($MAC_APP_MIN);"
+        echo "installing the KVM without it (ADR 0058)."
+        exec bash "$SCRIPT_DIR/install-headless.sh"
+    fi
+fi
 LINUX_HOME="$HOME/.local/share/openkb-kvm"
 step() { echo "==> [$1/6] $2"; }
 # First of the given paths (globs allowed) that exists; empty if none.
@@ -72,6 +87,21 @@ fi
 cd "$PROJECT_ROOT"
 
 step 3 "Stopping the dev build and any installed copy"
+if [[ "$OS" == "Darwin" ]]; then
+    # The window's minimum must still be the one this script decides by.
+    BUILT_MIN="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$(first_existing ui/release/mac*/OpenKB-KVM.app)/Contents/Info.plist" 2>/dev/null || true)"
+    if [[ -n "$BUILT_MIN" && "$BUILT_MIN" != "$MAC_APP_MIN" ]]; then
+        echo "error: the app now needs macOS $BUILT_MIN; set MAC_APP_MIN in $0 to match" >&2
+        exit 1
+    fi
+    # A Mac that ran headless and has since been upgraded: the app replaces the
+    # agent, or the two would fight over the port and socket.
+    if [[ -f "$HOME/Library/LaunchAgents/com.openkb.kvm.daemon.plist" ]]; then
+        launchctl bootout "gui/$(id -u)/com.openkb.kvm.daemon" 2>/dev/null || true
+        rm -f "$HOME/Library/LaunchAgents/com.openkb.kvm.daemon.plist"
+        echo "    removed the headless daemon agent — the app runs the daemon now"
+    fi
+fi
 stop_ours 5
 if [[ "$OS" == "Darwin" ]]; then
     osascript -e 'if application "OpenKB-KVM" is running then tell application "OpenKB-KVM" to quit' >/dev/null 2>&1 || true
