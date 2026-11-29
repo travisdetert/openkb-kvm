@@ -20,7 +20,7 @@ const SLIDE_GAP_PX: i32 = 64;
 const SLIDE_MIN_SHARED_PX: i32 = 200;
 
 /// The edge of a screen that the cursor hit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScreenEdge {
     Left,
     Right,

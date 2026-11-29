@@ -94,6 +94,16 @@ machine, including back to the controller, need the same push; until then the
 virtual cursor is pinned at the edge like a wall, so an arrival 6 px from an
 edge no longer bounces straight back.
 
+**A push that does not cross says why.** Each of the reasons above used to be
+silent, so "it won't switch" left nothing to read. When at least 50 px of
+outward motion against a desktop edge ends without a crossing, the daemon logs
+one INFO line (at most one per edge every 5 s, `screen/attempt.rs`):
+`Pushed 720 px into the Right edge at (5200, 300) without crossing: <reason>`,
+where the reason is one of: no screen is arranged beside this part of the
+edge · a mouse button is held down · `<id>` is in the layout but not
+connected · `<id>` is not paired with this machine · the push stopped before
+it crossed.
+
 ### Constants
 
 | Constant | Value | Purpose |

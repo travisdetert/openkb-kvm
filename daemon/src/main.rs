@@ -623,6 +623,8 @@ async fn main() -> Result<()> {
     let mut shake = ShakeDetector::new();
     // Push-through resistance for crossings out of this machine (ADR 0018).
     let mut edge_push = screen::push::EdgePush::new();
+    // Says why a real push did not cross; those reasons were all silent.
+    let mut edge_attempts = screen::attempt::EdgeAttempts::new();
     // No crossing while a mouse button is held (a drag belongs to its screen).
     let mut drag_guard = screen::push::DragGuard::new();
     // Push-through for exits from a machine this one is driving (ADR 0022).
@@ -2245,6 +2247,7 @@ async fn main() -> Result<()> {
                             // at an edge; that is what a push-through is made of.
                             if matches!(focus, FocusState::Local) && controlled_by.is_none() {
                                 edge_push.feed(*dx, *dy, Instant::now());
+                                edge_attempts.feed(*dx, *dy);
                             }
                             // Fast movement right after a crossing is not a request to
                             // find the cursor — the arrival already showed it. 19 of 35
@@ -2580,10 +2583,40 @@ async fn main() -> Result<()> {
                         // Touching an edge is not crossing it: the pointer has to be
                         // pushed through (ADR 0018), or reaching for a Mac's menu bar
                         // with a machine arranged above sends the keyboard away.
-                        let hit = detect_edge_hit(&arrangement, &config.machine_id, cx, cy)
-                            // A drag (screenshot selection, window, file) stays here.
-                            .filter(|_| !drag_guard.dragging(Instant::now()));
+                        let raw_hit = detect_edge_hit(&arrangement, &config.machine_id, cx, cy);
+                        let dragging = drag_guard.dragging(Instant::now());
+                        // A drag (screenshot selection, window, file) stays here.
+                        let hit = raw_hit.clone().filter(|_| !dragging);
                         let pushed_through = edge_push.at_edge(hit.as_ref().map(|h| h.edge), Instant::now());
+                        // Which desktop edge the pointer is against, neighbour or not.
+                        let at_side = arrangement.screens.get(&config.machine_id).and_then(|ls| {
+                            if cx <= ls.x + 5 {
+                                Some(screen::edge::ScreenEdge::Left)
+                            } else if cx >= ls.x + ls.width as i32 - 5 {
+                                Some(screen::edge::ScreenEdge::Right)
+                            } else if cy <= ls.y + 5 {
+                                Some(screen::edge::ScreenEdge::Top)
+                            } else if cy >= ls.y + ls.height as i32 - 5 {
+                                Some(screen::edge::ScreenEdge::Bottom)
+                            } else {
+                                None
+                            }
+                        });
+                        let why_not = match &raw_hit {
+                            None => Some("no screen is arranged beside this part of the edge".to_string()),
+                            Some(_) if dragging => Some("a mouse button is held down".to_string()),
+                            Some(h) if !connections.contains_key(&h.target_machine_id) => {
+                                Some(format!("{} is in the layout but not connected", h.target_machine_id))
+                            }
+                            Some(h) if !peer_trusted(&known_peers, &peer_fingerprints, &h.target_machine_id) => {
+                                Some(format!("{} is not paired with this machine", h.target_machine_id))
+                            }
+                            Some(_) if pushed_through => None,
+                            Some(_) => Some("the push stopped before it crossed (ADR 0018)".to_string()),
+                        };
+                        if let Some(line) = edge_attempts.observe(at_side, (cx, cy), why_not, Instant::now()) {
+                            info!("{}", line);
+                        }
                         if let Some(hit) = hit.filter(|_| pushed_through) {
                             if !connections.contains_key(&hit.target_machine_id) {
                                 recorder.record_failure(
@@ -2598,6 +2631,7 @@ async fn main() -> Result<()> {
                                 && peer_trusted(&known_peers, &peer_fingerprints, &hit.target_machine_id)
                             {
                                 timing::mark("edge_hit", format_args!("to={}", hit.target_machine_id));
+                                edge_attempts.crossed();
                                 info!(
                                     "Edge hit! {} edge → peer {} at ({}, {})",
                                     format!("{:?}", hit.edge),
