@@ -40,30 +40,55 @@ step 1 "Building the daemon (release)"
 # --locked: build exactly what Cargo.lock names, or fail (security plan 3.1).
 cargo build --release --locked --manifest-path daemon/Cargo.toml 2>&1 | tail -1
 
-step 2 "Stopping any running daemon"
-# A loaded agent first, or launchd restarts what we stop.
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-stop_ours 5
-
-step 3 "Installing and signing"
+step 2 "Signing"
+# Signed as a staged copy, before anything is stopped: a Mac whose signing
+# fails keeps running its current daemon.
 mkdir -p "$DEST" "$(dirname "$PLIST")"
-rm -f "$BIN"
-cp target/release/openkb-kvm-daemon "$BIN"
-chmod 755 "$BIN"
+STAGED="$DEST/.openkb-kvm-daemon.staged"
+rm -f "$STAGED"
+cp target/release/openkb-kvm-daemon "$STAGED"
 # macOS ties Accessibility and Input Monitoring to the signature. A fixed
 # identity keeps the grants across updates (ADR 0013); ad hoc loses them on
 # every build. The identifier names the daemon, apart from the app's bundle.
 if ! security find-certificate -c "$LOCAL_ID" >/dev/null 2>&1; then
     bash "$SCRIPT_DIR/setup-signing.sh" || echo "    (could not create the signing identity from this session)"
 fi
-if security find-certificate -c "$LOCAL_ID" >/dev/null 2>&1 \
-    && codesign --force --sign "$LOCAL_ID" --identifier "$LABEL" "$BIN" 2>/dev/null; then
+sign_local() { codesign --force --sign "$LOCAL_ID" --identifier "$LABEL" "$STAGED" 2>/dev/null; }
+if security find-certificate -c "$LOCAL_ID" >/dev/null 2>&1; then
+    # Over SSH the login keychain is locked to codesign (errSecInternalComponent).
+    # With a terminal attached, unlock it (asks for this Mac's login password).
+    if ! sign_local && [[ -t 0 ]]; then
+        echo "    unlocking the login keychain so codesign can use the signing key:"
+        security unlock-keychain "$HOME/Library/Keychains/login.keychain-db" && sign_local
+    fi
+    # Falling back to ad hoc here would silently cost the grants this Mac
+    # already has, so refuse instead — nothing has been stopped yet.
+    if ! codesign -dvv "$STAGED" 2>&1 | grep -q "Authority=$LOCAL_ID"; then
+        rm -f "$STAGED"
+        echo "error: could not sign with \"$LOCAL_ID\" from this session." >&2
+        echo "       Over SSH, use a terminal so the keychain can be unlocked:" >&2
+        echo "         ssh -t <this mac> 'cd $PROJECT_ROOT && bash scripts/install-app.sh'" >&2
+        echo "       The running daemon was left as it was." >&2
+        exit 1
+    fi
     echo "    signed with \"$LOCAL_ID\" — permissions carry over between updates"
 else
-    codesign --force --sign - --identifier "$LABEL" "$BIN"
+    codesign --force --sign - --identifier "$LABEL" "$STAGED"
     echo "    signed ad hoc — every update needs the permissions again."
-    echo "    Run scripts/setup-signing.sh once from Terminal on this Mac to fix that."
+    echo "    To keep them: run scripts/setup-signing.sh once from Terminal on this Mac."
 fi
+# After signing, not before: when a signature outgrows the space in the file,
+# codesign writes a new file, owner-only (0600) — and launchd then fails to
+# start it with EX_CONFIG (78), which names no file and no permission.
+chmod 755 "$STAGED"
+
+step 3 "Stopping any running daemon and installing"
+# A loaded agent first, or launchd restarts what we stop.
+launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+stop_ours 5
+# A rename gives the new binary its own file; replacing a signed binary's
+# contents in place leaves the kernel holding the old signature.
+mv -f "$STAGED" "$BIN"
 
 # KeepAlive only on failure: the daemon's own restart re-executes itself and
 # exits 0, and AbandonProcessGroup lets that successor outlive the old process
