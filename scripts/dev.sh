@@ -32,6 +32,18 @@ if [ ! -d "ui/node_modules" ]; then
     bash "$SCRIPT_DIR/setup.sh"
 fi
 
+# ── Bound the debug build ────────────────────────────────────────────
+# Cargo never deletes superseded build output, so target/debug only grows.
+# Past the limit, clear it; the build below then starts from scratch.
+DEBUG_LIMIT_GB="${OPENKB_KVM_DEBUG_LIMIT_GB:-10}"
+if [ -d target/debug ]; then
+    DEBUG_KB="$(du -sk target/debug | cut -f1)"
+    if [ "$DEBUG_KB" -gt $((DEBUG_LIMIT_GB * 1024 * 1024)) ]; then
+        echo "==> target/debug is $((DEBUG_KB / 1024 / 1024)) GB (limit ${DEBUG_LIMIT_GB} GB); clearing it. This build will be a full one."
+        cargo clean --profile dev
+    fi
+fi
+
 # ── Build daemon ─────────────────────────────────────────────────────
 echo "==> Building daemon..."
 cargo build --manifest-path daemon/Cargo.toml

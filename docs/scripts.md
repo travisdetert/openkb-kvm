@@ -15,9 +15,14 @@ bash scripts/dev.sh
 1. Stops any running OpenKB-KVM daemon and this project's Electron/Vite processes (see [Which processes are ours](#which-processes-are-ours))
 2. Cleans up stale socket files (`/tmp/openkb-kvm.sock`) and PID files
 3. Checks if `node_modules/` exists — runs `setup.sh` if not
-4. Builds the daemon with `cargo build --manifest-path daemon/Cargo.toml`
-5. Starts the Electron app with Vite dev server via `npx vite` in `ui/`
-6. Press Ctrl+C to stop both daemon and UI
+4. Clears `target/debug` if it is over 10 GB, because Cargo never deletes superseded build output. Set `OPENKB_KVM_DEBUG_LIMIT_GB` (whole number) to change the limit
+5. Builds the daemon with `cargo build --manifest-path daemon/Cargo.toml`
+6. Starts the Electron app with Vite dev server via `npx vite` in `ui/`
+7. Press Ctrl+C to stop both daemon and UI
+
+The limit covers `target/debug` only. Release builds and the `cross-check.sh` targets live elsewhere in `target/`; `cargo clean` clears everything.
+
+Dev builds carry line tables, not full debug info, to keep `target/` small. To inspect variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=full`.
 
 ## setup.sh
 

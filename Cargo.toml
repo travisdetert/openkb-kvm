@@ -6,3 +6,10 @@ resolver = "2"
 # just a function (ADR 0054). Costs binary size, not speed.
 [profile.release]
 debug = "line-tables-only"
+
+# Same for dev builds, for disk rather than diagnosis: on macOS every debug
+# build leaves its object files in target/, and full debug info makes them big.
+# Backtraces keep file:line; for a debugger session that needs variables, use
+# CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
